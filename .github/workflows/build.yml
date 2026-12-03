@@ -1,0 +1,75 @@
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: "릴리즈 생성"
+        type: boolean
+        default: false
+      release_note:
+        description: "릴리즈 노트"
+        type: string
+        default: ""
+  push:
+    branches: [main]
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true        # push 로 생긴 중복 실행을 취소한다
+
+jobs:
+  tipa:
+    runs-on: macos-15             # macos-14 는 2026-11-02 폐기
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode 16 고정
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.app || sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+
+      - name: XcodeGen 설치
+        run: brew install xcodegen
+
+      - name: 프로젝트 생성
+        run: xcodegen generate
+
+      - name: 빌드 (서명 없음)
+        run: |
+          set -o pipefail
+          xcodebuild -project HWP4tvOS.xcodeproj -scheme HWP4tvOS \
+            -configuration Release -sdk appletvos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=NO clean build
+
+      - name: skia 유입 검사
+        run: |
+          APP=build/Build/Products/Release-appletvos/HWP4tvOS.app/HWP4tvOS
+          otool -L "$APP" | sed -n '1,200p'
+          if otool -L "$APP" | grep -i skia; then
+            echo "::error::skia 가 링크되었습니다 — tvOS 에서 막히는 경로입니다"; exit 1
+          fi
+
+      - name: tipa 묶기
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-appletvos/HWP4tvOS.app Payload/
+          zip -qry HWP4tvOS.tipa Payload
+          ls -lh HWP4tvOS.tipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tipa
+          path: HWP4tvOS.tipa
+
+      - name: 릴리즈
+        if: ${{ inputs.make_release == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v$(date +%Y%m%d-%H%M)"
+          gh release create "$TAG" HWP4tvOS.tipa \
+            --title "$TAG" \
+            --notes "${{ inputs.release_note }}"

@@ -1,0 +1,36 @@
+# XcodeGen 설정. 맥에 Xcode를 설치하지 않는 환경이므로 .xcodeproj 를 손으로 들고 다니지 않고
+# CI에서 xcodegen 으로 생성한다.  로컬 생성:  brew install xcodegen && xcodegen generate
+name: HWP4tvOS
+options:
+  bundleIdPrefix: com.sojubada
+  deploymentTarget:
+    tvOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "3"
+    CODE_SIGN_IDENTITY: ""
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGNING_ALLOWED: "NO"
+    ENABLE_BITCODE: "NO"
+targets:
+  HWP4tvOS:
+    type: application
+    platform: tvOS
+    sources:
+      - path: HWP4tvOS
+    info:
+      path: HWP4tvOS/App/Info.plist
+      properties:
+        CFBundleDisplayName: HWP4tvOS
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        UIRequiredDeviceCapabilities: [arm64]
+        NSBluetoothAlwaysUsageDescription: 마우스 중계기와 연결합니다
+        NSLocalNetworkUsageDescription: 진단 로그를 집 안의 NAS로 보냅니다
+        GCSupportsControllerUserInteraction: true
+        UIApplicationSupportsMultipleScenes: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sojubada.hwp4tvos
