@@ -2,8 +2,23 @@
 
 작성: 2026-12-04 · 기준표: `hwpedit-feature-matrix.md` (아이콘 ID는 그 원장과 1:1)
 
-이 문서만 보고 **SVG 파일을 그릴 수 있게** 썼습니다. 아래 1~5절이 규칙이고, 6절이 아이콘 목록입니다.
-규칙을 어기면 아이콘 하나만 어색해지지 않고 **묶음 전체가 어긋나 보입니다.** 1~5절을 먼저 읽고 시작해 주십시오.
+---
+
+## 작업 지시 (이 문서를 받은 분께)
+
+**만들 것**: 애플TV용 한글문서 편집기 `HWP4tvOS`의 기능키 아이콘 **SVG 205개**.
+
+1. **1~5절이 규칙**입니다. 먼저 읽어 주십시오. 규칙을 어기면 아이콘 하나만 어색해지는 게 아니라 **묶음 전체가 어긋나 보입니다.**
+2. **3.1절 뼈대 9개(P1~P9)를 먼저 그려 좌표를 확정**하고, 그 뒤 모든 아이콘은 그 뼈대를 **가져다 씁니다.** 같은 뜻에 다른 모양을 쓰면 반려입니다.
+3. **6절이 아이콘 목록**(그릴 것), **7절이 파일 체크리스트**(빠짐없이 그렸는지 세는 표), **8절이 납품 규격**입니다. 7절의 파일명과 개수가 납품 기준입니다.
+4. 참고용 뼈대 SVG 실물이 저장소에 있습니다 — `HWP4tvOS/Resources/icons/_skeletons/P1.svg ~ P9.svg`와 미리보기 `_skeletons/preview.png`. **좌표를 다시 계산하지 말고 그 파일을 복사해 쓰십시오.**
+5. 그룹이 끝날 때마다 **48pt 어두운 배경 미리보기 PNG**를 만들어 통일되었는지 확인합니다(8.2절).
+
+**하지 말 것**: 한컴 오피스나 다른 제품의 아이콘을 베끼지 않습니다. 저작권 문제이고, 조형 언어가 섞여 일관성이 깨집니다. 이 문서의 뼈대·표식 규칙으로 **새로 그립니다.**
+
+**한 행에 아이콘 ID가 여러 개일 때**: 구성 설명의 `/` 구분 순서가 ID가 적힌 순서와 같습니다. (예: `ic.ob.group` / `ic.ob.ungroup` → "사각 2개 + 감싼 점선 사각 / 점선 사각을 끊어 그림")
+
+---
 
 ---
 
@@ -67,7 +82,7 @@
 | **P2** | 글줄 3개 | 수평선 `y=36 / 54 / 72`, `x1=30 x2=66` (마지막 줄은 `x2=54`로 짧게) |
 | **P3** | 표 격자 | 사각 `x=12 y=18 w=72 h=60 r=6` + 세로선 `x=36, 60` + 가로선 `y=38, 58` (격자선은 굵기 4) |
 | **P4** | 글자 A | 삼각 획 `M30,72 L48,24 L66,72` + 가로획 `M38,56 L58,56` |
-| **P5** | 글자 가 | 세로획 `M34,24 L34,72`, 가로획 `M34,44 L58,44`, 내림획 `M58,44 L58,72`, 받침 `M28,80 L68,80` |
+| **P5** | 글자 가 | ㄱ `M18,22 H46 L40,72` + ㅏ 세로획 `M62,18 V80` + ㅏ 짧은획 `M62,46 H78`. **받침은 없습니다**(가에는 받침이 없습니다 — 밑줄을 그으면 'h'처럼 보입니다) |
 | **P6** | 도형(개체) | 둥근 사각 `x=16 y=24 w=48 h=40 r=6` + 원 `cx=72 cy=66 r=14` |
 | **P7** | 모서리 손잡이 | 작은 정사각 4개, 한 변 8, 대상 사각의 네 꼭짓점 중심 (손잡이는 `fill="currentColor"`, stroke 없음) |
 | **P8** | 캐럿(I빔) | 세로선 `M48,20 L48,76` + 상하 짧은 가로선 `x1=40 x2=56` |
@@ -180,7 +195,7 @@
 | 31 | `ic.ed.glossary` | 상용구 | P1 + 책갈피 리본(`M58,12 V40 L68,32 L78,40 V12`) |
 | 32 | `ic.ed.ruby` | 덧말 | P5 '가' 0.7배(중심 `(48,56)`) + 위에 작은 글줄 `y=22, x=34~62`(굵기 4) |
 | 33 | `ic.ed.calc` | 블록 계산식 | 시그마 `M64,22 H32 L52,48 L32,74 H64` + 밑줄 `y=84 x=24~72`(굵기 4) |
-| 34 | `ic.ed.goto` | 찾아가기 | P1 + 오른쪽 가리키는 P9 화살표 + 과녁 원 2개(r=8, r=16 중심 `(70,70)`) → **둘 중 과녁만** 쓰고 화살표 생략(도형 7개 제한) |
+| 34 | `ic.ed.goto` | 찾아가기 | P1 + 과녁 원 2개(`r=8`, `r=16`, 중심 `(70,70)`) + 과녁 가운데 점 `r=3` fill. **화살표는 넣지 않습니다**(도형 7개 제한) |
 
 ### 6.3 CH 글자 모양 (20)
 
@@ -233,7 +248,7 @@
 | 70 | `ic.pa.bullet` | 글머리표 | 글줄 3개(`x=34~78`) + 각 줄 왼쪽에 점 r=5 fill(`x=20`) |
 | 71 | `ic.pa.number` | 번호 매기기 | 글줄 3개(`x=34~78`) + 왼쪽에 `1 2 3` 대신 **짧은 세로 획 1·2·3개**(길이 10, 각각 `x=16/16,22/16,22,28`) |
 | 72 | `ic.pa.outline` | 개요 번호 | 글줄 4개 들여쓰기 계단(`x1=20,30,40,30`) + 왼쪽 점 r=4 fill 각 줄 앞 |
-| 73 | `ic.pa.levelup` / `ic.pa.leveldown` | 수준 올림·내림 | 글줄 3개 + 오른쪽 또는 왼쪽 향한 P9 화살표 1개(`x=14~34` 또는 거울상) |
+| 73 | `ic.pa.levelup` / `ic.pa.leveldown` | 수준 올림·내림 | 글줄 3개(`x=30~78`) + 글줄 왼쪽 여백에 P9 화살표 1개. **levelup = 왼쪽 향함**(들여쓰기가 얕아짐, `M34,48 H14`), **leveldown = 오른쪽 향함**(깊어짐, `M14,48 H34`) |
 
 ### 6.5 ST 스타일 (6)
 
@@ -264,7 +279,7 @@
 | 89 | `ic.tb.equal` | 크기 같게 | P3 + 칸 3개 위에 같은 길이 막대 3개(`y=10`, 길이 20, 굵기 6) |
 | 90 | `ic.tb.border` | 셀 테두리 | P3에서 **바깥 둘레만** 굵기 6, 내부선 굵기 4 점선 |
 | 91 | `ic.tb.diagonal` | 대각선 | P3 + 가운데 셀 안 대각선(`M36,38 L60,58`) 굵기 6 |
-| 92 | `ic.tb.fill` | 셀 배경 | P3 + 가운데 셀 `fill` + `[색띠]`는 **쓰지 않음**(아래 공간 없음) → 대신 셀 채움만 |
+| 92 | `ic.tb.fill` | 셀 배경 | P3 + 가운데 셀(`36,38,24,20`) `fill`. **`[색띠]`는 넣지 않습니다**(P3가 아래 공간을 다 씁니다) |
 | 93 | `ic.tb.cellmargin` | 셀 여백 | 셀 사각 1개(`18,24,60,48,r4`) + 안쪽 점선 사각(`28,34,40,28`, 굵기 4) + 사이 짧은 양방향 화살표 1개 |
 | 94 | `ic.tb.valign` | 세로 정렬 | 셀 사각 1개 + 안에 글줄 2개를 **위쪽**에 배치 + 왼쪽 위 향한 P9 머리 |
 | 95 | `ic.tb.tablesplit` / `ic.tb.tablejoin` | 표 나누기·붙이기 | P3 상하 2조각으로 끊고(틈 10) 벌어진 화살표 / 모인 화살표 |
@@ -369,7 +384,43 @@
 
 ---
 
-## 7. 납품 규격
+## 7. 파일 체크리스트 (납품 기준 — 전체 **205개**)
+
+6절의 한 행에 ID가 여럿인 경우가 있어, 세기 쉽게 **파일명을 전부 펼쳤습니다.** 이 목록이 납품 기준입니다.
+
+| 그룹 | 개수 | 파일명 (`.svg` 생략) |
+|---|---|---|
+| **fl** | 13 | `ic.fl.open` `ic.fl.recent` `ic.fl.save` `ic.fl.saveas` `ic.fl.lock` `ic.fl.lockset` `ic.fl.import` `ic.fl.export` `ic.fl.cloud` `ic.fl.info` `ic.fl.recover` `ic.fl.close` `ic.fl.tabs` |
+| **ed** | 22 | `ic.ed.select` `ic.ed.colblock` `ic.ed.cut` `ic.ed.copy` `ic.ed.paste` `ic.ed.pastetext` `ic.ed.pastefmt` `ic.ed.fmtcopy` `ic.ed.undo` `ic.ed.redo` `ic.ed.find` `ic.ed.replace` `ic.ed.regex` `ic.ed.findfmt` `ic.ed.erase` `ic.ed.symbol` `ic.ed.hanja` `ic.ed.overlap` `ic.ed.glossary` `ic.ed.ruby` `ic.ed.calc` `ic.ed.goto` |
+| **ch** | 20 | `ic.ch.font` `ic.ch.size` `ic.ch.bold` `ic.ch.italic` `ic.ch.underline` `ic.ch.strike` `ic.ch.outline` `ic.ch.shadow` `ic.ch.emboss` `ic.ch.sup` `ic.ch.sub` `ic.ch.color` `ic.ch.highlight` `ic.ch.tracking` `ic.ch.scale` `ic.ch.baseline` `ic.ch.emphasis` `ic.ch.clearfmt` `ic.ch.case` `ic.ch.fontsub` |
+| **pa** | 20 | `ic.pa.alignl` `ic.pa.alignc` `ic.pa.alignr` `ic.pa.alignj` `ic.pa.aligndist` `ic.pa.linespace` `ic.pa.indent` `ic.pa.firstline` `ic.pa.spacing` `ic.pa.tabs` `ic.pa.border` `ic.pa.shade` `ic.pa.widow` `ic.pa.keep` `ic.pa.keepnext` `ic.pa.bullet` `ic.pa.number` `ic.pa.outline` `ic.pa.levelup` `ic.pa.leveldown` |
+| **st** | 8 | `ic.st.apply` `ic.st.list` `ic.st.new` `ic.st.edit` `ic.st.delete` `ic.st.fromsel` `ic.st.import` `ic.st.reset` |
+| **tb** | 26 | `ic.tb.insert` `ic.tb.selcell` `ic.tb.merge` `ic.tb.split` `ic.tb.rowadd` `ic.tb.coladd` `ic.tb.rowdel` `ic.tb.coldel` `ic.tb.cellsize` `ic.tb.equal` `ic.tb.border` `ic.tb.diagonal` `ic.tb.fill` `ic.tb.cellmargin` `ic.tb.valign` `ic.tb.tablesplit` `ic.tb.tablejoin` `ic.tb.repeathdr` `ic.tb.caption` `ic.tb.sum` `ic.tb.formula` `ic.tb.autofill` `ic.tb.style` `ic.tb.wrap` `ic.tb.convert` `ic.tb.protect` |
+| **ob** | 28 | `ic.ob.image` `ic.ob.crop` `ic.ob.imgfx` `ic.ob.aspect` `ic.ob.textbox` `ic.ob.rect` `ic.ob.ellipse` `ic.ob.arc` `ic.ob.line` `ic.ob.curve` `ic.ob.polygon` `ic.ob.shapes` `ic.ob.fill` `ic.ob.stroke` `ic.ob.shadowfx` `ic.ob.rotate` `ic.ob.flip` `ic.ob.wrap` `ic.ob.order` `ic.ob.group` `ic.ob.ungroup` `ic.ob.align` `ic.ob.distribute` `ic.ob.caption` `ic.ob.props` `ic.ob.link` `ic.ob.wordart` `ic.ob.ole` |
+| **eq** | 2 | `ic.eq.edit` `ic.eq.palette` |
+| **ct** | 5 | `ic.ct.insert` `ic.ct.type` `ic.ct.data` `ic.ct.axis` `ic.ct.series` |
+| **pg** | 21 | `ic.pg.paper` `ic.pg.orient` `ic.pg.margin` `ic.pg.header` `ic.pg.footer` `ic.pg.pagenum` `ic.pg.pagenumstart` `ic.pg.pagenumhide` `ic.pg.pageborder` `ic.pg.master` `ic.pg.columns` `ic.pg.colbreak` `ic.pg.pagebreak` `ic.pg.section` `ic.pg.footnote` `ic.pg.endnote` `ic.pg.linenum` `ic.pg.vertical` `ic.pg.fitpage` `ic.pg.fitwidth` `ic.pg.twopage` |
+| **in** | 11 | `ic.in.field` `ic.in.fieldnew` `ic.in.fieldlist` `ic.in.bookmark` `ic.in.xref` `ic.in.memo` `ic.in.datetime` `ic.in.docfield` `ic.in.symbolgroup` `ic.in.toc` `ic.in.toccode` |
+| **rv** | 6 | `ic.rv.track` `ic.rv.accept` `ic.rv.reject` `ic.rv.memos` `ic.rv.compare` `ic.rv.stats` |
+| **tl** | 6 | `ic.tl.keyboard` `ic.tl.shortcut` `ic.tl.autocorrect` `ic.tl.fonts` `ic.tl.settings` `ic.tl.merge` |
+| **vw** | 11 | `ic.vw.marks` `ic.vw.para` `ic.vw.grid` `ic.vw.ruler` `ic.vw.zoomin` `ic.vw.zoomout` `ic.vw.pageoutline` `ic.vw.fullscreen` `ic.vw.night` `ic.vw.panel` `ic.vw.outlineview` |
+| **sc** | 1 | `ic.sc.privacy` (암호 문서는 `ic.fl.lock`을 함께 씁니다 — 따로 그리지 않습니다) |
+| **ap** | 5 | `ic.ap.diag` `ic.ap.probe` `ic.ap.mouse` `ic.ap.help` `ic.ap.verify` |
+| **합계** | **205** | + 묶음 파일 `icons-sprite.svg` 1개 + 미리보기 PNG |
+
+### 7.1 묶음 순서 (계획서와 맞춤)
+
+| 차례 | 묶음 | 개수 | 쓰이는 시점 |
+|---|---|---|---|
+| 1 | 뼈대 P1~P9 | 9 | 좌표 확정 — 가장 먼저 |
+| 2 | fl · ed · ch · pa | 75 | 2단계 리본 틀 |
+| 3 | st · tb · vw · ap | 50 | 2~4단계 |
+| 4 | ob · pg | 49 | 5단계 |
+| 5 | eq · ct · in · rv · tl · sc | 31 | 6~7단계 |
+
+---
+
+## 8. 납품 규격
 
 | 항목 | 규격 |
 |---|---|
@@ -381,7 +432,7 @@
 | 묶음 파일 | 전체를 합친 `icons-sprite.svg`도 함께(각 아이콘을 `<symbol id="ic.xx.yy">`로) |
 | 미리보기 | 전 아이콘을 **48pt 크기로 어두운 배경(#141418)에 늘어놓은 PNG 1장** — 3m 거리 확인용 |
 
-### 7.1 반려 기준 (받는 쪽 점검표)
+### 8.1 반려 기준 (받는 쪽 점검표)
 
 1. 선 굵기가 6이 아닌 것(예외: `ic.ch.bold`의 10, 보조선 4)
 2. 글리프가 6~90 바깥으로 나간 것
@@ -391,8 +442,9 @@
 6. 같은 뜻에 다른 뼈대를 쓴 것(3.1절 위반) — 예: 어떤 표 아이콘은 3×3 격자, 다른 것은 2×2
 7. 표식 위치가 3.2절과 다른 것
 8. 48pt 미리보기에서 **무엇인지 구분되지 않는 것**
+9. 7절 체크리스트에 없는 파일, 또는 체크리스트에 있는데 빠진 파일
 
-### 7.2 작업 순서 권장
+### 8.2 작업 순서 권장
 
 1. **뼈대 9개(P1~P9)를 먼저 그려** 별도 파일로 두고 좌표를 확정합니다.
 2. 그룹별로 그립니다(FL → ED → CH → PA → ST → TB → OB → EQ·CT → PG → 나머지).

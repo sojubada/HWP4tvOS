@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- P2 글줄 3개 — 마지막 줄은 짧게 -->
+  <path d="M30 36 H66"/>
+  <path d="M30 54 H66"/>
+  <path d="M30 72 H54"/>
+</svg>
