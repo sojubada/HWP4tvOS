@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
-  <!-- P9 화살표 머리 — 벌어진 각 60도, 획 길이 16. 오른쪽 향함 -->
-  <!-- 자루는 아이콘마다 다르므로 참고용으로만 둔다 -->
-  <path d="M30 48 H78" stroke-dasharray="4 6"/>
-  <path d="M64 40 L78 48 L64 56"/>
-</svg>

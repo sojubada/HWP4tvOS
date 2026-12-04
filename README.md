@@ -14,12 +14,20 @@
 | `docs/hwpedit-feature-matrix.md` | **기능 원장** — 기능 ID·단축키·단계. 설계·코드·시험의 유일한 출처 |
 | `docs/hwpedit-tvos-design.md` | 상세 설계 |
 | `docs/hwpedit-tvos-plan.md` | 단계별 실행계획 |
-| `docs/hwpedit-icon-spec.md` | 기능키 아이콘 설계서 |
+| `docs/hwpedit-icon-spec.md` | 기능키 아이콘 규격 — Tabler Icons(MIT) 채택 |
+| `docs/hwpedit-icon-mapping.md` | 아이콘 205개 매핑표 (세트 198 + 자작 7) |
 | `docs/hwpedit-stage1-guide.md` | **1단계 작업 지침** — 지금 작업 중인 단계 |
 
 ## 지금 상태
 
 **1단계** — 로그 인프라(DiagLog)·진단 화면·입력 탐침. 문서 기능은 아직 없습니다.
+
+## 아이콘
+
+`HWP4tvOS/Resources/icons/` 에 205개가 들어 있습니다. 198개는 **Tabler Icons 3.55.0(MIT)**,
+7개는 한글 고유 기능(한자 변환·덧말·강조점·외곽선·첫줄 들여쓰기·각주·미주)이라 같은 규격으로 그렸습니다.
+`Resources/icons/LICENSE-tabler.txt` 는 MIT 표시 의무이므로 지우지 않습니다.
+그룹별 대조표는 `docs/icons/*.png`.
 
 ## 규칙
 

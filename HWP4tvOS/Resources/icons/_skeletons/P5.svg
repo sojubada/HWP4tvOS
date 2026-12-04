@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
-  <!-- P5 글자 가 — 한글 기능의 기본 글리프. ㄱ(가로획+내림획) + ㅏ(세로획+오른쪽 짧은획) -->
-  <path d="M18 22 H46 L40 72"/>
-  <path d="M62 18 V80"/>
-  <path d="M62 46 H78"/>
-</svg>
