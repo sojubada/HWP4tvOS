@@ -1,0 +1,13 @@
+[package]
+name = "rtharness"
+version = "0.1.0"
+edition = "2021"
+
+# rhwp 를 path 로 가리킨다. 벤더링 위치에 맞게 고쳐 쓴다.
+# 애플TV 빌드와 같은 구성으로 재현하려면 default-features = false 를 유지한다.
+[dependencies]
+rhwp = { path = "../../../rhwp", default-features = false }
+
+[profile.release]
+opt-level = 2
+debug = false
