@@ -1,9 +1,11 @@
-# HWP4tvOS — 아이콘 매핑표 (205개)
+# HWP4tvOS — 아이콘 매핑표 (208개)
 
-작성: 2026-12-04 · 규격: `hwpedit-icon-spec.md` · 기능: `hwpedit-feature-matrix.md`
+작성: 2026-12-04 · 개정: 2026-12-07 · 규격 `hwpedit-icon-spec.md` · 기능 `hwpedit-feature-matrix.md`
 
 출처가 `이름` 형태면 **Tabler Icons 3.55.0(MIT)** 의 `icons/outline/<이름>.svg` 입니다.
 **자작**은 한글 고유 기능이라 세트에 대응하는 그림이 없어 같은 규격으로 그린 것입니다.
+
+2026-12-07: `FL-16~28` 전개로 **3개 추가** — `ic.fl.new`(file-plus) · `ic.fl.template`(template) · `ic.fl.newtpl`(layout-grid-add)
 
 파일 위치: `HWP4tvOS/Resources/icons/<그룹>/ic.<그룹>.<이름>.svg`
 
@@ -97,12 +99,15 @@
 | `ic.fl.info` | `file-info` |
 | `ic.fl.lock` | `file-lock` |
 | `ic.fl.lockset` | `lock-cog` |
+| `ic.fl.new` | `file-plus` |
+| `ic.fl.newtpl` | `layout-grid-add` |
 | `ic.fl.open` | `folder-open` |
 | `ic.fl.recent` | `history` |
 | `ic.fl.recover` | `restore` |
 | `ic.fl.save` | `device-floppy` |
 | `ic.fl.saveas` | `file-export` |
 | `ic.fl.tabs` | `files` |
+| `ic.fl.template` | `template` |
 
 ### in
 

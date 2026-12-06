@@ -17,7 +17,7 @@
 | `docs/hwpedit-icon-spec.md` | 기능키 아이콘 규격 — Tabler Icons(MIT) 채택 |
 | `docs/hwpedit-icon-mapping.md` | 아이콘 205개 매핑표 (세트 198 + 자작 7) |
 | `docs/hwpedit-stage1-guide.md` | 1단계 작업 지침 |
-| `docs/hwpedit-engine-coverage.md` | **엔진 기능 대조** — rhwp 가 덮는 범위와 공백 33건. 커버리지 94.4%(하한 79.1%) |
+| `docs/hwpedit-engine-coverage.md` | **엔진 기능 대조** — rhwp 가 덮는 범위와 공백 33건. 커버리지 93.9%(하한 78.3%) |
 | `docs/hwpedit-stage0-findings.md` | **0단계 조사 결과** — rhwp에 편집기 세션 ABI가 이미 있다. 설계 10건을 고쳐야 함 |
 
 ## 지금 상태
@@ -26,7 +26,7 @@
 
 ## 아이콘
 
-`HWP4tvOS/Resources/icons/` 에 205개가 들어 있습니다. 198개는 **Tabler Icons 3.55.0(MIT)**,
+`HWP4tvOS/Resources/icons/` 에 208개가 들어 있습니다. 201개는 **Tabler Icons 3.55.0(MIT)**,
 7개는 한글 고유 기능(한자 변환·덧말·강조점·외곽선·첫줄 들여쓰기·각주·미주)이라 같은 규격으로 그렸습니다.
 `Resources/icons/LICENSE-tabler.txt` 는 MIT 표시 의무이므로 지우지 않습니다.
 그룹별 대조표는 `docs/icons/*.png`.
