@@ -92,7 +92,12 @@ v1은 205개를 전부 손으로 그리는 설계서였습니다. 제미나이�
 
 ## 4. 매핑 원칙
 
-전체 **208개 = 세트 201 + 자작 7**. 전체 표는 **8절**이고, 파일은 이미 저장소에 들어 있습니다.
+전체 **212개 = 세트 205 + 자작 7**. 전체 표는 **8절**이고, 파일은 이미 저장소에 들어 있습니다.
+
+> **2026-12-07 추가 4개** — 원장 12절에 ID가 붙으면서 필요해진 것들입니다.
+> `ic.rv.memoadd`(Tabler `message-plus`) · `ic.rv.memodel`(`message-minus`) ·
+> `ic.rv.next`(`chevron-right`) · `ic.rv.prev`(`chevron-left`).
+> 나머지 신규 행(작업 창 탭·앱 내부 화면)은 아이콘을 두지 않습니다.
 
 ```
 HWP4tvOS/Resources/icons/<그룹>/ic.<그룹>.<이름>.svg
@@ -151,7 +156,7 @@ HWP4tvOS/Resources/icons/LICENSE-tabler.txt
 
 ---
 
-## 8. 매핑표 (208개)
+## 8. 매핑표 (212개)
 
 출처가 `이름` 형태면 **Tabler Icons 3.55.0(MIT)** 의 `icons/outline/<이름>.svg` 입니다.
 **자작**은 한글 고유 기능이라 세트에 대응하는 그림이 없어 같은 규격으로 그린 것입니다(5절).
@@ -365,7 +370,11 @@ HWP4tvOS/Resources/icons/LICENSE-tabler.txt
 |---|---|
 | `ic.rv.accept` | `check` |
 | `ic.rv.compare` | `versions` |
+| `ic.rv.memoadd` | `message-plus` |
+| `ic.rv.memodel` | `message-minus` |
 | `ic.rv.memos` | `messages` |
+| `ic.rv.next` | `chevron-right` |
+| `ic.rv.prev` | `chevron-left` |
 | `ic.rv.reject` | `x` |
 | `ic.rv.stats` | `report-analytics` |
 | `ic.rv.track` | `git-compare` |

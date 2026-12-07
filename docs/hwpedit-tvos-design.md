@@ -1,11 +1,13 @@
-# HWP4tvOS — 애플TV용 한글문서(hwp/hwpx) 편집기 상세 설계 **v2**
+# HWP4tvOS — 애플TV용 한글문서(hwp/hwpx) 편집기 상세 설계 **v3**
 
-작성: 2026-12-03 · 개정: 2026-12-04(v2.1 — Rob 결정 7건 확정) · 대상: tvOS 16.6 (A15, TrollStore)
+작성: 2026-12-03 · 개정: 2026-12-07(**v3 — 0단계 조사 결과 전면 반영**) · 대상: tvOS 16.6 (A15, TrollStore)
 저장소: `sojubada/HWP4tvOS`(생성 완료) · 번들 ID `com.sojubada.hwp4tvos`
 
 | 짝 문서 | 내용 |
 |---|---|
-| `hwpedit-feature-matrix.md` | **기능 원장** — 412항목, 기능 ID, 단축키, 단계. 설계·코드·시험의 유일한 출처 |
+| `hwpedit-feature-matrix.md` | **기능 원장** — 381항목, 기능 ID, 단축키, 단계. 설계·코드·시험의 유일한 출처. 숫자는 `tools/count-matrix.py` 가 계산 |
+| `hwpedit-stage0-findings.md` | **0단계 조사 결과** — 이 v3의 근거. 엔진 세션 ABI·왕복 실측·툴체인 |
+| `hwpedit-engine-coverage.md` | 엔진 대조 — 요청·함수 ↔ 원장 판정(E·E+·A·X·Y) |
 | `hwpedit-icon-spec.md` | 기능키 아이콘 설계서(제미나이 작화용) |
 | `hwpedit-tvos-plan.md` | 단계별 실행계획 |
 | `hwpedit-stage1-guide.md` | 1단계 작업 지침(코드 포함) |
@@ -15,48 +17,89 @@
 
 ---
 
-## 0. v1 → v2 변경점
+## 0. v2 → v3 변경점 — 설계의 절반이 **없어졌습니다**
 
-v1은 "글자 고치기 + 저장"에 범위를 좁힌 설계였습니다. **한글 기능 98% 구현**이 목표로 바뀌었으므로 아래를 고쳤습니다.
+0단계 조사(`hwpedit-stage0-findings.md`)에서 **우리가 설계한 것이 rhwp에 이미 있다**는 것이 확인됐습니다.
+그래서 v3의 변경은 대부분 **삭제**입니다. 만들 것이 줄었습니다.
 
-| # | v1 | v2 |
-|---|---|---|
-| 1 | hwpx는 XML 직접 패치가 **기본 저장** | XML 패치는 **글자만 바꿘 경우의 안전 경로**로 격하. 서식·표·개체를 고치면 **문서모델 저장(serializer)** 이 유일한 길 → **저장 3경로 + 검증**으로 재설계(7절) |
-| 2 | 편집 = 텍스트 1종 | **편집기 4종**(텍스트·서식·개체·표/수식)과 공통 편집 커널(6절) |
-| 3 | 조판은 구역 전체 재조판 | **더티 영역 기반 증분 조판**(5절). 98% 범위에서는 구역 통째 재조판이 너무 느림 |
-| 4 | 화면은 뷰어 + 편집 오버레이 | **기능키 체계(리본·퀵팔레트·작업창·대화상자 공통 틀)** 를 설계에 넣음(9절). 아이콘 설계서와 1:1 |
-| 5 | C ABI 30여 개 | **커맨드 1개 창구 + 조회 다수**로 재설계(4절). 기능이 400개면 함수를 400개 만들 수 없음 |
-| 6 | 범위를 문장으로 서술 | **기능 원장(412항목)으로 분리**. 커버리지를 숫자로 셈 |
-| 7 | — | **문서 운영 규약 추가**(16절) — 설계서·계획서의 Google Docs 미러링과 원본 어긋남 방지 |
+| # | v2 | v3 | 근거 |
+|---|---|---|---|
+| 1 | `hwpedit_*` C ABI **30여 개**를 우리가 설계 | **폐기.** rhwp 네이티브 세션 ABI(C 함수 8개 + JSON 요청 45종)를 그대로 쓴다. 우리 몫은 **얇은 Swift 래퍼** | 조사 1절 |
+| 2 | 상자 바이너리 형식 `HBX2` 를 우리가 정의 | **폐기.** `HitTest`·`Caret`·`SelectionRects`·`MoveVertical` 요청이 있다 | 조사 1절 |
+| 3 | 리비전·쪽 캐시를 우리가 관리 | **폐기.** rhwp의 `revision`·`fontGeneration`·`IsFrameCurrent` 를 쓴다 | 조사 3-5 |
+| 4 | 전경 레이어는 우리가 직접 그린다(확정) | **두 길을 다 만들고 실기기 측정으로 고른다** — 직접 그리기 / `RenderRegion` 왕복 | 3.1절 |
+| 5 | 셀 `LIST_HEADER` 스펙 외 2바이트를 우리가 고친다 | **rhwp가 이미 처리한다.** 우리가 손대지 않는다 | 조사 3-4 |
+| 6 | 라운드트립 검증기를 처음부터 만든다 | **상류 것을 쓴다** — `roundtrip_ir_diff`·`serialize_hwp_with_verify`·`check_package`·`ContentLossReport`. 그 위에 우리 숫자 대조와 **HwpForge 교차 검증**을 얹는다 | 조사 3-3·5절 |
+| 7 | 한글 조합은 확정 때 `text.insert` 한 번 | **자모 조합은 우리가, 문서 반영은 `Begin/Update/Commit/CancelComposition`** 으로 | 조사 1절 |
+| 8 | 메모리는 우리 쪽 단위 LRU | **`SetRasterCacheLimit`·`RasterCacheStats`** 를 쓴다 | 조사 1절 |
+| 9 | 저장은 우리가 임시 파일·rename | **`PrepareSave`→`AcknowledgeSave`/`CancelSave` 2단계 토큰**에 우리 파일 쓰기를 끼운다 | 조사 1절 |
+| 10 | hwp·hwpx·hml·**HWP 3.0** 모두 편집·저장 | **HWP 3.0은 읽기 전용.** 왕복 15건 전멸(176자→94자). 형식 판정은 **확장자가 아니라 파일 머리글** | 조사 6절 |
+| 11 | 2~6단계는 "엔진 개발" | **"이미 노출된 것을 네이티브 ABI에 올리기".** 성격이 바뀌었다 | 조사 2절 |
+| 12 | 커버리지 **98.0%**(추정) | **91.2%**(계산). 분모·분자·단계 분포를 스크립트가 센다 | 원장 0절 |
 
----
+### 지워서 줄어든 일
+
+| 안 만들게 된 것 | v2에서 예상한 분량 |
+|---|---|
+| C ABI 함수 30여 개 + 버퍼 규약 | `cmd.rs`·`query.rs` 전부 |
+| 상자 바이너리 직렬화·파서(32B 헤더 + 4종 레코드) | `boxes.rs` 전부 + Swift 파서 |
+| 리비전·쪽 캐시 키 관리 | `layout.rs` 절반 |
+| 라운드트립 검증기 8개 대조 항목 구현 | `save_verify.rs` 절반 |
+
+**남는 일은 "요청을 보내고 받은 JSON을 화면에 붙이는 것"입니다.** 이것이 2~6단계의 성격입니다.
 
 ## 1. 착수 전 9문항 (플레이북 2절)
 
 | # | 문항 | 답 |
 |---|---|---|
 | 1 | 대상 기기 | **Apple TV 4K 3세대(A15) / tvOS 16.6 / TrollStore** 2대. 27.0·A12 기기는 대상 아님 |
-| 2 | 상위 저장소·계보·검증 이력 | **`edwardkim/rhwp`**(MIT). HWP5·HWPX·HML 파싱·조판·렌더·**저장**·편집 커맨드(`document_core/commands`), Rust 테스트 3,400여 개, 최신 태그 v0.8.7(2026-10-06), v0.9.1 배포 준비. 포크 활발(cskwork, kkyu8925, heemangstudio/Rauhwpx). **98% 목표를 자작으로 달성할 길은 없고 이 엔진이 유일한 현실적 기반** |
+| 2 | 상위 저장소·계보·검증 이력 | **`edwardkim/rhwp`**(MIT). HWP5·HWPX·HML 파싱·조판·렌더·**저장**·편집 커맨드(`document_core/commands`), Rust 테스트 3,400여 개, 최신 태그 v0.8.7(2026-10-06), v0.9.1 배포 준비. 포크 활발(cskwork, kkyu8925, heemangstudio/Rauhwpx). **0단계에서 확인: 편집기 세션 ABI·히트테스트·캐럿·조합·2단계 저장·증분 렌더가 모두 있다.** 이 엔진이 유일한 현실적 기반이고, 쓸 수 있음이 실측으로 확인됐다 |
 | 3 | tvOS SDK에 없는 API | PDFKit → `CGPDFDocument`. WebKit·QuickLook·UIPrint* → 안 씀(X-1). 시스템 한글 IME로 문서 직접 입력 경로 없음 → 자체 2벌식 조합기. 모두 **선택 기능**이고 초기화 전제조건이 아님 |
-| 4 | tvos-arm64 슬라이스 | 선행 바이너리 **안 씀**. rhwp를 소스에서 `aarch64-apple-tvos`(Tier 3: nightly + `-Z build-std`)로 빌드. 순수 Rust 의존성만, `native-skia` **금지** |
+| 4 | tvos-arm64 슬라이스 | 선행 바이너리 **안 씀**. rhwp를 소스에서 `aarch64-apple-tvos`(Tier 3: nightly + `-Z build-std`)로 빌드. **0단계 확인: `--no-default-features` 컴파일 통과(1분 4초), `native-skia` 는 기본값 아님, 막는 것은 `ring` 1건뿐이었고 `ureq`·`wuff` 를 `webfonts` 선택 feature로 돌려 끊었다(의존성 227→210)** |
 | 5 | 권한으로 풀리는가 | 아님. TrollStore 권한은 서명 없는 IPA 설치에만 필요 |
 | 6 | 2,097MB 상한 | 쪽 캐시·Paint IR·글자 상자를 쪽 단위 LRU + 파일 `mmap`. 11절 |
 | 7 | 쓰기 가능한 경로 | **앱 컨테이너 안**만. `/var/mobile/Media/` 아래 불가. 11.3절 |
-| 8 | 코드 없는 0단계 | 컨테이너에서 rhwp를 x86-64로 빌드해 **편집 커맨드 범위 조사 + 왕복 저장 전수 시험**(앱 코드 0줄) |
+| 8 | 코드 없는 0단계 | **완료.** 컨테이너에서 x86-64로 빌드해 요청 범위 조사·히트테스트 실동작·왕복 300건 실측(앱 코드 0줄). 13.6MB hwpx에서 `(200,300) → 구역 0 · 문단 3 · 오프셋 0 · 캐럿(105.8, 207.2, 높이 13.3)` |
 | 9 | 릴리즈 없이 원인을 보는가 | 1단계에 DiagLog 전부 + 수집 B·C + 런타임 스위치. 12절 |
 
 ---
 
 ## 2. 범위
 
-- **들어가는 것**: 기능 원장 412항목 중 **395항목**(단계 1~7). 커버리지 **98.0%**.
-- **원리상 불가 9건(X군)**: 인쇄, 매크로, OLE 편집, 맞춤법, 번역, 메일 머지(DB), DRM, 스캐너, 한컴 클라우드. **분모에서 뺍니다.**
-- **8단계 이후 8건(Y군)**: 변경추적 한컴 호환 저장, 3자 병합, 색인, 글맵시 전 프리셋, 차트 일부, 세로쓰기 혼합, 교정부호 입력, 문단 단위 증분 조판.
-- **형식 순서(확정)**: **hwpx 먼저**. hwpx 읽기·편집·저장이 4단계, **hwp 바이너리 저장은 6단계**입니다. hwp 읽기는 2단계부터 됩니다.
+- **들어가는 것**: 기능 원장 **381항목** 중 **343항목**(단계 1~7). 커버리지 **343 / 376 = 91.2%**.
+  - 분모 376 = 381 − X군 5. 분자 343 = 376 − Y군 33. **검산: 343 + 33 = 376.**
+  - 숫자는 `tools/count-matrix.py` 가 원장을 읽어 계산합니다. 이 문서에 손으로 적은 수는 없습니다.
+- **원리상 불가(X군)**: 인쇄, 매크로, OLE 편집, 맞춤법, 번역, 메일 머지(DB), DRM, 스캐너, 한컴 클라우드,
+  전자 서명은 **원장 행이 아닙니다**(원장 0절 X군 규칙). 원장에 행이 있고 분모에서 빠지는 것은
+  ST-08·ST-13·ST-14·OB-44·SC-02 **5건**입니다.
+- **8단계 이후(Y군) 33건**: 차트 편집 9, 필드·차례·색인 9, 줄 번호 3, 세로쓰기 2, 변경 내용·교정부호 4,
+  창 나누기·새 창 2, 개체 3, 문서 이력 1. 원장 Y군 절에 이유를 적었습니다.
+- **형식 순서(확정)**: **hwpx 먼저.** hwpx 읽기·편집·저장이 4단계, **hwp 바이너리 저장은 6단계**.
+  hwp 읽기는 2단계부터.
 - **1차 편집 범위(확정)**: 글자 삽입·삭제·치환, 찾아 바꾸기, 표 칸 글자, 굵게·글자크기, **글자색**.
-- **이 앱은 한글문서 전용**입니다. docx/pptx/xlsx/pdf는 Argo가 담당합니다. 여기에 넣지 않습니다(범위 확산 방지 — 회고 3절 2항).
 
----
+### 2.1 HWP 3.0은 읽기 전용입니다 (v3 신설)
+
+0단계 왕복 시험에서 **HWP 3.0 샘플 15건이 전부 글자를 잃었습니다**(`hwp3-curve.hwp` 176자 → 94자).
+hwpx·hwp5는 불일치 0이었습니다.
+
+| 형식 | 읽기 | 편집 | 덮어쓰기 저장 | 변환 저장 |
+|---|---|---|---|---|
+| hwpx | ○ | ○ | ○ (4단계) | — |
+| hwp5 | ○ | ○ | ○ (6단계) | hwpx |
+| hml | ○ | ○ | ○ (6단계) | hwpx |
+| **HWP 3.0** | ○ | **×** | **× 영구 금지** | **hwpx로만** |
+
+- **형식은 확장자로 판정하지 않습니다.** 파일 머리글(CFB 서명·`HWP Document File` 문자열·ZIP `mimetype`)로
+  판정합니다. `.hwp` 확장자를 가진 3.0 파일이 실제로 있습니다.
+- HWP 3.0을 열면 상태줄에 **"읽기 전용 — 고치려면 hwpx 사본으로 저장하십시오"** 를 띄우고,
+  편집 기능키를 전부 비활성으로 그립니다. 저장 단추는 **hwpx 변환 저장 하나만** 살립니다.
+- 이 판정은 `Parse` 로그에 숫자와 함께 남깁니다: `format=hwp3 readonly=1 chars=176`.
+
+### 2.2 이 앱의 경계
+
+**이 앱은 한글문서 전용입니다.** docx/pptx/xlsx/pdf는 Argo가 담당합니다. 여기에 넣지 않습니다
+(범위 확산 방지 — 회고 3절 2항).
 
 ## 3. 아키텍처
 
@@ -65,133 +108,143 @@ v1은 "글자 고치기 + 저장"에 범위를 좁힌 설계였습니다. **한�
 │ 화면 계층                                                             │
 │   RibbonBar(기능키)  QuickPalette  TaskPanel  ModalSheet  StatusBar   │
 │   PageCanvasView(배경: CGPDF/비트맵)                                  │
-│   LiveEditLayer(전경: 편집 중 문단·셀·개체만 직접 그림)                │
+│   LiveEditLayer(전경: 편집 중 문단·셀·개체만 — 2안 중 택1, 3.1절)      │
 │   ObjectHandleLayer(개체 손잡이·회전)  CursorLayer(마우스 커서)        │
 ├───────────────────────────────────────────────────────────────────────┤
 │ 편집 커널 (Swift)                                                     │
-│   EditKernel     커맨드 큐·되돌리기·더티 영역·조판 요청 조정           │
+│   EditKernel     요청 큐·리비전 추적·더티 영역·렌더 요청 조정          │
 │   Selection      캐럿·범위·셀 블록·열 블록·개체 선택                   │
-│   HitTester      글자/셀/개체 상자 → 논리 위치                         │
-│   HangulComposer 2벌식 조합기                                         │
+│   HangulComposer 2벌식 조합기 (자모 조합만 — 문서 반영은 엔진)         │
 │   KeyRouter      GCKeyboard ↔ UIPress (하나만 활성)                   │
 │   HWPMouse       CoreBluetooth(X1 중계기) 전용 직렬 큐                 │
 │   DiagLog / DiagConfig / DiagSink(파일·UDP)                           │
-├──────────────────────── C ABI  hwpedit_* ─────────────────────────────┤
-│ rust/hwpedit (staticlib)                                              │
-│   cmd.rs      커맨드 1창구(JSON 커맨드 → 문서모델 변경)                │
-│   query.rs    조회(문단·상자·서식·개체·표·스타일 목록)                 │
-│   layout.rs   조판 요청·더티 전파·쪽 리비전                            │
-│   paint.rs    Paint IR → 쪽 SVG → PDF (usvg, svg2pdf)                 │
-│   boxes.rs    Paint IR → 글자·셀·개체 상자 바이너리                    │
-│   save*.rs    저장 3경로 + 라운드트립 검증                             │
-│   fontreg.rs  글꼴 등록·별칭·폭 프로필                                 │
-│   └ vendor/rhwp  parser·model·document_core·renderer·serializer       │
+├─────────────── RhwpSession (얇은 Swift 래퍼 — 우리 몫) ───────────────┤
+│   open/close · request(JSON) · buffer_copy/release · capabilities     │
+│   요청 타입 45종을 Swift `enum Request` 로 받고 응답을 `Codable` 로    │
+│   HitTest·Caret·SelectionRects·MoveVertical·Render*·Prepare/Ack Save  │
+├──────── rhwp 네이티브 세션 ABI (C 함수 8개 · 상류 그대로) ────────────┤
+│ rust/hwp4tvos-shim (staticlib, 얇음)                                  │
+│   features: 끄기 스위치만. `webfonts` 는 끈다(ring 소거)              │
+│   └ vendor/rhwp  bindings/Native · document_core · renderer           │
+│                  serializer(+verify) · parser                         │
 └───────────────────────────────────────────────────────────────────────┘
 ```
+
+**v2와 달라진 곳은 아래 두 칸입니다.** `cmd.rs`·`query.rs`·`boxes.rs`·`layout.rs`·`save*.rs` 를
+우리가 쓰는 계획이 없어지고, 그 자리에 **상류 ABI + 얇은 Swift 래퍼**가 들어왔습니다.
+`rust/hwp4tvos-shim` 은 **빌드 feature를 끄고 켜기 위한 껍데기**이고 로직을 담지 않습니다.
 
 ### 3.1 세 겹 그리기
 
 | 겹 | 무엇 | 갱신 시점 | 비용 |
 |---|---|---|---|
 | **배경** | 조판 끝난 쪽 그림(PDF→비트맵) | 조판 확정 | 쪽당 수십~수백 ms |
-| **전경** | 편집 중인 **문단 / 셀 / 글상자 / 개체 하나** | 입력마다(60fps) | 1ms 미만 |
+| **전경** | 편집 중인 **문단 / 셀 / 글상자 / 개체 하나** | 입력마다(60fps 목표) | 아래 두 안 |
 | **장식** | 캐럿·선택 음영·개체 손잡이·마우스 커서·조판 부호 | 입력마다 | 0.1ms |
 
-- 전경은 대상의 **경계 상자만 덮고 다시 그립니다**(배경 비트맵의 그 영역을 배경색/셀 채움색으로 지운 뒤 글자를 올림).
-- 전경 글자 폭은 Rust가 준 **보정된 advance 표**를 씁니다. 조판 엔진과 같은 수를 쓰므로 확정 후 글자가 밀리지 않습니다(10절).
-- 전경이 감당하지 못하는 편집(문단 수가 바뀌는 Enter·표 구조 변경·쪽이 바뀌는 서식)은 **즉시 조판**으로 넘깁니다. 판단 기준은 5.2절 표.
+#### 전경을 어떻게 그리는가 — **두 안을 다 만들고 실기기로 고릅니다** (v3 변경)
+
+v2는 "우리가 직접 그린다"로 확정해 뒀습니다. 그런데 rhwp에 `RenderRegion`·`RenderTiledRegion` 이
+있으므로, **엔진에 영역만 다시 그려 달라고 하는 길**이 생겼습니다. 어느 쪽이 빠른지는 **측정 전에는 모릅니다.**
+
+| | **1안 — 직접 그리기** | **2안 — `RenderRegion` 왕복** |
+|---|---|---|
+| 하는 일 | Paint IR의 글리프런·보정 advance로 Swift가 CoreGraphics에 글자를 올린다 | 더티 사각형을 엔진에 보내고 받은 그림을 그 자리에 붙인다 |
+| 좋은 점 | 왕복이 없다. 조합 중 글자를 밑줄로 바로 그릴 수 있다 | **조판 엔진과 100% 같은 결과.** 글자가 밀리지 않는다 |
+| 나쁜 점 | advance·줄 나눔을 우리가 재현해야 하고, 틀리면 확정 때 글자가 **움직인다** | 왕복 비용. 30ms 목표를 못 맞출 수 있다 |
+| 위험 | 두 조판기가 생긴다(가장 비싼 실패 유형) | 느리면 편집이 안 된다 |
+
+- **둘 다 구현하고 진단 화면 스위치로 바꿉니다.** 기본값은 **2안**입니다 — 두 조판기를 만드는 위험이
+  속도 위험보다 비싸기 때문입니다.
+- **판정 시점은 2단계 끝**(캐럿까지 올라간 시점)입니다. 판정 방법:
+  실기기에서 한 문단에 글자 1개 삽입 → 화면 반영까지의 시간을 **200회 측정**해 중앙값·95분위를 봅니다.
+  **95분위 30ms 이하면 2안 고정**, 넘으면 1안으로 바꾸고 그 사실과 숫자를 `docs/RELEASE_*.md` 에 적습니다.
+- 어느 안이든 전경은 대상의 **경계 상자만** 덮고 다시 그립니다(배경 비트맵의 그 영역을 지운 뒤 올림).
+- 1안을 쓰게 되면 글자 폭은 Rust가 준 **보정된 advance 표**를 씁니다(10절). 추측값을 쓰지 않습니다.
+- 전경이 감당하지 못하는 편집(문단 수가 바뀌는 Enter·표 구조 변경·쪽이 바뀌는 서식)은 **즉시 조판**으로
+  넘깁니다. 판단 기준은 5.2절 표.
 
 ---
 
-## 4. C ABI — 커맨드 1창구 + 조회
+## 4. 엔진 창구 — rhwp 네이티브 세션 ABI (v3 전면 교체)
 
-기능이 400개이므로 함수를 기능마다 만들지 않습니다. **변경은 커맨드 1개 창구**로 보내고, **조회만 전용 함수**를 둡니다.
+> **v2의 `hwpedit_*` C ABI 30여 개는 폐기했습니다.** rhwp 저장소에 `bindings/Native`(C ABI)와
+> `bindings/swift`(Swift 패키지)가 이미 있고, 우리가 설계했던 것과 **목적이 같습니다.**
+> 우리가 만드는 것은 ABI가 아니라 **그 위의 얇은 Swift 래퍼 `RhwpSession`** 입니다.
+
+### 4.1 C 함수는 8개뿐입니다
 
 ```c
-/* ── 수명 ── */
-int32_t  hwpedit_open(const char* path, uint32_t flags, uint64_t* out_doc);
-void     hwpedit_close(uint64_t doc);
-const char* hwpedit_last_note(void);   /* "hwpx 열기: 구역 3, 문단 812, 표 14, 그림 6, 실패 0, 412ms" */
-const char* hwpedit_version(void);     /* "hwpedit 0.1.0 / rhwp 0.8.7" */
-int32_t  hwpedit_capabilities(char* out_json, size_t cap);  /* 지원 커맨드 목록 — 0단계 조사 결과가 여기로 */
-
-/* ── 변경: 단일 창구 ── */
-/* cmd_json 예:
-   {"op":"text.insert","para":812,"at":14,"text":"가나"}
-   {"op":"char.set","range":{"para":812,"at":3,"len":5},"bold":true,"size":1100}
-   {"op":"para.set","para":812,"align":"center","lineSpacing":{"kind":"percent","value":160}}
-   {"op":"table.mergeCells","table":7,"from":[1,1],"to":[2,3]}
-   {"op":"object.transform","obj":22,"x":1200,"y":800,"w":4000,"h":3000,"rot":0}
-   {"op":"eq.setScript","obj":31,"script":"x^2 over 2"}
-   {"op":"find.replaceAll","needle":"구","with":"신","opts":{"regex":false}}
-   결과 JSON: {"ok":true,"rev":918,"dirty":{"sections":[0],"pages":[3,4]},
-               "note":"text.insert para=812 len=2 chars 14→16"} */
-int32_t  hwpedit_exec(uint64_t doc, const char* cmd_json, char* out_json, size_t cap);
-int32_t  hwpedit_exec_batch(uint64_t doc, const char* cmds_json_array, char* out_json, size_t cap);
-int32_t  hwpedit_undo(uint64_t doc, char* out_json, size_t cap);
-int32_t  hwpedit_redo(uint64_t doc, char* out_json, size_t cap);
-int32_t  hwpedit_dirty(uint64_t doc);          /* 0 = 변경 없음 */
-int32_t  hwpedit_undo_depth(uint64_t doc, uint32_t* undo, uint32_t* redo, uint64_t* bytes);
-
-/* ── 조판·렌더 ── */
-int32_t  hwpedit_layout(uint64_t doc, const char* scope_json, char* out_json, size_t cap);
-         /* scope_json: {"sections":[0],"pages":[3,4]} 또는 {"all":true} */
-int32_t  hwpedit_page_count(uint64_t doc);
-int32_t  hwpedit_page_pdf(uint64_t doc, uint32_t page, const char* out_path);
-int32_t  hwpedit_page_size(uint64_t doc, uint32_t page, double* w, double* h);
-int32_t  hwpedit_page_rev(uint64_t doc, uint32_t page, uint64_t* rev);  /* 캐시 무효화 판단 */
-
-/* ── 조회: 히트테스트·전경 그리기 ── */
-int32_t  hwpedit_page_boxes(uint64_t doc, uint32_t page, uint8_t* out, size_t cap, size_t* used);
-int32_t  hwpedit_para_advances(uint64_t doc, uint64_t para, float* out, size_t cap, size_t* used);
-int32_t  hwpedit_para_text(uint64_t doc, uint64_t para, char* out, size_t cap, size_t* used);
-int32_t  hwpedit_para_runs(uint64_t doc, uint64_t para, uint8_t* out, size_t cap, size_t* used);
-
-/* ── 조회: 화면에 현재 상태 보이기(리본 토글·대화상자 초기값) ── */
-int32_t  hwpedit_char_props(uint64_t doc, const char* range_json, char* out_json, size_t cap);
-int32_t  hwpedit_para_props(uint64_t doc, uint64_t para, char* out_json, size_t cap);
-int32_t  hwpedit_table_props(uint64_t doc, uint64_t table, char* out_json, size_t cap);
-int32_t  hwpedit_object_props(uint64_t doc, uint64_t obj, char* out_json, size_t cap);
-int32_t  hwpedit_styles(uint64_t doc, char* out_json, size_t cap);
-int32_t  hwpedit_outline(uint64_t doc, char* out_json, size_t cap);     /* 작업창 개요 */
-int32_t  hwpedit_fields(uint64_t doc, char* out_json, size_t cap);      /* 누름틀 목록 */
-int32_t  hwpedit_bookmarks(uint64_t doc, char* out_json, size_t cap);
-int32_t  hwpedit_memos(uint64_t doc, char* out_json, size_t cap);
-int32_t  hwpedit_stats(uint64_t doc, char* out_json, size_t cap);       /* RV-05 */
-int32_t  hwpedit_doc_fonts(uint64_t doc, char* out_json, size_t cap);
-
-/* ── 글꼴 ── */
-int32_t  hwpedit_register_font(const char* path);
-int32_t  hwpedit_font_alias(const char* want, const char* use);
-int32_t  hwpedit_font_profile(const char* family, const char* json);  /* 폭 보정 프로필 */
-
-/* ── 저장 ── */
-/* mode 0 = hwpx 바이트 보존(글자만 바꿘 경우) · 1 = 문서모델 저장(원본 형식)
-   2 = hwpx로 변환 저장 · 3 = hml · 4 = PDF 내보내기 */
-int32_t  hwpedit_save(uint64_t doc, const char* out_path, uint32_t mode, char* report, size_t cap);
-int32_t  hwpedit_verify(uint64_t doc, const char* saved_path, char* report, size_t cap);
-int32_t  hwpedit_journal_append(uint64_t doc, const char* path);  /* 복구용 커맨드 로그 */
-int32_t  hwpedit_journal_replay(uint64_t doc, const char* path, char* out_json, size_t cap);
+char *rhwp_session_open(const uint8_t *data, size_t len,
+                        const uint8_t *password, size_t pw_len);
+char *rhwp_session_request(uint64_t handle, const uint8_t *request, size_t request_len);
+char *rhwp_session_close(uint64_t handle);
+char *rhwp_session_capabilities(void);
+char *rhwp_session_buffer_copy(uint64_t buffer, uint8_t *dst, size_t cap);
+char *rhwp_session_buffer_release(uint64_t buffer);
+char *rhwp_native_host_request(const uint8_t *req, size_t req_len,
+                               const uint8_t *data, size_t data_len);
+char *rhwp_string_free(char *s);
 ```
 
-### 4.1 규칙
+- 모든 변경·조회는 `rhwp_session_request` 하나로 들어갑니다. **요청은 JSON, 종류는 45가지.**
+- 큰 결과(렌더 비트맵)는 JSON에 담지 않고 **버퍼 핸들**로 돌려주며, `buffer_copy` → `buffer_release` 로 받습니다.
+- 반환이 `char*` 이므로 **받은 문자열은 반드시 `rhwp_string_free`**. Swift 래퍼에서 `defer` 로 묶습니다.
+- 세션 핸들은 **문서당 1개**. 여러 문서(FL-15 탭)는 핸들 여러 개입니다.
 
-1. **커맨드 이름은 기능 원장 ID와 묶어 둡니다.** `hwpedit_capabilities()`가 돌려주는 목록에 `{"op":"char.set","features":["CH-03","CH-04"]}`처럼 적어, **원장과 코드가 어긋나면 바로 드러나게** 합니다.
-2. rhwp에 대응 기능이 없는 커맨드는 `capabilities`에서 빠집니다. 화면은 **없는 기능의 기능키를 비활성**으로 그립니다(숨기지 않습니다 — 사용자가 "없는 기능"임을 알 수 있게).
-3. **API 이름을 추측해 코드에 박지 않습니다.** 0단계 조사표가 `capabilities` 구현의 입력입니다.
-4. 모든 진입점은 `catch_unwind`. 실패 시 음수 + `last_note`에 **숫자가 든 한 줄**.
-5. 버퍼는 Swift가 할당. 부족하면 `used`에 필요한 크기를 담고 음수 반환.
-6. JSON은 경계에서만 씁니다. **쪽당 수천 개가 나오는 글자 상자는 바이너리**(5.3절).
+### 4.2 요청 45종 — 우리 기능 원장과의 대응
+
+| 묶음 | 요청 | 쓰는 곳(원장) |
+|---|---|---|
+| 편집 | `ExecuteCommand` · `BeginEdit` · `SetSelection` · `ReplaceSelection` · `PasteText` · `PasteHtml` · `CopySelection` · `CutSelection` | ED · CH · PA · ST · TB · OB |
+| **한글 조합** | `BeginComposition` · `UpdateComposition` · `CommitComposition` · `CancelComposition` · `FocusLost` · `ImeContext` · `ImeEditContext` · `ApplyImeEdit` | 8.3절 |
+| **좌표↔문서** | `HitTest{page,x,y}` · `Caret{position}` · `SelectionRects{selection}` · `MoveVertical{position,direction,preferredX}` | 5.3절 |
+| 되돌리기 | `Undo` · `Redo` · `ClearHistory` (모두 `expectedRevision` 동반) | ED-10·11 |
+| 렌더 | `Render{page,scale}` · `RenderRegion` · `RenderTiledRegion` · `PageSize` · `IsFrameCurrent{revision,fontGeneration}` | 5.1·5.4절 |
+| 캐시·메모리 | `ClearCaches` · `CacheStats` · `SetRasterCacheLimit` · `RasterCacheStats` | 11.2절 |
+| 글꼴 | `SetFonts{paths,environment}` · `FontState` | 10절 |
+| **저장** | `PrepareSave` → `AcknowledgeSave` / `CancelSave` (토큰 2단계) | 7절 |
+| 기타 | `Info` · `Accessibility` | FL-10 · RV-05 |
+
+### 4.3 우리가 더하는 것 — 세 가지뿐입니다
+
+1. **기능 ID 대응표.** `capabilities` 응답에 `{"op":"char.set","features":["CH-03","CH-04"]}` 처럼
+   **원장 ID를 붙여** 돌려주도록 포크에 한 겹 더합니다. 원장과 코드가 어긋나면 **앱 시작 때 드러납니다.**
+2. **E+ 항목의 JSON 키 열기.** 자간·장평·기준선(CH-13·14·15)은 `CharShapeMods` 에 **값은 있는데 JSON 키가
+   없습니다.** 키만 열면 됩니다. 엔진 기능을 만드는 것이 아닙니다.
+3. **A 판정 항목은 앱에서 만듭니다** — 열 블록, 정규식 찾기, 서식 찾아 바꾸기, 상용구, 한자 변환(축소),
+   보기·도구·진단 화면. 엔진 요청으로 풀 수 없는 것들이고, 원장에 `A` 로 적혀 있습니다.
+
+> **포크에 더할 것은 `rhwp_session_request` 의 JSON 종류를 늘리는 방식으로만 더합니다.
+> 새 C 함수를 만들지 않습니다.** 상류 버전을 올려 받을 수 있어야 합니다(저장 버그 수정이 계속 올라옵니다).
+
+### 4.4 규칙
+
+1. **모든 변경 요청은 `expectedRevision` 을 동반합니다.** 어긋나면(다른 요청이 먼저 반영됐으면)
+   재조회 후 재시도합니다. 낙관적 동시성을 우리가 설계하지 않습니다 — 엔진 규약을 따릅니다.
+2. `capabilities` 는 **앱 시작 때 1회** 읽어 보관합니다. 없는 기능의 기능키는 **비활성으로 그리고
+   숨기지 않습니다**(사용자가 "없는 기능"임을 알 수 있게).
+3. **요청 이름을 추측해 코드에 박지 않습니다.** `capabilities` 가 유일한 출처입니다.
+4. Swift 래퍼의 모든 진입점은 실패를 `Edit`·`Render`·`Save` 카테고리에 **숫자가 든 한 줄**로 남깁니다.
+5. JSON은 경계에서만 씁니다. 쪽당 수천 개가 나오는 결과는 **버퍼 핸들**로 받습니다(4.1절).
+6. 래퍼는 **상태를 갖지 않습니다.** 핸들과 마지막 리비전만 들고 있고, 문서 내용을 Swift 쪽에 복사해 두지 않습니다.
 
 ---
 
 ## 5. 조판·렌더
 
-### 5.1 리비전과 캐시
+### 5.1 리비전과 캐시 — 엔진 것을 씁니다 (v3 교체)
 
-- 문서는 **리비전 번호**를 갖습니다. 커맨드 결과가 `rev`와 `dirty`(구역·쪽 목록)를 돌려줍니다.
-- 쪽 캐시 항목은 `(page, rev)`로 키를 만듭니다. `hwpedit_page_rev()`가 바뀐 쪽만 다시 그립니다.
-- 조판은 **백그라운드 직렬 큐** 하나에서만 돕니다. 입력 스레드는 막지 않습니다.
+> v2는 쪽 캐시 키를 `(page, rev)` 로 우리가 관리하도록 설계했습니다. **폐기합니다.**
+
+- 문서는 엔진이 매기는 **`revision`** 을 갖고, 모든 변경 응답이 새 `revision` 을 돌려줍니다.
+- 글꼴 등록·별칭이 바뀌면 **`fontGeneration`** 이 올라갑니다. 글꼴이 바뀌면 조판도 바뀌므로
+  **캐시 무효화 조건은 `revision` 하나가 아니라 `(revision, fontGeneration)` 쌍**입니다.
+  v2 설계는 이 두 번째 축을 빠뜨리고 있었습니다.
+- 화면에 지금 걸린 그림이 최신인지는 **`IsFrameCurrent{revision, fontGeneration}`** 한 번으로 묻습니다.
+  우리가 비교 로직을 쓰지 않습니다.
+- 조판·렌더 요청은 **백그라운드 직렬 큐** 하나에서만 보냅니다. 입력 스레드는 막지 않습니다.
+- 더티 영역은 변경 응답이 돌려주는 범위를 그대로 씁니다. 우리가 전파 규칙을 만들지 않습니다.
 
 ### 5.2 즉시 조판 / 지연 조판 판정표
 
@@ -212,31 +265,31 @@ int32_t  hwpedit_journal_replay(uint64_t doc, const char* path, char* out_json, 
 - 지연 조판 확정 시점: Enter / 캐럿이 다른 문단으로 / **1.5초 무입력** / 저장 / 쪽 이동 / 리본에서 다른 기능 누름.
 - **전경이 "이 편집은 못 맡는다"고 판단하면 스스로 즉시 조판으로 승격**하고, 그 사실을 `Layout` 로그에 숫자와 함께 남깁니다(`promote reason=linecount 3→4`).
 
-### 5.3 상자 바이너리 (`hwpedit_page_boxes`) — v2 확장
+### 5.3 좌표 ↔ 문서 변환 — 요청 4종 (v3 전면 교체)
 
-리틀엔디언 고정폭. v1의 문단·글자에 **셀·개체**를 더했습니다.
+> **v2의 `HBX2` 상자 바이너리 형식은 폐기했습니다.** 32바이트 헤더와 4종 레코드를 정의하고
+> Swift 파서를 쓰려던 계획이 없어집니다. 엔진에 요청 4종이 이미 있습니다.
+
+| 요청 | 묻는 것 | 쓰는 곳 |
+|---|---|---|
+| `HitTest{page, x, y}` | 쪽 좌표 → `{sectionIndex, paragraphIndex, charOffset}` | 마우스 클릭, 리모컨 포커스 이동, 셀·개체 선택 |
+| `Caret{position}` | 논리 위치 → 화면 사각형(`x, y, height`) | 캐럿 그리기, 화면 자동 스크롤 |
+| `SelectionRects{selection}` | 선택 범위 → 사각형 목록 | 선택 음영, 열 블록 표시 |
+| `MoveVertical{position, direction, preferredX}` | ↑↓ 이동 | 줄 넘나들기. **`preferredX` 를 엔진이 받으므로 "원래 열 기억"을 우리가 만들지 않습니다** |
+
+**0단계에서 실동작을 확인했습니다.** 13.6MB짜리 `2025 행정업무운영 편람(최종).hwpx`:
 
 ```
-헤더 (32B)
-  u32 magic 'HBX2'  u32 version=2
-  u32 page           u64 rev
-  u32 para_count     u32 glyph_count
-  u32 cell_count     u32 object_count
-문단 레코드 × para_count (56B)
-  u64 para_id   u64 container_id (0=본문, 셀·글상자 id)
-  f32 x,y,w,h   u32 glyph_begin  u32 glyph_count
-  u32 char_begin u32 line_count
-  u32 flags  (b0 표안 b1 머리말 b2 꼬리말 b3 각주 b4 미주 b5 글상자 b6 다단2이상)
-글자 레코드 × glyph_count (28B)
-  f32 x,y,w,h   u32 char_index  u32 line_index  u32 flags(b0 조판부호 b1 필드 b2 하이퍼링크)
-셀 레코드 × cell_count (40B)
-  u64 cell_id   u64 table_id   f32 x,y,w,h   u16 row,col  u16 rowspan,colspan
-개체 레코드 × object_count (48B)
-  u64 obj_id    u32 kind (1그림 2글상자 3도형 4표 5수식 6차트 7글맵시 8OLE)
-  f32 x,y,w,h   f32 rot       u32 z         u32 flags(b0 묶음 b1 잠금 b2 글뒤 b3 어울림)
+page=1 x=200 y=300  →  sectionIndex=0 paragraphIndex=3 charOffset=0
+                       cursorRect pageIndex=1 x=105.8 y=207.2 height=13.3
 ```
 
-**히트테스트 순서**: 개체(z 내림) → 셀 → 문단 → 글자. 개체 손잡이는 개체 상자에서 ±10pt 안쪽/바깥을 손잡이 영역으로 잡습니다.
+- **히트테스트 순서를 우리가 정하지 않습니다.** 개체 z 순서·셀·문단·글자 우선순위는 엔진이 판단합니다.
+  개체 손잡이 영역(±10pt)만 우리가 `Caret`·개체 사각형 위에 얹습니다.
+- 요청은 **입력 이벤트마다 한 번**입니다. 쪽 전체 상자를 미리 받아 두지 않습니다 —
+  v2가 상자 바이너리를 만들려 한 이유(쪽당 수천 개를 한 번에 받기)가 사라졌습니다.
+- 응답 지연이 입력 체감을 지배하므로, **마우스 이동 중 히트테스트는 16ms 간격으로 묶습니다**
+  (`rd4tvos-pointer-guide.md` 의 이동 합산 규칙과 같은 방식).
 
 ### 5.4 쪽 그림 만드는 경로
 
@@ -252,7 +305,8 @@ Paint IR ─(renderer/svg)→ 쪽 SVG ─(usvg + svg2pdf)→ 쪽 PDF ─(CGPDFDo
 
 ## 6. 편집 모델 — 편집기 4종
 
-공통: 모든 변경은 `EditKernel`이 **커맨드로** 만들어 `hwpedit_exec`에 보냅니다. 화면이 직접 문서를 고치는 길은 없습니다.
+공통: 모든 변경은 `EditKernel`이 **요청으로** 만들어 `RhwpSession.request` 에 보냅니다(4절).
+화면이 직접 문서를 고치는 길은 없습니다. 모든 변경 요청은 `expectedRevision` 을 동반합니다.
 
 | 편집기 | 대상 | 선택 단위 | 전경 | 주요 기능 ID |
 |---|---|---|---|---|
@@ -266,13 +320,18 @@ Paint IR ─(renderer/svg)→ 쪽 SVG ─(usvg + svg2pdf)→ 쪽 PDF ─(CGPDFDo
 - 캐럿은 `(container_id, para_id, char_index)`. 쪽 번호는 조회로 얻습니다(조판이 바뀌면 쪽은 변하므로 **캐럿에 쪽을 담지 않습니다** — v1의 약점).
 - 선택은 같은 container 안에서만 연속입니다. container를 넘는 선택은 **문단 목록**으로 보관합니다.
 - **열 블록(ED-05)**: 줄 좌표 기준 사각 범위 → 줄마다 `(para, at, len)`로 풀어 커맨드 배열로 보냅니다(`exec_batch`).
-- 한글 조합: `HangulComposer`가 조합 중 문자열을 들고 있고, **문서에는 넣지 않습니다.** 확정 때 한 번에 `text.insert`. 되돌리기는 조합 덩어리 단위.
+- 한글 조합: **자모 조합은 `HangulComposer` 가, 문서 반영은 엔진의 조합 요청이** 합니다(8.3절 — v3 변경).
+  v2의 "확정 때 한 번에 `text.insert`" 는 폐기했습니다.
 - 조판 부호(0x01~0x1F)·XML 금지 문자는 커맨드 경계에서 제거합니다. 넣으면 쪽 전체가 날아갑니다.
 
 ### 6.2 TableEditor
 
 - 셀 주소는 `(table_id, row, col)`과 `cell_id` 양쪽으로 다룹니다. 병합 때문에 좌표만으로는 모자랍니다.
-- 바이너리 hwp의 **셀 `LIST_HEADER` 함정**: 문단수(u16)·속성(u32) 뒤 **스펙에 없는 2바이트**(칸 확장 속성). 빠뜨리면 셀 주소·크기·테두리 번호가 전부 밀립니다. rhwp가 이미 처리하는지 0단계에서 확인하고, 안 하면 우리가 포크에 고칩니다.
+- 바이너리 hwp의 **셀 `LIST_HEADER` 함정**(문단수 u16·속성 u32 뒤 스펙에 없는 2바이트)은
+  **rhwp가 이미 처리합니다**(0단계 확인). **우리가 손대지 않습니다.** v2는 "안 하면 우리가 포크에 고친다"로
+  열어 뒀는데, 그 일은 없어졌습니다.
+- 아래 COLORREF·BorderFill·채우기 규칙도 **엔진이 이미 지키는 것**입니다. 우리가 다시 구현하지 않고,
+  **왕복 검증에서 어긋날 때 어디를 볼지 알기 위해** 적어 둡니다(hwpers 폴백에서 실제로 고친 함정들).
 - 색 `COLORREF 0x00BBGGRR` → RGB 변환. BorderFill 번호는 **1부터**. 테두리는 변마다 (종류 u8, 굵기 u8, 색 u32) 인터리브.
 - 굵기 번호→mm: 0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0.
 - 채우기 종류는 비트 묶음(b0 단색, b1 그림, b2 그러데이션). **단색일 때만** 배경·무늬 색이 따릅니다. 그러데이션 필드는 스펙과 크기가 다릅니다(kind u8, 나머지 u32, 색 수 > 2일 때만 위치 배열).
@@ -295,30 +354,59 @@ Paint IR ─(renderer/svg)→ 쪽 SVG ─(usvg + svg2pdf)→ 쪽 PDF ─(CGPDFDo
 
 ### 6.5 되돌리기
 
-- 스택 깊이 **200**, 메모리 상한 **64MB**(98% 범위에서는 v1의 50/32MB로 부족). 넘으면 오래된 것부터 버리고 로그에 남깁니다.
-- 한글 조합은 한 덩어리. 연속 글자 입력은 **1초·20자 단위로 묶습니다**(한글 동작과 같게).
+- **되돌리기는 엔진이 합니다** — `Undo`·`Redo`·`ClearHistory`, 모두 `expectedRevision` 동반(v3 확인).
+  우리는 스택을 들고 있지 않고, 깊이·메모리 상한도 엔진 쪽 설정입니다. 상한을 바꿀 수 없으면
+  `ClearHistory` 를 우리가 부르는 시점(저장 직후·문서 전환)만 정합니다.
+- 화면에 "되돌릴 수 있음/없음"을 보이려면 응답의 리비전·히스토리 상태를 씁니다. 우리가 세지 않습니다.
+- 한글 조합은 한 덩어리(`CommitComposition` 단위 — 엔진이 묶습니다).
+  연속 글자 입력을 1초·20자로 묶는 규칙은 **엔진이 다르게 묶으면 엔진을 따릅니다.**
+  2단계에서 실제 묶음 단위를 확인해 이 줄을 확정합니다.
 - 개체 끌기는 떼는 순간 1개.
 - 모두 바꾸기(ED-13)는 **1개 커맨드**로 되돌려집니다.
 
 ---
 
-## 7. 저장 — 3경로 + 끌 수 없는 검증
+## 7. 저장 — 2단계 토큰 + 3경로 + 끌 수 없는 검증 (v3 개정)
 
-rhwp 변경기록이 알려 주는 사실: **재저장 바이트는 달라질 수 있다**(의도된 동작)고 적혀 있고, v0.8.0에서 "편집 결과가 옛 바이트로 저장되는" 버그, v0.8.6에서 "저장 후 본문이 사라지는" 사례를 고쳤습니다. 그러므로 저장은 **경로를 나누고 매번 검증**합니다.
+rhwp 변경기록이 알려 주는 사실: **재저장 바이트는 달라질 수 있다**(의도된 동작)고 적혀 있고,
+v0.8.0에서 "편집 결과가 옛 바이트로 저장되는" 버그, v0.8.6에서 "저장 후 본문이 사라지는" 사례를 고쳤습니다.
+그러므로 저장은 **경로를 나누고 매번 검증**합니다.
+
+### 7.0 저장의 바깥 틀은 엔진 것입니다 — `PrepareSave` 2단계 (v3 신설)
+
+v2는 우리가 임시 파일에 쓰고 `rename` 하는 것으로 끝냈습니다. 엔진에 **토큰 2단계 규약**이 있으므로
+그 안에 우리 파일 쓰기를 끼웁니다.
+
+```
+① PrepareSave                → { token, bytes 또는 buffer handle, revision }
+② 우리가 임시 파일에 쓴다      (컨테이너 Library/Caches/Work/)
+③ 7.4 라운드트립 검증          (통과해야 다음으로)
+④ rename(임시 → 목표)          원자적
+⑤ AcknowledgeSave{token}      → 엔진이 "저장됨"으로 표시, 더티 해제
+   실패하면 CancelSave{token}  → 엔진은 더티 상태를 유지한다
+```
+
+- **③에서 떨어지면 `CancelSave` 를 보냅니다.** 그러면 엔진이 문서를 "저장 안 됨"으로 유지하므로,
+  사용자가 다시 저장할 수 있고 **저장했다고 착각할 일이 없습니다.** v2 설계에는 이 되돌림이 없었습니다.
+- ②와 ④ 사이에 앱이 죽으면 임시 파일만 남고 원본은 그대로입니다. 다음 실행에서 임시 파일을 지웁니다.
+- 토큰은 로그에 남깁니다: `save token=3f2a mode=0 bytes=13,642,118 verify=pass 4,210ms`.
 
 ### 7.1 경로 선택 규칙 (자동)
 
-| 이번 편집에 들어간 커맨드 | 경로 | 내용 |
+| 이번 편집에 들어간 요청 | 경로 | 내용 |
 |---|---|---|
-| `text.*`만, 원본이 hwpx | **mode 0 — 바이트 보존** | ZIP 항목을 압축된 원래 바이트째 복사, 바꾼 `sectionN.xml`만 재작성 |
+| 글자 관련만, 원본이 hwpx | **mode 0 — 바이트 보존** | ZIP 항목을 압축된 원래 바이트째 복사, 바꾼 `sectionN.xml`만 재작성 |
 | 그 밖의 모든 경우 | **mode 1 — 문서모델 저장** | rhwp serializer. 원본 형식 유지 |
-| 사용자가 고름 / mode 1 검증 반복 실패 | **mode 2 — hwpx로 변환 저장** | 가장 안전한 형식으로 피난 |
+| 사용자가 고름 / mode 1 검증 반복 실패 / **원본이 HWP 3.0** | **mode 2 — hwpx로 변환 저장** | 가장 안전한 형식으로 피난 |
 
-> **단계 제약**: 4단계에서는 **원본이 hwpx인 문서만 저장**합니다(mode 0·1). hwp 원본은 4·5단계에서 **읽기 전용**으로 열리고, 저장은 6단계에 열립니다. 그때까지 hwp를 고치려면 **mode 2로 hwpx 사본을 만들어** 편집합니다.
+> **단계 제약**: 4단계에서는 **원본이 hwpx인 문서만 저장**합니다(mode 0·1). hwp5·hml 원본은 4·5단계에서
+> **읽기 전용**으로 열리고 저장은 6단계에 열립니다. 그때까지 고치려면 **mode 2로 hwpx 사본**을 만듭니다.
+> **HWP 3.0은 단계와 무관하게 영구 읽기 전용이고 mode 2만 허용합니다**(2.1절).
 
-- 화면 상태줄에 지금 어느 경로로 저장될지 **항상 표시**합니다("바이트 보존" / "문서모델"). 사용자가 모르고 위험한 경로를 타지 않게 합니다.
+- 화면 상태줄에 지금 어느 경로로 저장될지 **항상 표시**합니다("바이트 보존" / "문서모델" / "hwpx 변환").
+  원장 `AP-06` 이 이 표시입니다.
 
-### 7.2 mode 0 — hwpx 바이트 보존 (글자만 바꿘 경우)
+### 7.2 mode 0 — hwpx 바이트 보존 (글자만 바꾼 경우)
 
 1. 원본 ZIP 항목을 **순서·압축 방식·압축된 바이트 그대로** 새 ZIP에 복사.
 2. `mimetype`은 **첫 항목·무압축(STORED)** — 어기면 한글이 열지 못합니다.
@@ -326,21 +414,39 @@ rhwp 변경기록이 알려 주는 사실: **재저장 바이트는 달라질 �
 4. 고친 문단의 `<hp:linesegarray>` **삭제** → 한글이 줄 배치를 다시 합니다.
 5. 글자 모양 경계를 넘는 편집은 같은 `<hp:run charPrIDRef>` 안에서만. 넘으면 범위를 나눠 여러 run으로.
 6. 조판 부호·XML 금지 문자 제거. 앞뒤 공백은 `xml:space="preserve"`.
-7. 임시 파일에 다 쓴 뒤 `rename`(원자적).
+7. 임시 파일에 다 쓴 뒤 `rename`(원자적) — 7.0의 ②~④.
+
+> **mode 0의 산출물도 `check_package` 로 검사합니다.** 우리가 ZIP을 다시 쓴 것이므로
+> 한글이 열 수 있는 구조인지 상류 검사기에 물어보는 것이 가장 쌉니다.
 
 ### 7.3 mode 1 — 문서모델 저장
 
-- hwp·hwpx·hml 모두 rhwp serializer. **빈 머리말/꼬리말**(v0.8.7에서 고친 사례)·곡선 출력(v0.8.6)·`layoutCompatibility` 같은 알려진 함정은 **버전을 올려 받습니다**(포크에 자체 수정을 쌓지 않음).
-- OLE·알 수 없는 레코드는 **원본 바이트를 그대로 통과**시키는지 0단계에서 확인합니다. 통과하지 않으면 그 문서는 mode 1을 막고 mode 0·2로 보냅니다.
+- hwp5·hwpx·hml 모두 rhwp serializer. **빈 머리말/꼬리말**(v0.8.7 수정)·곡선 출력(v0.8.6)·
+  `layoutCompatibility` 같은 알려진 함정은 **버전을 올려 받습니다**(포크에 자체 수정을 쌓지 않음).
+- OLE·알 수 없는 레코드는 원본 바이트를 그대로 통과시킵니다(0단계 확인). 통과하지 않는 문서가 나오면
+  그 문서는 mode 1을 막고 mode 0·2로 보냅니다.
+- hwp5 저장은 **`serialize_hwp_with_verify`** 를 씁니다 — 상류가 저장 직후 스스로 다시 읽어 봅니다.
 
-### 7.4 라운드트립 검증 (`hwpedit_verify`) — **끌 수 없음**
+### 7.4 라운드트립 검증 — **상류 것을 쓰고 그 위에 얹습니다** (v3 전면 개정)
 
-저장 직후 저장된 파일을 다시 파싱해 저장 전 메모리 문서와 대조합니다.
+> v2는 8개 대조 항목을 우리가 구현하도록 설계했습니다. **상류에 이미 있습니다.**
+> 우리가 처음부터 만들지 않고 **세 겹으로 쌓습니다.**
+
+| 겹 | 무엇 | 출처 |
+|---|---|---|
+| **1겹** | `roundtrip_ir_diff(&bytes)` — 저장 전후 IR 차이 | **상류** |
+| | `serialize_hwp_with_verify` — hwp5 저장 직후 재파싱 | **상류** |
+| | `check_package` — hwpx ZIP 구조 검사 | **상류** |
+| | `ContentLossReport` — 잃은 내용 보고 | **상류** |
+| **2겹** | 아래 숫자 대조표 | **우리** |
+| **3겹** | **HwpForge 교차 검증** | **우리**(5절 판단) |
+
+**2겹 — 숫자 대조 (끌 수 없음)**
 
 | 대조 항목 | 불일치 허용 |
 |---|---|
 | 구역·문단·표·셀·그림·개체·수식·차트 수 | 0 |
-| 전체 글자 수 | 편집으로 의도한 증감과 정확히 일치 |
+| 전체 글자 수 | 편집으로 의도한 증감과 **정확히** 일치 |
 | 글꼴·글자크기 사용 집합 | 0 |
 | 스타일 목록 | 0 |
 | 누름틀·책갈피·메모 수 | 0 |
@@ -348,14 +454,36 @@ rhwp 변경기록이 알려 주는 사실: **재저장 바이트는 달라질 �
 | 셀 병합 지도(행·열·span) | 0 |
 | 개체 z 순서·배치 종류 | 0 |
 
-- 하나라도 어긋나면 **저장 취소**, `.bak` 유지, 화면에 숫자로 보고: `저장 검증 실패 — 문단 812→809, 표 14→14, 개체 22→21`.
+**3겹 — HwpForge 교차 검증**
+
+`ai-screams/HwpForge` 는 **같은 파일을 다른 코드로 읽는** 두 번째 구현입니다. 우리 저장 결과를
+HwpForge로도 열어 글자 수·문단 수를 비교하면, **rhwp의 읽기·쓰기가 같은 방향으로 틀린 경우**를
+잡을 수 있습니다(저장은 틀렸는데 같은 엔진으로 읽으면 일관되게 틀려 통과하는 상황).
+
+| 어디서 | 언제 | 왜 |
+|---|---|---|
+| **컨테이너·CI만** | 단계 끝 회귀 시험 | HwpForge를 tvOS로 빌드하지 않습니다. 앱에 엔진 둘을 넣지 않습니다 |
+| 대조 항목 | 글자 수 · 문단 수 · 표·셀 수 | 두 구현이 공통으로 내놓는 값만. 조판 결과는 비교하지 않습니다 |
+| 어긋나면 | **저장을 막지 않고 회귀 목록에 기록** | 교차 검증은 **판정이 아니라 경보**입니다. 어느 쪽이 맞는지는 PC 한글로 확인합니다 |
+
+> **캐시 재생 도구의 한계를 적어 둡니다**: HwpForge의 캐시·재생 경로는 우리 왕복 시험에서
+> **같은 입력에 같은 결과를 보장하지 않습니다**(0단계 5절). 그래서 3겹은 **경보**이고,
+> 저장 통과·실패를 가르는 것은 **1겹(상류)과 2겹(숫자 대조)** 뿐입니다.
+
+**공통 처리**
+
+- 하나라도 어긋나면 **`CancelSave` → 저장 취소**, `.bak` 유지, 화면에 숫자로 보고:
+  `저장 검증 실패 — 문단 812→809, 표 14→14, 개체 22→21`.
 - 기본 저장 이름은 **`원본이름 (편집).<원래확장자>`**. 원본 덮어쓰기는 **검증 통과 + 사용자 확인** 둘 다 있을 때만.
-- 저장 후 **같은 렌더러로 다시 그려** 확인 화면을 보여 줍니다.
+- 저장 후 **같은 렌더러로 다시 그려** 확인 화면을 보여 줍니다(원장 `AP-05`).
 
 ### 7.5 자동 복구
 
-- 커맨드 저널(`hwpedit_journal_append`)을 컨테이너에 append. 앱이 죽어도 다음 실행에서 "복구하시겠습니까" → `journal_replay`.
+- 요청 저널을 컨테이너에 append. 앱이 죽어도 다음 실행에서 "복구하시겠습니까" → 저널 재생.
+  재생은 **같은 요청을 같은 순서로** 다시 보내는 것이고, 리비전이 어긋나면 그 지점에서 멈추고 보고합니다.
 - 저널은 **평문 JSON 한 줄씩**이고, 7일 지나면 지웁니다.
+- 엔진의 `save_snapshot`·`restore_snapshot`(원장 FL-11·FL-25)이 있으면 **그것을 우선** 씁니다.
+  저널은 스냅샷 사이의 빈틈을 메우는 보조입니다.
 
 ---
 
@@ -378,14 +506,37 @@ rhwp 변경기록이 알려 주는 사실: **재저장 바이트는 달라질 �
 - 판정은 글자가 아니라 **HID 키 자리**로 합니다.
 - 단축키는 **기능 원장 14절 표에서 생성**합니다. 코드에 흩어 두지 않습니다.
 
-### 8.3 한글 조합
+### 8.3 한글 조합 — 자모는 우리가, 문서 반영은 엔진이 (v3 교체)
 
-- 자체 2벌식 조합기(`HangulComposer`). Argo `ArgoTextField` 조합기 이식.
-- 초성·중성·종성 버퍼 + 겹받침·겹모음 결합/분해. 조합 중 글자는 **밑줄**로 전경에만.
+> v2는 "조합 중 글자는 문서에 넣지 않고 확정 때 한 번에 `text.insert`" 였습니다. **폐기합니다.**
+> 엔진에 조합 요청 4종이 있고, 그것을 쓰면 **조합 중 글자도 엔진이 조판**하므로
+> 확정 순간에 글자가 움직이는 문제가 사라집니다.
+
+| 우리 몫 | 엔진 몫 |
+|---|---|
+| 키 자리 → 자모 변환(2벌식 글자판 표) | 조합 중 문자열을 문서에 **임시로** 반영 |
+| 초성·중성·종성 버퍼, 겹받침·겹모음 결합/분해 | 조판·렌더(밑줄 표시 포함) |
+| 확정·취소 시점 판단 | 되돌리기 덩어리 묶기 |
+
+```
+키 입력 ─ HangulComposer(자모 조합) ─→ BeginComposition{text:"ㄱ"}
+                                    ─→ UpdateComposition{text:"가"}
+                                    ─→ UpdateComposition{text:"각"}
+확정 ──────────────────────────────→ CommitComposition
+취소(Esc·포커스 이탈) ───────────────→ CancelComposition
+포커스 이탈 ───────────────────────→ FocusLost
+```
+
+- `ImeContext`·`ImeEditContext`·`ApplyImeEdit` 는 **엔진이 조합 영역을 되돌려 주는** 경로입니다.
+  2단계에서 실제 응답을 보고 **밑줄을 엔진이 그리는지 우리가 그리는지** 정합니다(3.1절 전경 판정과 함께).
+- 자체 2벌식 조합기는 Argo `ArgoTextField` 조합기를 이식합니다.
 - 확정: 스페이스·구두점·방향키·Enter·한영 전환·포커스 이탈.
-- 한/영 전환은 **키 자리 기준 자체 토글**(기본 `⌘Space`, 보조로 한/영 키 자리). `Caps Lock`은 쓰지 않습니다. 현재 모드는 상태줄에 **한 / A**로 크게.
-- 조합 중 Backspace는 **자모 단위**.
-- 세벌식은 TL-01에서 글자판 표를 바꿔 끼우는 방식으로 지원합니다(조합 로직 공유).
+- 한/영 전환은 **키 자리 기준 자체 토글**(기본 `⌘Space`, 보조로 한/영 키 자리). `Caps Lock`은 쓰지 않습니다.
+  현재 모드는 상태줄에 **한 / A**로 크게.
+- 조합 중 Backspace는 **자모 단위** — `UpdateComposition` 으로 한 자모 줄인 문자열을 보냅니다.
+- 세벌식은 TL-01에서 **글자판 표를 바꿔 끼우는** 방식(조합 로직 공유). 엔진 쪽은 손대지 않습니다.
+- 조합 요청이 실패하거나 응답이 느리면(50ms 초과) **조합을 우리 쪽 전경에만 그리는 폴백**으로
+  내려갑니다. 폴백 진입을 `Input` 로그에 숫자와 함께 남깁니다: `compose fallback rtt=63ms`.
 
 ### 8.4 마우스 — X1 중계기가 주 경로
 
@@ -438,7 +589,8 @@ QuickPalette: 리모컨 길게 누르면 화면 가운데에 8칸 원형 팔레�
 
 - **리본 탭 순서 = 기능 원장 그룹 순서**입니다. 원장을 고치면 화면이 따라옵니다.
 - 기능키는 **상황에 따라 비활성**이 됩니다: `capabilities`에 없는 기능, 선택이 없어 쓸 수 없는 기능. **숨기지 않습니다**(어디 갔는지 찾게 만들지 않음).
-- 토글 기능키는 현재 상태를 **켜짐 색**으로 보여 줍니다(아이콘 설계서 4절). 상태는 `hwpedit_char_props`·`para_props` 조회로 채웁니다.
+- 토글 기능키는 현재 상태를 **켜짐 색**으로 보여 줍니다(아이콘 설계서 4절). 상태는 캐럿 위치의 서식 조회 요청으로 채웁니다 — `SetSelection` 후의 응답 또는 `Info`. **전용 조회 함수(`hwpedit_char_props` 등)는 폐기했습니다**(4절).
+- 리본 기능키의 **비활성 판정은 `capabilities`** 입니다. 엔진에 없는 요청은 앱 시작 때 비활성으로 칠해 둡니다(4.4절 2항).
 - 3m·55인치 기준: 기능키 아이콘 **48pt**, 포커스 판 **72pt**, 기능키 이름 **20pt 굵게**, 본문은 기본 배율에서 **24pt 상당** 이상.
 - 대화상자(글자 모양·문단 모양·표 속성 등)는 **공통 틀 하나**로 만듭니다: 왼쪽 탭 목록 + 오른쪽 항목 + 아래 미리보기 + [적용][취소]. 한글의 대화상자 탭 구성을 그대로 따라가면 사용자가 아는 자리에서 찾습니다.
 
@@ -456,7 +608,9 @@ QuickPalette: 리모컨 길게 누르면 화면 가운데에 8칸 원형 팔레�
 
 ## 10. 글꼴
 
-- 사용자 글꼴 폴더 등록(`hwpedit_register_font`) → 문서 요구 글꼴 목록(`doc_fonts`) → 가장 비슷한 것에 별칭(`font_alias`). 대체 시 **"비슷한 글꼴로 그렸습니다: 함초롬바탕 → Pretendard"** 를 문서당 한 번 알립니다.
+- 사용자 글꼴 폴더 등록은 **`SetFonts{paths, environment}`**, 현재 상태 조회는 **`FontState`** 입니다(v3 — `hwpedit_register_font`·`doc_fonts`·`font_alias` 는 폐기).
+  대체 시 **"비슷한 글꼴로 그렸습니다: 함초롬바탕 → Pretendard"** 를 문서당 한 번 알립니다(원장 `AP-07`).
+- **`SetFonts` 는 `fontGeneration` 을 올립니다.** 글꼴을 바꾸면 조판이 바뀌므로 쪽 캐시를 모두 버려야 합니다(5.1절).
 - SVG에는 `f<번호>` 내부 패밀리 이름을 쓰고 usvg FontResolver로 직접 고릅니다(시스템 글꼴 찾기에 기대지 않음).
 - **글자 폭 보정을 처음부터** 넣습니다. Argo 측정값:
 
@@ -489,12 +643,20 @@ QuickPalette: 리모컨 길게 누르면 화면 가운데에 8칸 원형 팔레�
 | 리본 탭 전환 | 100ms |
 | 저장 + 검증(20쪽) | 5초 |
 
-### 11.2 메모리
+### 11.2 메모리 — 엔진 캐시 상한을 씁니다 (v3 교체)
 
-- 2,097MB에서 종료. **파일 페이지는 세지 않습니다** → 쪽 PDF·Paint IR·상자는 **현재 쪽 ±2쪽만** 메모리, 나머지는 파일로 떨어뜨려 `mmap` 공유 매핑.
-- 원본 문서도 `mmap`. 300MB 넘는 문서는 캐시를 ±1쪽으로 줄입니다.
-- 30초마다 footprint 로그. **1,400MB 넘으면 캐시 즉시 비움.**
-- 되돌리기 저장분 64MB 상한(6.5절).
+> v2는 쪽 단위 LRU를 우리가 관리하도록 설계했습니다. 엔진에 **`SetRasterCacheLimit`·`RasterCacheStats`**
+> 가 있으므로 그것을 씁니다. **우리 LRU는 만들지 않습니다.**
+
+- 2,097MB에서 종료. **파일 페이지는 세지 않습니다** → 원본 문서와 쪽 PDF는 **파일로 두고 `mmap`**.
+  이것은 v2와 같습니다(Argo에서 2,097MB 사망 → 924MB로 확인된 유일한 길).
+- 엔진 쪽 래스터 캐시는 **`SetRasterCacheLimit` 로 상한을 줍니다.** 기본 **256MB**로 시작하고,
+  `RasterCacheStats`(적중률·크기)를 **30초마다 `Render` 로그에 숫자로** 남겨 실측으로 조정합니다.
+  추측값을 코드에 박아 두지 않습니다.
+- footprint가 **1,400MB를 넘으면 `ClearCaches`** 를 보내고 그 사실을 `Lifecycle` 로그에 남깁니다.
+- 300MB 넘는 문서는 상한을 **128MB로 내립니다.** 판정은 파일 크기가 아니라 **쪽 수 × 쪽 평균 바이트**로 하고,
+  2단계 실측으로 경계를 정합니다.
+- 되돌리기 저장분은 엔진 쪽입니다(6.5절). 우리가 상한을 두지 않고, 커지면 `ClearHistory` 시점을 조정합니다.
 
 ### 11.3 파일 위치
 
@@ -546,40 +708,62 @@ QuickPalette: 리모컨 길게 누르면 화면 가운데에 8칸 원형 팔레�
 | 스위치 | 끄면 | 어디서 |
 |---|---|---|
 | cargo feature `hwpx` / `hwp` / `hml` | 해당 형식 제외 | 빌드 |
+| cargo feature `webfonts` | **켜지 않음** — 켜면 `ureq`·`wuff` 가 들어오고 `ring`(C·어셈블리)이 따라와 tvOS 빌드가 막힌다. 0단계에서 끊은 것 | 빌드 |
 | cargo feature `editing` | **읽기 전용 뷰어로 되돌아감** | 빌드 |
 | cargo feature `objects` / `equation` / `chart` | 해당 편집기 제외(보기만) | 빌드 |
 | `native-skia` | 켜지 않음(금지) | — |
-| 전경 레이어 | 편집마다 즉시 조판(느리지만 정확) | 진단 화면 |
+| **전경 그리기 방식** | **1안 직접 그리기 ↔ 2안 `RenderRegion` 왕복** (기본 2안, 3.1절) | 진단 화면 |
+| 전경 레이어 자체 | 편집마다 즉시 조판(느리지만 정확) | 진단 화면 |
+| 한글 조합 경로 | 엔진 조합 요청 ↔ 전경 전용 폴백(8.3절) | 진단 화면 |
+| 래스터 캐시 상한 | `SetRasterCacheLimit` 값(기본 256MB) | 진단 화면 |
 | 증분 조판 | 항상 구역 전체 재조판 | 진단 화면 |
 | 글자 폭 보정 | 보정 없는 조판 | 진단 화면 |
 | 입력 경로 | GCKeyboard ↔ UIPress | 진단 화면 |
 | 저장 경로 | 자동 ↔ mode 0 강제 ↔ mode 1 강제 | 진단 화면 |
-| 라운드트립 검증 | **끌 수 없음** | — |
+| 라운드트립 검증 1·2겹 | **끌 수 없음** | — |
+| HwpForge 교차 검증(3겹) | 컨테이너·CI만. 앱에는 없음 | — |
+| HWP 3.0 저장 | **영구 금지**(2.1절) | — |
 
 ---
 
-## 14. 위험과 대응
+## 14. 위험과 대응 (v3 — 0단계로 닫힌 것과 남은 것을 가름)
+
+### 14.1 닫힌 위험 — 0단계 실측으로 해소
+
+| v2의 위험 | 어떻게 닫혔나 |
+|---|---|
+| rhwp 편집 커맨드가 범위를 못 덮음 | **대조 완료.** 요청 45종·함수 362+623개를 원장 381행에 대조해 **91.2%** 로 계산. 못 덮는 것은 Y군 33건으로 명시 |
+| Paint IR에서 글자·셀·개체 상자를 못 꺼냄 | **꺼낼 필요가 없어졌다.** `HitTest`·`Caret`·`SelectionRects`·`MoveVertical` 로 실동작 확인(5.3절) |
+| rhwp 요구 Rust 버전과 tvOS Tier 3 nightly 비양립 | **통과.** `--no-default-features` 1분 4초 |
+| 기본 feature에 skia 유입 | **없음.** `native-skia` 는 기본값이 아니다. CI에서 `otool -L` 로 링크 목록을 계속 검사 |
+| `ring`(C·어셈블리) 유입 | **끊었다.** `ureq`·`wuff` 를 `webfonts` 선택 feature로 → 의존성 227→210 |
+| 셀 `LIST_HEADER` 2바이트 | **엔진이 처리한다.** 우리 일이 아니다 |
+
+### 14.2 남은 위험
 
 | 위험 | 근거 | 대응 |
 |---|---|---|
-| **rhwp 편집 커맨드가 98%를 못 덮음** | 공개 문서에 함수 서명이 없음. `document_core/commands`만 확인 | **0단계 조사표가 이 설계의 전제.** 덮지 못하는 기능은 ① 우리 포크에 커맨드 추가 ② Tier 축소 ③ Y군으로 이동 중 하나로 처리하고 **원장의 커버리지 숫자를 고쳐** 보고합니다. 98%를 말로 유지하지 않습니다 |
-| Paint IR에서 글자·셀·개체 상자를 못 꺼냄 | `build_page_layer_tree`만 확인됨 | 못 꺼내면 **세 겹 그리기가 성립하지 않습니다.** 포크에 상자 출력 함수를 추가하는 것이 1안, 설계 전면 재검토가 2안 |
-| hwp·hwpx 저장 손상 | v0.8.0 옛 바이트 저장, v0.8.6 본문 사라짐, 재저장 바이트 불일치 명시 | 저장 3경로 + **끌 수 없는 검증** + `.bak` + 사본 기본 |
+| **전경 방식 판정이 둘 다 못 쓰는 결과** | 1안은 조판기가 둘이 되고, 2안은 왕복이 느릴 수 있다 | **2단계 끝 200회 측정으로 판정**(3.1절). 둘 다 30ms를 못 맞추면 **"입력 중에는 글자만 갱신하고 줄 나눔은 0.3초 디바운스"** 3안으로 간다. 그때 원장 커버리지는 바뀌지 않지만 11.1절 목표를 고쳐 적는다 |
+| **hwp5 저장 손상** | v0.8.0 옛 바이트 저장, v0.8.6 본문 사라짐, 재저장 바이트 불일치 명시 | 2단계 토큰 + 검증 3겹 + `.bak` + 사본 기본(7절). hwp5 저장은 **6단계**라 4단계 실용 지점은 영향 없음 |
+| **HWP 3.0 파일을 hwp5로 오판** | 확장자가 같다 | **파일 머리글로 판정**(2.1절). 오판하면 편집을 열어 주고 저장이 글자를 잃는다 — 2단계 회귀 시험에 **머리글 판정 15건**을 넣는다 |
 | `GCKeyboard`가 키를 안 줄 수 있음 | 애플 포럼 보고, 문서는 tvOS 14+(PDFKit 선례) | 1단계 탐침 1회 릴리즈로 전수 확인. UIPress 폴백 동시 구현 |
-| rhwp 요구 Rust 버전과 tvOS Tier 3 nightly 비양립 | rhwp 1.93.1 계열 | 0단계 확인. 안 되면 태그를 내려 맞춤 |
-| 기본 feature에 skia 유입 | `renderer/skia/`, `native-skia` | `--no-default-features` 고정 + CI에서 **링크 라이브러리 목록 검사** |
-| 98% 범위에서 조판이 느려 편집이 안 됨 | 쪽이 많을수록 재조판 비용 증가 | 증분 조판(5.2절) + 승격 로그로 병목을 숫자로 특정 |
-| 범위 확산 | 브라우저 유튜브 사례 | **원장에 없는 기능은 만들지 않습니다.** 새 요구는 원장에 행을 추가하고 커버리지를 다시 계산한 뒤 착수 |
-| 릴리즈 과다 | 회고 3절 1항 — 가장 비쌌던 실패 | DiagLog를 1단계에 전부. 릴리즈 사유 기준(플레이북 7.4) |
-| 단계가 길어 중간에 쓸 수 없음 | 7단계 구성 | **2·4단계 끝에 각각 "실용 지점"**을 둡니다 — 2단계 끝에 뷰어로 쓸 수 있고, 4단계 끝에 공문 고쳐 저장까지 됩니다 |
+| 엔진 조합 요청 응답이 느림 | 왕복이 입력마다 일어난다 | 50ms 초과 시 전경 전용 폴백(8.3절). 폴백 진입을 로그로 센다 |
+| 상류 버전을 올릴 때 요청 규약이 바뀜 | 0.9.x 개발 중 | **포크에 로직을 쌓지 않는다**(4.3절). 더하는 것은 JSON 종류와 기능 ID 대응표뿐. 올릴 때마다 `capabilities` 응답을 회귀 시험에 넣는다 |
+| 범위 확산 | 브라우저 유튜브 사례 | **원장에 없는 기능은 만들지 않는다.** 새 요구는 원장에 행을 추가하고 `tools/count-matrix.py` 를 돌린 뒤 착수 |
+| 릴리즈 과다 | 회고 3절 1항 — 가장 비쌌던 실패 | DiagLog를 1단계에 전부. 릴리즈 사유 기준(플레이북 7.4). **"로그를 더 보려고"는 릴리즈 사유가 아니다** |
+| 릴리즈 하나가 너무 큼 | 5·6 묶음이면 155건 | **5·6을 분리해 7회로 바꿨다**(원장 13절). 가장 큰 릴리즈 81건 |
+| 단계가 길어 중간에 쓸 수 없음 | 7단계 구성 | **2·4단계 끝에 각각 "실용 지점"** — 2단계 끝에 뷰어로 쓸 수 있고, 4단계 끝에 공문을 고쳐 저장할 수 있다 |
 
 ---
 
 ## 15. 검증 순서 (매 단계 공통)
 
-1. **컨테이너**: `cargo test`, 샘플 전수 변환·편집·저장·재파싱 성공 수 전후 비교, 대표 쪽 PNG 눈 확인.
+0. **원장 검산**: `python3 tools/count-matrix.py docs/hwpedit-feature-matrix.md` — ID 중복 0, 단계 칸 이상 0, 단계 합 = 분자. 어긋나면 코드로 넘어가지 않습니다.
+1. **컨테이너**: `cargo test`, `tools/roundtrip-harness` 전수(hwp 914 + hwpx 943), 대표 쪽 PNG 눈 확인.
+   저장 시험은 **상류 `roundtrip_ir_diff`·`check_package` 결과를 같이 기록**합니다.
 2. **망가뜨린 입력 60개 이상**: 멈춤·시간 초과·크래시 0.
 3. **PC 기준 대조**: 한컴/PC 변환 PDF와 쪽 수·쪽별 차이 비율을 **표로**. (한컴 뷰어는 정답 화면으로만 쓰고 엔진을 가져오지 않습니다.)
+3b. **HwpForge 교차 검증**: 저장 결과를 다른 구현으로 열어 글자·문단·표·셀 수를 비교. **경보이고 판정이 아닙니다**(7.4절).
 4. **기능 원장 대조**: 그 단계에 배정된 기능 ID를 **하나씩 켜서 확인**하고 원장에 ✓를 채웁니다.
 5. **CI**: `macos-15` + Xcode 16. REST 디스패치
    `gh api -X POST repos/sojubada/HWP4tvOS/actions/workflows/build.yml/dispatches -f ref=main -f "inputs[make_release]=true" -f "inputs[release_note]=..."`.
