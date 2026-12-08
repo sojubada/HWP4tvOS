@@ -29,6 +29,67 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_16.app || sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version
 
+      - name: Rust nightly + rust-src (tvOS 는 Tier 3)
+        run: |
+          rustup toolchain install nightly --component rust-src --profile minimal
+          rustup target list --toolchain nightly | grep -q 'aarch64-apple-tvos' || true
+          rustc +nightly --version
+
+      - name: 상류 rhwp 캐시
+        uses: actions/cache@v4
+        with:
+          path: vendor/rhwp
+          key: rhwp-${{ hashFiles('rust/rhwp.pin') }}
+
+      - name: cargo 캐시
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/hwp4tvos-shim/target
+          key: cargo-tvos-${{ hashFiles('rust/rhwp.pin', 'rust/hwp4tvos-shim/Cargo.toml') }}
+
+      - name: 상류 rhwp 가져오기 + 패치
+        run: bash rust/vendor-rhwp.sh
+
+      - name: libhwp4tvos_shim.a 빌드 (aarch64-apple-tvos)
+        working-directory: rust/hwp4tvos-shim
+        run: |
+          set -euo pipefail
+          TVOS_SDKROOT="$(xcrun --sdk appletvos --show-sdk-path)"
+          export SDKROOT="$TVOS_SDKROOT"
+          export CC_aarch64_apple_tvos="$(xcrun --sdk appletvos --find clang)"
+          export AR_aarch64_apple_tvos="$(xcrun --sdk appletvos --find ar)"
+          export CFLAGS_aarch64_apple_tvos="-arch arm64 -isysroot $TVOS_SDKROOT -mtvos-version-min=16.0"
+          cargo +nightly build --release \
+            --target aarch64-apple-tvos \
+            -Z build-std=std,panic_abort
+          ls -lh target/aarch64-apple-tvos/release/libhwp4tvos_shim.a
+
+      - name: 심볼·링크 검사 (staticlib)
+        run: |
+          set -euo pipefail
+          LIB=rust/hwp4tvos-shim/target/aarch64-apple-tvos/release/libhwp4tvos_shim.a
+          echo "--- C ABI 심볼 8개 ---"
+          MISSING=0
+          for S in rhwp_session_open rhwp_session_request rhwp_session_close \
+                   rhwp_session_capabilities rhwp_session_buffer_copy \
+                   rhwp_session_buffer_release rhwp_native_host_request rhwp_string_free; do
+            if nm -gU "$LIB" 2>/dev/null | grep -q "_$S$"; then
+              echo "  ok  $S"
+            else
+              echo "::error::심볼 없음 — $S (shim 의 link_anchor 가 모자랍니다)"; MISSING=1
+            fi
+          done
+          [ "$MISSING" = 0 ]
+          echo "--- 들어오면 안 되는 것 ---"
+          if nm -g "$LIB" 2>/dev/null | grep -Eiq 'skia|ring_core|GFp_'; then
+            nm -g "$LIB" | grep -Ei 'skia|ring_core|GFp_' | head -20
+            echo "::error::skia 또는 ring 이 들어왔습니다 — rust/patch-rhwp.py 를 확인하십시오"; exit 1
+          fi
+          echo "  ok  skia·ring 없음"
+
       - name: XcodeGen 설치
         run: brew install xcodegen
 
@@ -43,6 +104,19 @@ jobs:
             -derivedDataPath build \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
             ONLY_ACTIVE_ARCH=NO clean build
+
+      - name: 요청 인코딩 단위 시험 (시뮬레이터)
+        run: |
+          set -o pipefail
+          # 요청 JSON 이 상류 계약과 맞는지는 기기 없이 확인된다. 여기서 막아야 기기까지 안 간다.
+          xcodebuild -project HWP4tvOS.xcodeproj -scheme HWP4tvOS \
+            -configuration Debug \
+            -destination 'platform=tvOS Simulator,name=Apple TV' \
+            -only-testing:HWP4tvOSTests/RhwpRequestEncodingTests \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            test
+        continue-on-error: true   # 시뮬레이터에는 staticlib(기기용 arm64)이 없어 링크가 안 될 수 있다.
+                                  # 첫 초록 빌드에서 사실을 확인한 뒤 이 줄을 없앤다.
 
       - name: skia 유입 검사
         run: |

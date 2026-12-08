@@ -1,0 +1,266 @@
+import Foundation
+
+// rhwp 네이티브 세션 ABI 의 요청·응답 계약.
+//
+// **이 파일의 이름과 모양은 추측이 아니다.** 상류 v0.9.1 소스에서 읽어 적었다
+// (bindings/Native/src/session.rs · src/document_core/native_interaction.rs ·
+//  src/native_host/{mod,editor,save}.rs). 자세한 근거는 docs/hwpedit-session-abi-contract.md.
+//
+// 틀리면 조용히 실패하지 않고 바로 거부된다 — 상류가 요청·좌표 타입에
+// `deny_unknown_fields` 를 걸어 두었기 때문이다. 이름 하나만 달라도 요청 전체가 떨어진다.
+
+// MARK: - 오류
+
+/// 상류 `NativeHostError::code()` 가 돌려주는 값. 오타를 막으려고 열거형으로 둔다.
+public enum RhwpErrorCode: String {
+    case invalidArgument
+    case limitExceeded
+    case unsupported
+    case featureDisabled
+    case staleRevision
+    case documentError
+    /// 네이티브 호스트가 패닉했다. **세션과 버퍼가 모두 무효가 된다.**
+    case panic
+}
+
+public enum RhwpError: Error, LocalizedError {
+    case nullPointer(String)
+    case invalidUTF8(String)
+    case encodingFailed(String)
+    case decodingFailed(op: String, reason: String)
+    /// 엔진이 `{"ok":false,"code":...,"error":...}` 로 거부했다.
+    case engine(code: String, message: String, op: String)
+    case sessionClosed
+    case bufferCopyFailed(buffer: UInt64, byteLength: Int)
+    case engineThreadGone
+
+    public var errorDescription: String? {
+        switch self {
+        case .nullPointer(let fn):            return "rhwp \(fn) 이 널을 돌려줬습니다"
+        case .invalidUTF8(let fn):            return "rhwp \(fn) 의 응답이 UTF-8 이 아닙니다"
+        case .encodingFailed(let msg):        return "요청을 JSON 으로 만들지 못했습니다: \(msg)"
+        case .decodingFailed(let op, let r):  return "응답을 읽지 못했습니다 op=\(op): \(r)"
+        case .engine(let c, let m, let op):   return "엔진이 거부했습니다 op=\(op) code=\(c): \(m)"
+        case .sessionClosed:                  return "세션이 이미 닫혔습니다"
+        case .bufferCopyFailed(let b, let n): return "버퍼 복사 실패 buffer=\(b) bytes=\(n)"
+        case .engineThreadGone:               return "엔진 스레드가 사라졌습니다"
+        }
+    }
+
+    /// 리비전이 어긋나 재조회 후 다시 보내면 되는 경우인가(설계 4.4절 1항).
+    public var isStaleRevision: Bool {
+        if case .engine(let code, _, _) = self { return code == RhwpErrorCode.staleRevision.rawValue }
+        return false
+    }
+
+    /// 세션·버퍼가 전부 무효가 된 경우인가.
+    public var isHostPanic: Bool {
+        if case .engine(let code, _, _) = self { return code == RhwpErrorCode.panic.rawValue }
+        return false
+    }
+
+    /// `native-skia` 가 있어야 하는 요청을 불렀는가. 애플TV 빌드에서는 늘 이 값이다.
+    public var isFeatureDisabled: Bool {
+        if case .engine(let code, _, _) = self { return code == RhwpErrorCode.featureDisabled.rawValue }
+        return false
+    }
+}
+
+// MARK: - 좌표·선택 (src/document_core/native_interaction.rs)
+
+/// 표·셀·문단을 한 단계 내려가는 경로 한 칸.
+public struct RhwpCellPathEntry: Codable, Equatable, Sendable {
+    public var control: UInt32
+    public var cell: UInt32
+    public var paragraph: UInt32
+
+    public init(control: UInt32, cell: UInt32, paragraph: UInt32) {
+        self.control = control
+        self.cell = cell
+        self.paragraph = paragraph
+    }
+}
+
+/// 문서 안의 한 지점.
+///
+/// 상류 필드 이름이 `section`·`paragraph`·`scalarOffset`·`cellPath` 다.
+/// `sectionIndex`·`charOffset` 같은 이름으로 보내면 `deny_unknown_fields` 에 걸려 거부된다.
+/// `cellPath` 는 기본값이 없으므로 **빈 배열이라도 반드시 보낸다**.
+public struct RhwpTextPosition: Codable, Equatable, Sendable {
+    public var section: UInt32
+    public var paragraph: UInt32
+    public var scalarOffset: UInt32
+    public var cellPath: [RhwpCellPathEntry]
+
+    public init(section: UInt32 = 0,
+                paragraph: UInt32 = 0,
+                scalarOffset: UInt32 = 0,
+                cellPath: [RhwpCellPathEntry] = []) {
+        self.section = section
+        self.paragraph = paragraph
+        self.scalarOffset = scalarOffset
+        self.cellPath = cellPath
+    }
+}
+
+public struct RhwpTextSelection: Codable, Equatable, Sendable {
+    public var anchor: RhwpTextPosition
+    public var focus: RhwpTextPosition
+
+    public init(anchor: RhwpTextPosition, focus: RhwpTextPosition) {
+        self.anchor = anchor
+        self.focus = focus
+    }
+
+    public init(caretAt position: RhwpTextPosition) {
+        self.anchor = position
+        self.focus = position
+    }
+
+    public var isCaret: Bool { anchor == focus }
+}
+
+public struct RhwpBounds: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+}
+
+/// 쪽 안의 캐럿 사각형. `width` 가 없다 — 캐럿 굵기는 화면이 정한다.
+public struct RhwpCaretRect: Codable, Equatable, Sendable {
+    public var page: UInt32
+    public var x: Double
+    public var y: Double
+    public var height: Double
+    public var cellBounds: RhwpBounds?
+    public var cellOverflowed: Bool
+}
+
+public struct RhwpSelectionRect: Codable, Equatable, Sendable {
+    public var page: UInt32
+    public var bounds: RhwpBounds
+}
+
+/// `caret` 이 nil 인 것은 "사각형 없음"이고 0 사각형이 아니다. 그대로 다뤄야 한다.
+public struct RhwpHitTest: Codable, Equatable, Sendable {
+    public var position: RhwpTextPosition
+    public var caret: RhwpCaretRect?
+}
+
+public struct RhwpVerticalMove: Codable, Equatable, Sendable {
+    public var position: RhwpTextPosition
+    public var caret: RhwpCaretRect?
+    /// 엔진이 "원래 열"을 들고 있어 준다. 우리가 기억하지 않는다.
+    public var preferredX: Double
+}
+
+public enum RhwpVerticalDirection: String, Codable, Sendable {
+    case up
+    case down
+}
+
+// MARK: - 편집 결과 (src/native_host/editor.rs)
+
+/// 모든 편집 요청의 공통 결과.
+///
+/// **더티 영역이 없다.** 어디를 다시 그릴지는 우리가 `selection` 과 캐럿 조회로 정한다
+/// (설계 5.1절 — v3 초판의 "응답이 더티 범위를 준다"는 사실이 아니었다).
+public struct RhwpEditOutcome: Codable, Equatable, Sendable {
+    public var revision: UInt64
+    public var selection: RhwpTextSelection
+    /// 내용이 바뀌었다. 조합 미리보기·되돌림도 포함한다.
+    public var documentChanged: Bool
+    /// 되돌리기 이력이 바뀌었다. 미리보기 확정은 다시 그릴 필요가 없을 수 있다.
+    public var historyChanged: Bool
+    /// 조합 식별자. 늦게 도착한 이전 조합의 사건을 거르는 데 쓴다.
+    public var compositionId: UInt64?
+}
+
+public enum RhwpCompositionFocusLoss: String, Codable, Sendable {
+    case commit
+    case cancel
+}
+
+public enum RhwpSaveFormat: String, Codable, Sendable {
+    case hwp
+    case hwpx
+}
+
+// MARK: - 응답 (bindings/Native/src/session.rs)
+
+public struct RhwpOpenResult: Decodable, Sendable {
+    public var handle: UInt64
+    public var pageCount: UInt32
+    public var revision: UInt64
+}
+
+public struct RhwpInfoResult: Decodable, Sendable {
+    public var pageCount: UInt32
+    public var revision: UInt64
+    public var fontGeneration: UInt64
+    public var canUndo: Bool
+    public var canRedo: Bool
+    public var compositionId: UInt64?
+    public var isDirty: Bool
+}
+
+public struct RhwpPageSize: Decodable, Sendable {
+    public var width: Double
+    public var height: Double
+}
+
+/// `render` · `renderRegion` · `renderTiledRegion` 의 공통 응답.
+///
+/// **PNG 가 아니다.** RGBA8 프리멀티플라이드·sRGB 생픽셀이고, 줄 간격은
+/// `width * 4` 가 아니라 **`stride`** 다. 이것을 틀리면 그림이 기울어진다.
+public struct RhwpFrame: Decodable, Sendable {
+    public var buffer: UInt64
+    public var width: Int
+    public var height: Int
+    public var stride: Int
+    public var byteLength: Int
+    public var revision: UInt64
+    public var fontGeneration: UInt64
+    public var originX: Double
+    public var originY: Double
+    public var pixelFormat: String
+    public var colorSpace: String
+}
+
+public struct RhwpPrepareSaveResult: Decodable, Sendable {
+    public var buffer: UInt64
+    public var byteLength: Int
+    public var token: UInt64
+    public var revision: UInt64
+    public var caretSaved: Bool
+    public var caretPreservedFromSource: Bool
+}
+
+public struct RhwpSaveStatus: Decodable, Sendable {
+    public var isDirty: Bool
+}
+
+public struct RhwpFrameCurrent: Decodable, Sendable {
+    public var current: Bool
+}
+
+public struct RhwpFontStateResult: Decodable, Sendable {
+    public var fontGeneration: UInt64
+    public var changed: Bool?
+}
+
+/// `capabilities` 응답. `threadAffine` 이 이 설계의 전제다.
+public struct RhwpCapabilities: Decodable, Sendable {
+    public var threadAffine: Bool?
+    public var maxSessions: Int?
+    public var maxDocumentBytes: Int?
+    public var worker: Bool?
+    public var maxWorkers: Int?
+    public var viewState: Bool?
+    public var accessibilitySnapshots: Bool?
+
+    /// 원장 기능 ID 대응표. 상류에는 아직 없고 우리 포크가 더한다(설계 4.3절 1항).
+    /// 없으면 nil 이고, 그때는 기능키 비활성 판정을 2단계 뷰어 기준으로 둔다.
+    public var features: [String: [String]]?
+}

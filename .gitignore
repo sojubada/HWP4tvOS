@@ -6,3 +6,7 @@ Payload/
 *.tipa
 *.ipa
 .DS_Store
+
+# 상류 벤더링 — 저장소에 남의 코드를 넣지 않는다. rust/vendor-rhwp.sh 가 CI에서 받는다.
+vendor/
+rust/hwp4tvos-shim/target/

@@ -1,0 +1,8 @@
+# 상류 rhwp 고정 ref — 0단계에서 실제로 검증한 커밋이다. 태그가 아니라 SHA로 못박는다.
+# v0.9.1 = 981ce66b4183b13c1a3b5907e04a8969c8c42034
+RHWP_REPO=https://github.com/edwardkim/rhwp
+RHWP_REF=981ce66b4183b13c1a3b5907e04a8969c8c42034
+RHWP_TAG_NOTE=v0.9.1
+# 올릴 때: git ls-remote --tags --refs $RHWP_REPO 로 SHA를 확인해 바꾸고,
+# vendor-rhwp.sh 를 돌려 patch-rhwp.py 가 전부 통과하는지 본 뒤 커밋한다.
+# 2026-12-09 기준 상류 최신 태그는 v0.9.2(c5208776...) 다. 올리려면 왕복 회귀 시험을 먼저 돌린다.

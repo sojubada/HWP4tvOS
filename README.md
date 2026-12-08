@@ -17,12 +17,13 @@
 | `docs/hwpedit-icon-spec.md` | 기능키 아이콘 규격 + 매핑표 **212개** — Tabler Icons(MIT) 채택 |
 | `docs/hwpedit-stage1-guide.md` | 1단계 작업 지침 |
 | `docs/hwpedit-engine-coverage.md` | **엔진 기능 대조** — rhwp 가 덮는 범위와 공백 33건. 커버리지 **91.2%** |
+| `docs/hwpedit-session-abi-contract.md` | **세션 ABI 실제 계약** — 요청·응답의 글자 그대로의 모양. 상류 소스에서 읽어 적었다. 코드는 여기에 맞춘다 |
 | `docs/hwpedit-stage0-findings.md` | **0단계 조사 결과** — rhwp에 편집기 세션 ABI가 이미 있다. **개정 12건 반영 완료** |
 | `tools/count-matrix.py` | 원장을 읽어 커버리지·단계 분포를 **계산**하고 검산한다. 원장을 고치면 반드시 돌린다 |
 
 ## 지금 상태
 
-**0단계 완료 · 1단계 코드 작성 완료(릴리즈 전).**
+**0단계 완료 · 1단계 코드 완료(릴리즈 전) · 2단계 묶음 A·B 올림.**
 
 - 0단계: 엔진 세션 ABI 확인, 왕복 300건 실측(hwpx·hwp5 불일치 0, **HWP 3.0 전멸 → 읽기 전용**),
   `ring` 소거(의존성 227→210), 설계·계획 개정 12건 반영.

@@ -1,11 +1,13 @@
-# HWP4tvOS — 애플TV용 한글문서(hwp/hwpx) 편집기 상세 설계 **v3**
+# HWP4tvOS — 애플TV용 한글문서(hwp/hwpx) 편집기 상세 설계 **v3.1**
 
-작성: 2026-12-03 · 개정: 2026-12-07(**v3 — 0단계 조사 결과 전면 반영**) · 대상: tvOS 16.6 (A15, TrollStore)
+작성: 2026-12-03 · 개정: 2026-12-09(**v3.1 — 상류 소스 대조 보정 7건 + 스레드 친화**)
+이전 개정: 2026-12-07(v3 — 0단계 조사 결과 전면 반영) · 대상: tvOS 16.6 (A15, TrollStore)
 저장소: `sojubada/HWP4tvOS`(생성 완료) · 번들 ID `com.sojubada.hwp4tvos`
 
 | 짝 문서 | 내용 |
 |---|---|
 | `hwpedit-feature-matrix.md` | **기능 원장** — 381항목, 기능 ID, 단축키, 단계. 설계·코드·시험의 유일한 출처. 숫자는 `tools/count-matrix.py` 가 계산 |
+| `hwpedit-session-abi-contract.md` | **세션 ABI 실제 계약** — 요청·응답의 글자 그대로의 모양. 상류 소스에서 읽어 적었다. 코드는 설계서가 아니라 이 문서에 맞춘다 |
 | `hwpedit-stage0-findings.md` | **0단계 조사 결과** — 이 v3의 근거. 엔진 세션 ABI·왕복 실측·툴체인 |
 | `hwpedit-engine-coverage.md` | 엔진 대조 — 요청·함수 ↔ 원장 판정(E·E+·A·X·Y) |
 | `hwpedit-icon-spec.md` | 기능키 아이콘 설계서(제미나이 작화용) |
@@ -17,7 +19,7 @@
 
 ---
 
-## 0. v2 → v3 변경점 — 설계의 절반이 **없어졌습니다**
+## 0. v2 → v3 → v3.1 변경점 — 설계의 절반이 **없어졌습니다**
 
 0단계 조사(`hwpedit-stage0-findings.md`)에서 **우리가 설계한 것이 rhwp에 이미 있다**는 것이 확인됐습니다.
 그래서 v3의 변경은 대부분 **삭제**입니다. 만들 것이 줄었습니다.
@@ -31,7 +33,7 @@
 | 5 | 셀 `LIST_HEADER` 스펙 외 2바이트를 우리가 고친다 | **rhwp가 이미 처리한다.** 우리가 손대지 않는다 | 조사 3-4 |
 | 6 | 라운드트립 검증기를 처음부터 만든다 | **상류 것을 쓴다** — `roundtrip_ir_diff`·`serialize_hwp_with_verify`·`check_package`·`ContentLossReport`. 그 위에 우리 숫자 대조와 **HwpForge 교차 검증**을 얹는다 | 조사 3-3·5절 |
 | 7 | 한글 조합은 확정 때 `text.insert` 한 번 | **자모 조합은 우리가, 문서 반영은 `Begin/Update/Commit/CancelComposition`** 으로 | 조사 1절 |
-| 8 | 메모리는 우리 쪽 단위 LRU | **`SetRasterCacheLimit`·`RasterCacheStats`** 를 쓴다 | 조사 1절 |
+| 8 | 메모리는 우리 쪽 단위 LRU | ~~`SetRasterCacheLimit`·`RasterCacheStats` 를 쓴다~~ → **되돌렸다. 그 요청은 `native-skia` 전용이고 우리는 그 feature 를 금지한다. 우리 LRU 가 다시 필요하다**(v3.1, 11.2절) | 조사 1절 |
 | 9 | 저장은 우리가 임시 파일·rename | **`PrepareSave`→`AcknowledgeSave`/`CancelSave` 2단계 토큰**에 우리 파일 쓰기를 끼운다 | 조사 1절 |
 | 10 | hwp·hwpx·hml·**HWP 3.0** 모두 편집·저장 | **HWP 3.0은 읽기 전용.** 왕복 15건 전멸(176자→94자). 형식 판정은 **확장자가 아니라 파일 머리글** | 조사 6절 |
 | 11 | 2~6단계는 "엔진 개발" | **"이미 노출된 것을 네이티브 ABI에 올리기".** 성격이 바뀌었다 | 조사 2절 |
@@ -47,6 +49,28 @@
 | 라운드트립 검증기 8개 대조 항목 구현 | `save_verify.rs` 절반 |
 
 **남는 일은 "요청을 보내고 받은 JSON을 화면에 붙이는 것"입니다.** 이것이 2~6단계의 성격입니다.
+
+### v3 → v3.1 보정 — 상류 소스를 읽고 고친 것 (2026-12-09)
+
+v3 은 0단계 **조사 메모**를 근거로 썼습니다. 2단계 코드를 검수하면서 상류 소스를 직접 읽었고,
+**v3 이 추측으로 적어 둔 것 일곱 군데가 틀렸습니다.** 전부 고쳤습니다.
+글자 그대로의 계약은 `hwpedit-session-abi-contract.md` 에 따로 두었습니다.
+
+| # | v3 이 적어 둔 것 | 사실 | 어디서 |
+|---|---|---|---|
+| 1 | 세션 ABI 심볼은 `rhwp` 크레이트에 있다 | **`bindings/Native`(패키지 `rhwp-native-ffi`)에 있다.** `rhwp` 만 의존하면 심볼이 **하나도** 안 나온다 | 3절 |
+| 2 | 요청은 `{"type":"HitTest",…}` | **`{"op":"hitTest",…}`** — 갈래 키는 `op`, 이름은 소문자 시작. 게다가 `deny_unknown_fields` 라 **임의 필드를 싣는 확장 통로를 둘 수 없다** | 4.1절 |
+| 3 | 응답은 `{"ok":true,"data":…}` | **요청마다 키가 다르다**(`hit`·`caret`·`rects`·`movement`·`outcome`·`size`…). 실패는 `{"ok":false,"code":…,"error":"문자열"}` | 4.1절 |
+| 4 | 위치는 `{sectionIndex, paragraphIndex, charOffset}` | **`{section, paragraph, scalarOffset, cellPath}`** — `cellPath` 는 빈 배열이라도 반드시 싣는다 | 5.3절 |
+| 5 | 변경 응답이 더티 범위를 돌려준다 | **돌려주지 않는다.** `outcome` 에 더티 영역이 없다. 어디를 다시 그릴지는 **우리가 정한다** | 5.1절 |
+| 6 | `SetRasterCacheLimit` 로 래스터 캐시 상한을 준다 | **`native-skia` 전용이다.** 애플TV 빌드에서는 `featureDisabled` 로 거부된다 → **메모리 관리는 우리 몫으로 돌아온다** | 11.2절 |
+| 7 | `BeginComposition{text:"ㄱ"}` | **글자를 받지 않는다.** 조합을 열고 `compositionId` 를 받은 뒤 `UpdateComposition` 으로 글자를 보낸다 | 8.3절 |
+
+그리고 v3 이 **아예 몰랐던 것 하나**가 더 있습니다. 가장 중요합니다.
+
+> **세션은 스레드에 묶입니다.** 상류 호스트가 세션 표를 `thread_local!` 에 들고 있고
+> `capabilities` 가 `"threadAffine":true` 를 알립니다. **직렬 DispatchQueue 로는 못 막습니다** —
+> 직렬 큐는 순서만 보장하고 같은 스레드를 보장하지 않습니다. 5.1절을 고쳤습니다.
 
 ## 1. 착수 전 9문항 (플레이북 2절)
 
@@ -123,16 +147,28 @@ hwpx·hwp5는 불일치 0이었습니다.
 │   요청 타입 45종을 Swift `enum Request` 로 받고 응답을 `Codable` 로    │
 │   HitTest·Caret·SelectionRects·MoveVertical·Render*·Prepare/Ack Save  │
 ├──────── rhwp 네이티브 세션 ABI (C 함수 8개 · 상류 그대로) ────────────┤
-│ rust/hwp4tvos-shim (staticlib, 얇음)                                  │
-│   features: 끄기 스위치만. `webfonts` 는 끈다(ring 소거)              │
-│   └ vendor/rhwp  bindings/Native · document_core · renderer           │
-│                  serializer(+verify) · parser                         │
+│ rust/hwp4tvos-shim (staticlib)                                        │
+│   링크 닻 + feature 끄기. `webfonts` 를 끈다(ring 소거)               │
+│   └ vendor/rhwp/bindings/Native   ← C ABI 심볼이 **여기** 있다        │
+│      (패키지 rhwp-native-ffi) └ vendor/rhwp  document_core · renderer │
+│                                   serializer(+verify) · parser        │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
 **v2와 달라진 곳은 아래 두 칸입니다.** `cmd.rs`·`query.rs`·`boxes.rs`·`layout.rs`·`save*.rs` 를
 우리가 쓰는 계획이 없어지고, 그 자리에 **상류 ABI + 얇은 Swift 래퍼**가 들어왔습니다.
-`rust/hwp4tvos-shim` 은 **빌드 feature를 끄고 켜기 위한 껍데기**이고 로직을 담지 않습니다.
+
+### 3.0 `rust/hwp4tvos-shim` 은 2·3단계에만 껍데기입니다 (v3.1 보정)
+
+v3 초판은 shim을 "로직을 담지 않는 feature 껍데기"라고만 적었습니다. **4단계부터는 사실이 아닙니다.**
+
+| 단계 | shim의 내용 |
+|---|---|
+| 2·3 | **껍데기.** 상류를 tvOS staticlib으로 묶고 feature를 끄는 일만 한다 |
+| **4~7** | **요청 디스패치 코드가 들어온다.** 세션 ABI의 `ExecuteCommand` 는 기본 캐럿 편집 **11종**만 열려 있고, 서식·표·개체·쪽 **300여 개는 `document_core`·`wasm_api` 쪽에만** 있다. 그것을 JSON 요청으로 잇는 Rust 코드는 **반드시 우리가 씁니다** |
+
+이 사실을 적어 두지 않으면 4단계 착수 때 "설계에 없던 일"로 보입니다. 분량은 요청 1종당 수 줄이고,
+**엔진 기능을 새로 만드는 것이 아니라 이미 있는 함수를 JSON 이름에 잇는 일**입니다.
 
 ### 3.1 세 겹 그리기
 
@@ -187,7 +223,14 @@ char *rhwp_native_host_request(const uint8_t *req, size_t req_len,
 char *rhwp_string_free(char *s);
 ```
 
+> **심볼이 있는 크레이트는 `rhwp` 가 아니라 `bindings/Native`(패키지 `rhwp-native-ffi`)입니다.**
+> `rhwp` 만 의존해서는 심볼이 하나도 나오지 않습니다. `rust/hwp4tvos-shim` 이 그 크레이트를
+> 의존하고, 링커가 쓰지 않는 `#[no_mangle]` 을 걷어내지 않도록 닻을 하나 둡니다. CI 가 `nm` 으로 검사합니다.
+
 - 모든 변경·조회는 `rhwp_session_request` 하나로 들어갑니다. **요청은 JSON, 종류는 45가지.**
+- 요청 봉투는 **`{"op":"<소문자시작낱말붙임>", …}`** 이고, 응답은 **`{"ok":true, <요청마다 다른 키>}`**,
+  실패는 **`{"ok":false,"code":"…","error":"<문자열>"}`** 입니다. 요청 타입에 `deny_unknown_fields` 가
+  걸려 있어 **필드 이름 하나만 틀려도 요청 전체가 거부**됩니다. 글자 그대로의 표는 계약서 4절에 있습니다.
 - 큰 결과(렌더 비트맵)는 JSON에 담지 않고 **버퍼 핸들**로 돌려주며, `buffer_copy` → `buffer_release` 로 받습니다.
 - 반환이 `char*` 이므로 **받은 문자열은 반드시 `rhwp_string_free`**. Swift 래퍼에서 `defer` 로 묶습니다.
 - 세션 핸들은 **문서당 1개**. 여러 문서(FL-15 탭)는 핸들 여러 개입니다.
@@ -215,8 +258,32 @@ char *rhwp_string_free(char *s);
 3. **A 판정 항목은 앱에서 만듭니다** — 열 블록, 정규식 찾기, 서식 찾아 바꾸기, 상용구, 한자 변환(축소),
    보기·도구·진단 화면. 엔진 요청으로 풀 수 없는 것들이고, 원장에 `A` 로 적혀 있습니다.
 
+> **"임의의 요청을 실어 보내는 통로"는 둘 수 없습니다.** 상류가 `deny_unknown_fields` 를 걸어
+> 두었으므로 `{"op":"raw","params":{…}}` 같은 것은 거부됩니다. 요청을 늘리는 길은 하나뿐입니다 —
+> **포크에 갈래를 더하고 Swift 쪽 `RhwpRequest` 에도 더하는 것.** 4.3.1절의 격리 원칙을 따릅니다.
+
 > **포크에 더할 것은 `rhwp_session_request` 의 JSON 종류를 늘리는 방식으로만 더합니다.
 > 새 C 함수를 만들지 않습니다.** 상류 버전을 올려 받을 수 있어야 합니다(저장 버그 수정이 계속 올라옵니다).
+
+### 4.3.1 격리 원칙 — 상류 파일을 흩어 고치지 않습니다 (v3.1 신설)
+
+4단계부터 요청 수십~수백 개를 잇게 되므로, **그 코드를 상류 파일 여기저기에 끼워 넣으면 버전을 올려
+받을 때마다 충돌을 손으로 풉니다.** 그래서 접점을 **한 곳으로 묶습니다.**
+
+```
+vendor/rhwp/src/native_host/
+  ├ (상류 파일들)                     ← 우리가 고치지 않는다
+  ├ hwp4tvos_ext.rs                   ← 우리 확장 요청 전부가 이 한 파일에
+  └ mod.rs 또는 요청 처리부            ← 우리가 더하는 줄은 "위임 1줄" 뿐
+```
+
+- 상류 요청 처리부에 더하는 것은 **`hwp4tvos_ext::handle(&req)` 위임 한 줄**입니다.
+  모르는 요청이면 `None` 을 돌려주고 상류 처리로 떨어지게 합니다.
+- 기능 ID 대응표(4.3절 1항)도 이 파일에 둡니다.
+- 상류 버전을 올릴 때 **충돌이 날 수 있는 곳은 그 한 줄뿐**입니다. 올린 뒤 `capabilities` 응답을
+  회귀 시험으로 확인합니다.
+- **상류 벤더링은 저장소에 복사해 두지 않고 CI에서 고정 태그로 받아** 우리 패치를 적용합니다
+  (`rust/vendor-rhwp.sh`). 남의 코드를 공개 저장소에 넣지 않고, 버전을 올리는 일이 **스크립트 한 줄**이 됩니다.
 
 ### 4.4 규칙
 
@@ -243,8 +310,23 @@ char *rhwp_string_free(char *s);
   v2 설계는 이 두 번째 축을 빠뜨리고 있었습니다.
 - 화면에 지금 걸린 그림이 최신인지는 **`IsFrameCurrent{revision, fontGeneration}`** 한 번으로 묻습니다.
   우리가 비교 로직을 쓰지 않습니다.
-- 조판·렌더 요청은 **백그라운드 직렬 큐** 하나에서만 보냅니다. 입력 스레드는 막지 않습니다.
-- 더티 영역은 변경 응답이 돌려주는 범위를 그대로 씁니다. 우리가 전파 규칙을 만들지 않습니다.
+### 세션은 스레드에 묶입니다 — 직렬 큐로는 못 막습니다 (v3.1 신설)
+
+상류 호스트는 세션 표를 **`thread_local!`** 에 들고 있고, `capabilities` 가 스스로
+**`"threadAffine":true`** 라고 알립니다. 핸들을 만든 스레드가 아닌 곳에서 쓰면
+`invalidArgument` + **"unknown, closed, or wrong-thread handle"** 로 거부됩니다.
+
+| | |
+|---|---|
+| v3 이 적어 둔 것 | "백그라운드 **직렬 큐** 하나에서만 보냅니다" |
+| 왜 모자라는가 | **직렬 DispatchQueue 는 순서만 보장하고 같은 스레드를 보장하지 않습니다.** 작업 항목마다 스레드 풀의 다른 스레드에서 돌 수 있습니다 |
+| 어떻게 나타나는가 | 렌더가 **어쩌다 한 번** 실패합니다. 단위 시험에서는 통과하고 기기에서만 깨집니다 — 가장 비싼 종류입니다 |
+| 고친 것 | **전용 `Thread` 하나**(`RhwpEngineThread`)를 띄워 모든 FFI 호출을 그 스레드로 보냅니다. 앱 전체에 하나이고, 문서를 여럿 열어도 핸들만 여럿입니다 |
+
+- 조판·렌더 요청은 그 **엔진 스레드 하나**에서만 돕니다. 입력 스레드는 막지 않습니다.
+- **더티 영역은 응답에 없습니다**(v3.1 보정). `outcome` 에는 `revision`·`selection`·
+  `documentChanged`·`historyChanged`·`compositionId` 만 있습니다. 어디를 다시 그릴지는
+  **우리가 `selection` 과 캐럿·선택 사각형 조회로 정합니다.** 5.2절 승격 판정표가 그 판단입니다.
 
 ### 5.2 즉시 조판 / 지연 조판 판정표
 
@@ -280,9 +362,15 @@ char *rhwp_string_free(char *s);
 **0단계에서 실동작을 확인했습니다.** 13.6MB짜리 `2025 행정업무운영 편람(최종).hwpx`:
 
 ```
-page=1 x=200 y=300  →  sectionIndex=0 paragraphIndex=3 charOffset=0
-                       cursorRect pageIndex=1 x=105.8 y=207.2 height=13.3
+page=1 x=200 y=300  →  hit.position { section:0, paragraph:3, scalarOffset:0, cellPath:[] }
+                       hit.caret    { page:1, x:105.8, y:207.2, height:13.3 }
 ```
+
+> **필드 이름 보정(v3.1).** 위 줄은 0단계 메모에 `sectionIndex`·`paragraphIndex`·`charOffset` 으로
+> 적혀 있었는데, 상류 실제 이름은 **`section`·`paragraph`·`scalarOffset`·`cellPath`** 입니다.
+> 좌표 타입에도 `deny_unknown_fields` 가 걸려 있어 이름이 틀리면 요청이 거부됩니다.
+> `cellPath` 는 기본값이 없어 **빈 배열이라도 반드시 싣습니다.** `caret` 이 `null` 인 것은
+> "사각형 없음"이고 0 사각형이 아닙니다 — 0 으로 바꿔 읽으면 캐럿이 왼쪽 위에 붙습니다.
 
 - **히트테스트 순서를 우리가 정하지 않습니다.** 개체 z 순서·셀·문단·글자 우선순위는 엔진이 판단합니다.
   개체 손잡이 영역(±10pt)만 우리가 `Caret`·개체 사각형 위에 얹습니다.
@@ -292,6 +380,14 @@ page=1 x=200 y=300  →  sectionIndex=0 paragraphIndex=3 charOffset=0
   (`rd4tvos-pointer-guide.md` 의 이동 합산 규칙과 같은 방식).
 
 ### 5.4 쪽 그림 만드는 경로
+
+> **v3.1 보정 — 세션 ABI 는 래스터를 바로 줍니다.** `render`·`renderRegion` 의 응답은
+> **RGBA8 프리멀티플라이드·sRGB 생픽셀**이고(`pixelFormat`·`colorSpace` 로 스스로 알립니다),
+> 줄 간격은 `width * 4` 가 아니라 **`stride`** 입니다. 그래서 **세션 경로에서는 아래 SVG → PDF →
+> `CGPDFDocument` 를 거치지 않습니다.** `CGImage(bytesPerRow: stride)` 로 바로 올립니다.
+> `width*4` 를 넣으면 그림이 기울어집니다.
+>
+> 아래 경로는 **PDF 내보내기(FL-08)** 에 남겨 둡니다. Argo 에서 검증된 경로이므로 버리지 않습니다.
 
 ```
 Paint IR ─(renderer/svg)→ 쪽 SVG ─(usvg + svg2pdf)→ 쪽 PDF ─(CGPDFDocument)→ 비트맵
@@ -519,13 +615,20 @@ HwpForge로도 열어 글자 수·문단 수를 비교하면, **rhwp의 읽기·
 | 확정·취소 시점 판단 | 되돌리기 덩어리 묶기 |
 
 ```
-키 입력 ─ HangulComposer(자모 조합) ─→ BeginComposition{text:"ㄱ"}
-                                    ─→ UpdateComposition{text:"가"}
-                                    ─→ UpdateComposition{text:"각"}
-확정 ──────────────────────────────→ CommitComposition
-취소(Esc·포커스 이탈) ───────────────→ CancelComposition
-포커스 이탈 ───────────────────────→ FocusLost
+키 입력 ─ HangulComposer(자모 조합) ─→ beginComposition{expectedRevision}      ← 글자를 받지 않는다
+                                       ← outcome.compositionId = 9
+                                    ─→ updateComposition{compositionId:9, text:"가"}
+                                    ─→ updateComposition{compositionId:9, text:"각"}
+확정 ──────────────────────────────→ commitComposition{compositionId:9}
+취소(Esc) ─────────────────────────→ cancelComposition{compositionId:9}
+포커스 이탈 ───────────────────────→ focusLost{policy:"commit"|"cancel"}
 ```
+
+> **v3.1 보정 두 가지.** ① `beginComposition` 은 **글자를 받지 않습니다** — 조합을 열고
+> `compositionId` 를 돌려줄 뿐이고 글자는 `updateComposition` 으로 보냅니다.
+> ② 이후 모든 조합 요청에 그 **`compositionId` 를 같이 보내야** 합니다. 늦게 도착한 이전 조합의
+> 사건을 엔진이 거르는 장치이고, 리비전만으로는 가려지지 않습니다.
+> `focusLost` 는 **확정이냐 취소냐를 우리가 정해** 보냅니다(`policy`).
 
 - `ImeContext`·`ImeEditContext`·`ApplyImeEdit` 는 **엔진이 조합 영역을 되돌려 주는** 경로입니다.
   2단계에서 실제 응답을 보고 **밑줄을 엔진이 그리는지 우리가 그리는지** 정합니다(3.1절 전경 판정과 함께).
@@ -643,20 +746,44 @@ QuickPalette: 리모컨 길게 누르면 화면 가운데에 8칸 원형 팔레�
 | 리본 탭 전환 | 100ms |
 | 저장 + 검증(20쪽) | 5초 |
 
-### 11.2 메모리 — 엔진 캐시 상한을 씁니다 (v3 교체)
+### 11.2 메모리 — 엔진 캐시 상한을 **쓸 수 없습니다** (v3.1 전면 재보정)
 
-> v2는 쪽 단위 LRU를 우리가 관리하도록 설계했습니다. 엔진에 **`SetRasterCacheLimit`·`RasterCacheStats`**
-> 가 있으므로 그것을 씁니다. **우리 LRU는 만들지 않습니다.**
+> v3 은 "`SetRasterCacheLimit`·`RasterCacheStats` 가 있으므로 우리 LRU 는 만들지 않는다"고
+> 적었습니다. **애플TV 에서는 틀립니다.** 상류 소스를 읽어 보니 그 세 요청
+> (`setRasterCacheLimit` · `cacheStats` · `rasterCacheStats`)이 전부
+> **`#[cfg(feature = "native-skia")]`** 안에 있고, 없으면 `FeatureDisabled` 로 거부합니다.
+>
+> 그리고 `native-skia` 는 **13절에서 영구히 금지**한 feature 입니다(tvOS 에서 막히는 경로).
+> 즉 **둘을 동시에 가질 수 없습니다.** 메모리 관리는 우리 몫으로 돌아옵니다.
 
-- 2,097MB에서 종료. **파일 페이지는 세지 않습니다** → 원본 문서와 쪽 PDF는 **파일로 두고 `mmap`**.
-  이것은 v2와 같습니다(Argo에서 2,097MB 사망 → 924MB로 확인된 유일한 길).
-- 엔진 쪽 래스터 캐시는 **`SetRasterCacheLimit` 로 상한을 줍니다.** 기본 **256MB**로 시작하고,
-  `RasterCacheStats`(적중률·크기)를 **30초마다 `Render` 로그에 숫자로** 남겨 실측으로 조정합니다.
-  추측값을 코드에 박아 두지 않습니다.
-- footprint가 **1,400MB를 넘으면 `ClearCaches`** 를 보내고 그 사실을 `Lifecycle` 로그에 남깁니다.
-- 300MB 넘는 문서는 상한을 **128MB로 내립니다.** 판정은 파일 크기가 아니라 **쪽 수 × 쪽 평균 바이트**로 하고,
-  2단계 실측으로 경계를 정합니다.
-- 되돌리기 저장분은 엔진 쪽입니다(6.5절). 우리가 상한을 두지 않고, 커지면 `ClearHistory` 시점을 조정합니다.
+| | v3 | **v3.1** |
+|---|---|---|
+| 엔진 래스터 캐시 상한 | `SetRasterCacheLimit` 로 준다 | **쓸 수 없다**(`featureDisabled`) |
+| 캐시 통계 | `RasterCacheStats` 로 읽는다 | **쓸 수 없다** |
+| 쪽 캐시 관리 | 엔진이 한다 | **우리가 한다** — 아래 |
+| 쓸 수 있는 것 | — | **`ClearCaches` 는 feature 와 무관하게 동작한다** |
+
+그래서 이렇게 합니다.
+
+- **쪽 비트맵은 우리가 LRU 로 관리합니다.** 현재 쪽 ±2쪽만 메모리에 두고, 나머지는
+  컨테이너 `Library/Caches/Work/` 에 파일로 떨어뜨려 `mmap` 합니다.
+  2,097MB 에서 종료되지만 **파일 페이지는 세지 않으므로**(Argo 실측 2,097MB 사망 → 924MB)
+  이 길이 유일합니다. v2 설계로 되돌아온 셈이고, 되돌아온 이유를 여기 적어 둡니다.
+- 한 쪽의 비트맵 크기는 `stride × height` 로 **응답이 직접 알려 줍니다**(5.4절). 추측하지 않습니다.
+  A4 를 scale 2.0 으로 그리면 대략 `4,960 × 1,754 × ...` 수준이므로 **쪽당 수십MB** 입니다.
+  캐시 쪽 수를 몇 장 둘지는 이 숫자로 정합니다.
+- 30초마다 footprint 를 `Storage` 로그에 숫자로 남기고, **1,400MB 를 넘으면**
+  우리 LRU 를 비우고 **`ClearCaches` 를 함께 보냅니다**(엔진 쪽에 무엇이 남아 있든 털어 내도록).
+- 300MB 넘는 문서는 캐시를 ±1쪽으로 줄입니다. 판정은 파일 크기가 아니라 **쪽 수 × 쪽 평균 바이트**로
+  하고, 2단계 실측으로 경계를 정합니다.
+- 되돌리기 저장분은 엔진 쪽입니다(6.5절). 상한을 우리가 줄 수 없으므로, 커지면
+  `ClearHistory` 를 부르는 **시점**으로 조절합니다(저장 직후·문서 전환).
+- **2단계 통과 기준에 메모리 측정을 넣습니다** — 200쪽 문서를 끝까지 넘기면서 footprint 최고값.
+  이것이 넘치면 전경 방식 판정(3.1절)보다 먼저 손봐야 합니다.
+
+> `setRasterCacheLimit` 를 부르면 `featureDisabled` 가 옵니다. **실패를 삼키지 않습니다** —
+> 시험(`test_래스터캐시_상한은_애플TV에서_막혀_있다`)이 그 거부를 **기대값으로** 고정해 둡니다.
+> 어느 날 통과하기 시작하면 `native-skia` 가 섞여 들어왔다는 뜻이므로 그때 빨개져야 합니다.
 
 ### 11.3 파일 위치
 
@@ -715,7 +842,7 @@ QuickPalette: 리모컨 길게 누르면 화면 가운데에 8칸 원형 팔레�
 | **전경 그리기 방식** | **1안 직접 그리기 ↔ 2안 `RenderRegion` 왕복** (기본 2안, 3.1절) | 진단 화면 |
 | 전경 레이어 자체 | 편집마다 즉시 조판(느리지만 정확) | 진단 화면 |
 | 한글 조합 경로 | 엔진 조합 요청 ↔ 전경 전용 폴백(8.3절) | 진단 화면 |
-| 래스터 캐시 상한 | `SetRasterCacheLimit` 값(기본 256MB) | 진단 화면 |
+| 쪽 캐시 쪽 수 | 우리 LRU 의 ±N쪽(기본 ±2). `SetRasterCacheLimit` 은 애플TV 에서 못 쓴다(11.2절) | 진단 화면 |
 | 증분 조판 | 항상 구역 전체 재조판 | 진단 화면 |
 | 글자 폭 보정 | 보정 없는 조판 | 진단 화면 |
 | 입력 경로 | GCKeyboard ↔ UIPress | 진단 화면 |
@@ -738,6 +865,7 @@ QuickPalette: 리모컨 길게 누르면 화면 가운데에 8칸 원형 팔레�
 | 기본 feature에 skia 유입 | **없음.** `native-skia` 는 기본값이 아니다. CI에서 `otool -L` 로 링크 목록을 계속 검사 |
 | `ring`(C·어셈블리) 유입 | **끊었다.** `ureq`·`wuff` 를 `webfonts` 선택 feature로 → 의존성 227→210 |
 | 셀 `LIST_HEADER` 2바이트 | **엔진이 처리한다.** 우리 일이 아니다 |
+| 요청·응답 모양을 몰라 코드가 추측에 기댄다 | **계약서를 상류 소스에서 읽어 적었다**(`hwpedit-session-abi-contract.md`). 요청 인코딩 시험이 CI 에서 기기 없이 돈다 |
 
 ### 14.2 남은 위험
 
@@ -749,9 +877,11 @@ QuickPalette: 리모컨 길게 누르면 화면 가운데에 8칸 원형 팔레�
 | `GCKeyboard`가 키를 안 줄 수 있음 | 애플 포럼 보고, 문서는 tvOS 14+(PDFKit 선례) | 1단계 탐침 1회 릴리즈로 전수 확인. UIPress 폴백 동시 구현 |
 | 엔진 조합 요청 응답이 느림 | 왕복이 입력마다 일어난다 | 50ms 초과 시 전경 전용 폴백(8.3절). 폴백 진입을 로그로 센다 |
 | 상류 버전을 올릴 때 요청 규약이 바뀜 | 0.9.x 개발 중 | **포크에 로직을 쌓지 않는다**(4.3절). 더하는 것은 JSON 종류와 기능 ID 대응표뿐. 올릴 때마다 `capabilities` 응답을 회귀 시험에 넣는다 |
+| **엔진 스레드 하나가 병목이 된다** | 세션이 스레드에 묶여 있어 렌더·편집·조회가 **한 스레드에 줄 선다**(5.1절) | 2단계에서 **쪽 선반입**(미리 그려 두기)으로 체감을 가린다. 그래도 모자라면 상류 워커(`native_host_request`, 최대 4개)를 보는데, 그것은 설계 변경이므로 숫자를 보고 판단한다 |
+| **메모리 관리가 우리 몫으로 돌아왔다** | `SetRasterCacheLimit` 이 `native-skia` 전용(11.2절). 쪽당 비트맵이 수십MB 다 | 우리 LRU + 파일 `mmap`. **2단계 통과 기준에 200쪽 footprint 측정을 넣었다** |
 | 범위 확산 | 브라우저 유튜브 사례 | **원장에 없는 기능은 만들지 않는다.** 새 요구는 원장에 행을 추가하고 `tools/count-matrix.py` 를 돌린 뒤 착수 |
 | 릴리즈 과다 | 회고 3절 1항 — 가장 비쌌던 실패 | DiagLog를 1단계에 전부. 릴리즈 사유 기준(플레이북 7.4). **"로그를 더 보려고"는 릴리즈 사유가 아니다** |
-| 릴리즈 하나가 너무 큼 | 5·6 묶음이면 155건 | **5·6을 분리해 7회로 바꿨다**(원장 13절). 가장 큰 릴리즈 81건 |
+| 릴리즈 하나가 너무 큼 | 5·6 묶음이면 154건 | **5·6을 분리해 7회로 바꿨다**(원장 13절). 가장 큰 릴리즈 80건 |
 | 단계가 길어 중간에 쓸 수 없음 | 7단계 구성 | **2·4단계 끝에 각각 "실용 지점"** — 2단계 끝에 뷰어로 쓸 수 있고, 4단계 끝에 공문을 고쳐 저장할 수 있다 |
 
 ---

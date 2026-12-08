@@ -1,0 +1,342 @@
+import Foundation
+
+/// 세션 ABI 요청 한 건.
+///
+/// 상류 `Request` 열거형은 이렇게 적혀 있다(bindings/Native/src/session.rs):
+///
+/// ```rust
+/// #[serde(tag = "op", rename_all = "camelCase",
+///         rename_all_fields = "camelCase", deny_unknown_fields)]
+/// ```
+///
+/// 그래서 세 가지를 반드시 지켜야 한다.
+///  1. 갈래 이름 키는 **`op`** 다(`type` 이 아니다).
+///  2. 갈래 이름은 **소문자로 시작하는 낱말붙임**(`hitTest`, `prepareSave`)이다. `HitTest` 는 거부된다.
+///  3. **모르는 필드가 하나라도 있으면 요청 전체가 거부된다.** 그래서 임의의 `params` 를 실어
+///     보내는 "확장 요청" 통로를 두지 않았다. 요청을 늘리려면 상류 포크에 갈래를 더하고
+///     여기에도 더한다(설계 4.3.1 격리 원칙).
+///
+/// 필드 이름도 낱말붙임이다 — `expectedRevision`·`preferredX`·`compositionId`·`maxBytes`.
+public enum RhwpRequest: Encodable {
+    // 정보
+    case info
+    case fontState
+
+    // 좌표 ↔ 문서 (설계 5.3)
+    case hitTest(page: UInt32, x: Double, y: Double)
+    case caret(position: RhwpTextPosition)
+    case selectionRects(selection: RhwpTextSelection)
+    case moveVertical(position: RhwpTextPosition,
+                      direction: RhwpVerticalDirection,
+                      preferredX: Double?)
+
+    // 편집 — 모두 expectedRevision 을 동반한다
+    case beginEdit(selection: RhwpTextSelection, expectedRevision: UInt64)
+    case executeCommand(command: RhwpEditCommand, expectedRevision: UInt64)
+    case setSelection(selection: RhwpTextSelection, expectedRevision: UInt64)
+    case replaceSelection(text: String, expectedRevision: UInt64)
+    case pasteText(text: String, expectedRevision: UInt64)
+    case pasteHtml(html: String, expectedRevision: UInt64)
+    case copySelection(expectedRevision: UInt64)
+    case cutSelection(expectedRevision: UInt64)
+
+    // 한글 조합 (설계 8.3)
+    //
+    // beginComposition 은 **글자를 받지 않는다.** 조합을 열고 compositionId 를 돌려줄 뿐이고,
+    // 글자는 updateComposition 으로 보낸다. 그 id 를 이후 요청에 같이 보내야 한다.
+    case beginComposition(expectedRevision: UInt64)
+    case updateComposition(compositionId: UInt64, text: String, expectedRevision: UInt64)
+    case commitComposition(compositionId: UInt64, expectedRevision: UInt64)
+    case cancelComposition(compositionId: UInt64, expectedRevision: UInt64)
+    case focusLost(policy: RhwpCompositionFocusLoss, expectedRevision: UInt64)
+
+    // 되돌리기
+    case undo(expectedRevision: UInt64)
+    case redo(expectedRevision: UInt64)
+    case clearHistory(expectedRevision: UInt64)
+
+    // 렌더
+    case pageSize(page: UInt32)
+    case render(page: UInt32, scale: Double)
+    case renderRegion(page: UInt32, x: Double, y: Double,
+                      width: Double, height: Double, scale: Double)
+    case renderTiledRegion(page: UInt32, x: Double, y: Double,
+                           width: Double, height: Double, scale: Double)
+    case isFrameCurrent(revision: UInt64, fontGeneration: UInt64)
+
+    // 캐시 — setRasterCacheLimit·cacheStats·rasterCacheStats 는 `native-skia` 전용이다.
+    // 애플TV 빌드에서는 featureDisabled 로 거부된다(설계 11.2절).
+    case clearCaches
+    case setRasterCacheLimit(maxBytes: Int)
+    case cacheStats
+    case rasterCacheStats
+
+    // 글꼴 — environment 는 상류 `FontEnvironment` 구조체다. 문자열이 아니다.
+    // 2단계에서는 늘 nil(= null)을 보내고 엔진이 문서에서 알아내게 둔다.
+    // 환경을 실어 보낼 일이 생기면 그때 구조를 읽어 타입을 만든다. 추측해 두지 않는다.
+    case setFonts(paths: [String])
+
+    // 저장 (설계 7.0)
+    case prepareSave(format: RhwpSaveFormat)
+    case acknowledgeSave(token: UInt64)
+    case cancelSave(token: UInt64)
+
+    /// 로그에 적는 이름. `op` 값과 같게 유지한다.
+    public var op: String {
+        switch self {
+        case .info:                 return "info"
+        case .fontState:            return "fontState"
+        case .hitTest:              return "hitTest"
+        case .caret:                return "caret"
+        case .selectionRects:       return "selectionRects"
+        case .moveVertical:         return "moveVertical"
+        case .beginEdit:            return "beginEdit"
+        case .executeCommand:       return "executeCommand"
+        case .setSelection:         return "setSelection"
+        case .replaceSelection:     return "replaceSelection"
+        case .pasteText:            return "pasteText"
+        case .pasteHtml:            return "pasteHtml"
+        case .copySelection:        return "copySelection"
+        case .cutSelection:         return "cutSelection"
+        case .beginComposition:     return "beginComposition"
+        case .updateComposition:    return "updateComposition"
+        case .commitComposition:    return "commitComposition"
+        case .cancelComposition:    return "cancelComposition"
+        case .focusLost:            return "focusLost"
+        case .undo:                 return "undo"
+        case .redo:                 return "redo"
+        case .clearHistory:         return "clearHistory"
+        case .pageSize:             return "pageSize"
+        case .render:               return "render"
+        case .renderRegion:         return "renderRegion"
+        case .renderTiledRegion:    return "renderTiledRegion"
+        case .isFrameCurrent:       return "isFrameCurrent"
+        case .clearCaches:          return "clearCaches"
+        case .setRasterCacheLimit:  return "setRasterCacheLimit"
+        case .cacheStats:           return "cacheStats"
+        case .rasterCacheStats:     return "rasterCacheStats"
+        case .setFonts:             return "setFonts"
+        case .prepareSave:          return "prepareSave"
+        case .acknowledgeSave:      return "acknowledgeSave"
+        case .cancelSave:           return "cancelSave"
+        }
+    }
+
+    /// 응답에서 꺼낼 값의 키. 상류가 요청마다 다른 키로 싣는다.
+    /// 값이 없는 요청(`clearCaches`)은 nil.
+    var payloadKey: String? {
+        switch self {
+        case .info, .fontState, .isFrameCurrent, .setFonts,
+             .acknowledgeSave, .cancelSave, .prepareSave:
+            return nil                      // 평평하게 실려 온다 — 봉투에서 바로 읽는다
+        case .hitTest:                      return "hit"
+        case .caret:                        return "caret"
+        case .selectionRects:               return "rects"
+        case .moveVertical:                 return "movement"
+        case .pageSize:                     return "size"
+        case .render, .renderRegion, .renderTiledRegion:
+            return nil                      // buffer·width·stride… 가 평평하게 실린다
+        case .beginEdit, .executeCommand, .setSelection, .replaceSelection,
+             .pasteText, .pasteHtml, .copySelection, .cutSelection,
+             .beginComposition, .updateComposition, .commitComposition,
+             .cancelComposition, .focusLost, .undo, .redo, .clearHistory:
+            return "outcome"
+        case .clearCaches:                  return nil
+        case .setRasterCacheLimit:          return nil
+        case .cacheStats, .rasterCacheStats: return "stats"
+        }
+    }
+
+    /// 문서를 바꾸는 요청인가. 읽기 전용 문서(HWP 3.0)에서 막는 데 쓴다.
+    public var isMutating: Bool {
+        switch self {
+        case .info, .fontState, .hitTest, .caret, .selectionRects, .moveVertical,
+             .pageSize, .render, .renderRegion, .renderTiledRegion, .isFrameCurrent,
+             .clearCaches, .setRasterCacheLimit, .cacheStats, .rasterCacheStats,
+             .copySelection, .prepareSave:
+            return false
+        default:
+            return true
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case op
+        case page, x, y, width, height, scale
+        case position, selection, direction, preferredX
+        case command, text, html, expectedRevision, compositionId, policy
+        case revision, fontGeneration, maxBytes
+        case paths, environment, format, token
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(op, forKey: .op)
+
+        switch self {
+        case .info, .fontState, .clearCaches, .cacheStats, .rasterCacheStats:
+            break
+
+        case let .hitTest(page, x, y):
+            try c.encode(page, forKey: .page)
+            try c.encode(x, forKey: .x)
+            try c.encode(y, forKey: .y)
+
+        case let .caret(position):
+            try c.encode(position, forKey: .position)
+
+        case let .selectionRects(selection):
+            try c.encode(selection, forKey: .selection)
+
+        case let .moveVertical(position, direction, preferredX):
+            try c.encode(position, forKey: .position)
+            try c.encode(direction, forKey: .direction)
+            // Option<f64> 이므로 null 도 받는다. 첫 이동에는 기억된 열이 없다.
+            try c.encode(preferredX, forKey: .preferredX)
+
+        case let .beginEdit(selection, rev):
+            try c.encode(selection, forKey: .selection)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .executeCommand(command, rev):
+            try c.encode(command, forKey: .command)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .setSelection(selection, rev):
+            try c.encode(selection, forKey: .selection)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .replaceSelection(text, rev):
+            try c.encode(text, forKey: .text)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .pasteText(text, rev):
+            try c.encode(text, forKey: .text)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .pasteHtml(html, rev):
+            try c.encode(html, forKey: .html)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .copySelection(rev), let .cutSelection(rev),
+             let .beginComposition(rev), let .undo(rev), let .redo(rev),
+             let .clearHistory(rev):
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .updateComposition(id, text, rev):
+            try c.encode(id, forKey: .compositionId)
+            try c.encode(text, forKey: .text)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .commitComposition(id, rev), let .cancelComposition(id, rev):
+            try c.encode(id, forKey: .compositionId)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .focusLost(policy, rev):
+            try c.encode(policy, forKey: .policy)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .pageSize(page):
+            try c.encode(page, forKey: .page)
+
+        case let .render(page, scale):
+            try c.encode(page, forKey: .page)
+            try c.encode(scale, forKey: .scale)
+
+        case let .renderRegion(page, x, y, w, h, scale),
+             let .renderTiledRegion(page, x, y, w, h, scale):
+            try c.encode(page, forKey: .page)
+            try c.encode(x, forKey: .x)
+            try c.encode(y, forKey: .y)
+            try c.encode(w, forKey: .width)
+            try c.encode(h, forKey: .height)
+            try c.encode(scale, forKey: .scale)
+
+        case let .isFrameCurrent(revision, fontGeneration):
+            try c.encode(revision, forKey: .revision)
+            try c.encode(fontGeneration, forKey: .fontGeneration)
+
+        case let .setRasterCacheLimit(maxBytes):
+            try c.encode(maxBytes, forKey: .maxBytes)
+
+        case let .setFonts(paths):
+            try c.encode(paths, forKey: .paths)
+            try c.encodeNil(forKey: .environment)
+
+        case let .prepareSave(format):
+            try c.encode(format, forKey: .format)
+
+        case let .acknowledgeSave(token), let .cancelSave(token):
+            // NativeSaveToken 은 `#[serde(transparent)]` 인 u64 다. 숫자 그대로 보낸다.
+            try c.encode(token, forKey: .token)
+        }
+    }
+}
+
+/// `executeCommand` 가 받는 기본 캐럿 편집 11종.
+///
+/// 상류 `NativeEditCommand` 의 전부다. 서식·표·개체·쪽은 **여기에 없고**,
+/// `document_core`·`wasm_api` 쪽에만 있어 4단계에 우리가 요청으로 잇는다(설계 3.0절).
+///
+/// **낱말 하나가 아니라 객체다.** 상류가 `tag = "command"` 로 내부 태깅했고 갈래마다 필드가
+/// 있으므로 `{"command":"moveLeft","extendSelection":false}` 처럼 실린다. 그래서
+/// `executeCommand` 요청의 JSON 은 아래 모양이 된다.
+///
+/// ```json
+/// {"op":"executeCommand",
+///  "command":{"command":"moveUp","extendSelection":false,"preferredX":null},
+///  "expectedRevision":12}
+/// ```
+///
+/// `moveUp`·`moveDown` 의 `preferredX` 는 `#[serde(default)]` 가 없어 **반드시 보내야** 한다
+/// (기억된 열이 없으면 null). 나머지 갈래는 `deny_unknown_fields` 라 없는 필드를 넣으면 거부된다.
+public enum RhwpEditCommand: Encodable, Equatable, Sendable {
+    // Swift 열거형 갈래에는 기본값을 둘 수 없다. 늘 명시해서 부른다.
+    case moveLeft(extendSelection: Bool)
+    case moveRight(extendSelection: Bool)
+    case home(extendSelection: Bool)
+    case end(extendSelection: Bool)
+    case moveUp(extendSelection: Bool, preferredX: Double?)
+    case moveDown(extendSelection: Bool, preferredX: Double?)
+    case deleteBackward
+    case deleteForward
+    case splitParagraph
+    case joinPreviousParagraph
+    case selectAll
+
+    public var name: String {
+        switch self {
+        case .moveLeft:             return "moveLeft"
+        case .moveRight:            return "moveRight"
+        case .home:                 return "home"
+        case .end:                  return "end"
+        case .moveUp:               return "moveUp"
+        case .moveDown:             return "moveDown"
+        case .deleteBackward:       return "deleteBackward"
+        case .deleteForward:        return "deleteForward"
+        case .splitParagraph:       return "splitParagraph"
+        case .joinPreviousParagraph: return "joinPreviousParagraph"
+        case .selectAll:            return "selectAll"
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case command, extendSelection, preferredX
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .command)
+        switch self {
+        case let .moveLeft(extend), let .moveRight(extend),
+             let .home(extend), let .end(extend):
+            try c.encode(extend, forKey: .extendSelection)
+        case let .moveUp(extend, preferredX), let .moveDown(extend, preferredX):
+            try c.encode(extend, forKey: .extendSelection)
+            try c.encode(preferredX, forKey: .preferredX)
+        case .deleteBackward, .deleteForward, .splitParagraph,
+             .joinPreviousParagraph, .selectAll:
+            break
+        }
+    }
+}

@@ -1,0 +1,6 @@
+# aarch64-apple-tvos 는 Tier 3 이라 nightly + -Z build-std 가 필요하고,
+# build-std 는 rust-src 성분을 요구한다. 상류의 toolchain 파일(1.93.1 stable)이
+# 아니라 이 파일이 이긴다 — 벤더링했기 때문이다(설계 1절 문항 4).
+[toolchain]
+channel = "nightly"
+components = ["rust-src"]
