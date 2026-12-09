@@ -46,14 +46,22 @@ jobs:
           path: vendor/rhwp
           key: rhwp-${{ hashFiles('rust/rhwp.pin') }}
 
+      # target 을 vendor/rhwp 밖(~/cargo-tvos-target)에 둔다. 안에 두면
+      # vendor-rhwp.sh 가 ref 불일치로 `rm -rf vendor/rhwp` 할 때 함께 지워진다.
+      # 그리고 키에 github.sha 를 붙인다 — 고정키만 쓰면 **적중한 순간부터
+      # 저장이 영구히 건너뛰어져** 옛 산출물이 박히고 매 실행 75분을 다시 쓴다
+      # (2026-12-09 실측: 48195560230·48201173213 둘 다 처음부터 빌드).
       - name: cargo 캐시
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            vendor/rhwp/target
-          key: cargo-tvos-v2-${{ hashFiles('rust/rhwp.pin', 'rust/patch-rhwp.py') }}
+            ~/cargo-tvos-target
+          key: cargo-tvos-v3-${{ hashFiles('rust/rhwp.pin', 'rust/patch-rhwp.py') }}-${{ github.sha }}
+          restore-keys: |
+            cargo-tvos-v3-${{ hashFiles('rust/rhwp.pin', 'rust/patch-rhwp.py') }}-
+            cargo-tvos-v3-
 
       - name: 상류 rhwp 가져오기 + 패치
         run: bash rust/vendor-rhwp.sh
@@ -70,11 +78,16 @@ jobs:
           export CC_aarch64_apple_tvos="$(xcrun --sdk appletvos --find clang)"
           export AR_aarch64_apple_tvos="$(xcrun --sdk appletvos --find ar)"
           export CFLAGS_aarch64_apple_tvos="-arch arm64 -isysroot $TVOS_SDKROOT -mtvos-version-min=16.0"
+          export CARGO_TARGET_DIR="$HOME/cargo-tvos-target"
           cargo +nightly build --release \
             --manifest-path vendor/rhwp/bindings/Native/Cargo.toml \
             --target aarch64-apple-tvos \
             -Z build-std=std,panic_abort
-          ls -lh vendor/rhwp/target/aarch64-apple-tvos/release/librhwp_native_ffi.a
+          # 아래 단계들과 project.yml 은 vendor 쪽 경로를 본다. 복사해 둔다.
+          OUT=vendor/rhwp/target/aarch64-apple-tvos/release
+          mkdir -p "$OUT"
+          cp "$CARGO_TARGET_DIR/aarch64-apple-tvos/release/librhwp_native_ffi.a" "$OUT/"
+          ls -lh "$OUT/librhwp_native_ffi.a"
 
       - name: 심볼·링크 검사 (staticlib)
         run: |
