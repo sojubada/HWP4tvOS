@@ -159,6 +159,177 @@ def check_cli_not_in_lib(path: pathlib.Path) -> list[str]:
     return ["src/lib.rs: cli 가 라이브러리에 없다 — cli 쪽 패치는 필요 없다"]
 
 
+# ─────────────────────────────────────────────────────────────────────────
+# HWP4tvOS 확장 — 쪽 PDF 렌더 (설계 §5.4 v3.2)
+#
+# 상류 확인(핀 981ce66b)으로 정한 것:
+#   - rhwp 라이브러리는 SVG→PDF 를 하지 않는다. svg2pdf 는 선언만 있고 호출처가 없다.
+#   - tvOS 는 native-skia 가 꺼져 있어 래스터 render_page 가 featureDisabled 다.
+#   - set_font_sources(폰트 등록·fontGeneration)는 native-skia 전용이라 tvOS 에서 죽는다.
+#   - 그러나 DocumentCore::render_page_svg_with_fonts(page, mode, font_paths) 는
+#     not(wasm32) 만 걸려 tvOS 에서 살아 있고, 글꼴 파일 경로를 직접 받는다.
+#   - svg2pdf 는 usvg 를 재수출(svg2pdf::usvg)하므로 usvg 를 따로 의존하지 않는다
+#     (버전 불일치 함정 제거).
+# 그래서 쪽 PDF 는: render_page_svg_with_fonts → svg2pdf::usvg 파싱 → svg2pdf::to_pdf.
+# 이 모듈을 벤더된 bindings/Native/src 에 써 넣고, Request 에 renderPagePdf 를 더한다.
+# ─────────────────────────────────────────────────────────────────────────
+
+EXT_MODULE_SOURCE = '''//! HWP4tvOS 확장 — 쪽 PDF 렌더. **patch-rhwp.py 가 생성한다. 손으로 고치지 말 것.**
+//!
+//! rhwp 는 SVG→PDF 를 하지 않고, tvOS 는 native-skia 가 꺼져 래스터 렌더도 막혀 있다.
+//! 그래서 쪽 그림은 벡터 경로로만 만든다:
+//!   DocumentCore::render_page_svg_with_fonts(page, None, font_paths) → 자족 SVG
+//!   svg2pdf::usvg::Tree::from_str(svg, options{fontdb=번들폰트})      → usvg 트리
+//!   svg2pdf::to_pdf(tree, ..)                                        → PDF 바이트
+//! Swift 는 이 PDF 를 CGPDFDocument 로 받아 그린다(설계 §5.4 v3.2).
+//!
+//! 글꼴: set_font_sources 는 native-skia 전용이라 tvOS 에서 죽으므로 쓰지 않는다.
+//! 요청이 번들 폰트 파일 경로를 직접 싣고, 같은 폰트를 usvg fontdb 에도 적재한다
+//! (usvg 는 SVG 안 @font-face 를 읽지 않으므로 FontEmbedMode 는 None 으로 충분하다).
+
+use std::path::PathBuf;
+
+use rhwp_core::native_host::NativeHostError;
+use rhwp_core::renderer::svg::FontEmbedMode;
+use rhwp_core::DocumentCore;
+
+/// 쪽 하나를 PDF 바이트로 만든다. 반환: (pdf, widthPt, heightPt).
+///
+/// `page` 는 0-based(코어 check_page 와 같은 규약). `scale` 은 지금 쓰지 않는다 —
+/// PDF 는 벡터라 해상도 독립이고 확대는 Swift 의 CGPDF 그리기에서 한다. 캐시 키의
+/// 일부로만 넘어온다.
+///
+/// TODO(2단계 튜닝): 문서가 요구하는 글꼴명이 번들 폰트와 다르면 usvg 가 대체 폰트로
+/// 그린다. 번들 글꼴(Pretendard+명조)의 실제 family 이름이 정해지면 options.font_family
+/// 기본값과 별칭을 여기에 건다. 1차는 "글자가 PDF 에 나온다"까지가 목표다.
+pub(crate) fn render_page_pdf(
+    core: &DocumentCore,
+    page: u32,
+    _scale: f64,
+    font_paths: &[PathBuf],
+) -> Result<(Vec<u8>, f64, f64), NativeHostError> {
+    // ① 자족 SVG. 폰트는 usvg 가 fontdb 로 따로 해석하므로 임베딩은 켜지 않는다.
+    let svg = core.render_page_svg_with_fonts(page, FontEmbedMode::None, font_paths)?;
+
+    // ② usvg 트리. 번들 폰트를 fontdb 에 적재한다(없으면 글자가 빠진다).
+    let mut options = svg2pdf::usvg::Options::default();
+    {
+        let db = options.fontdb_mut();
+        for p in font_paths {
+            db.load_font_file(p).map_err(|e| {
+                NativeHostError::InvalidArgument(format!("font load {:?}: {}", p, e))
+            })?;
+        }
+    }
+    let tree = svg2pdf::usvg::Tree::from_str(&svg, &options)
+        .map_err(|e| NativeHostError::InvalidArgument(format!("usvg parse: {}", e)))?;
+
+    let size = tree.size();
+    let width_pt = size.width() as f64;
+    let height_pt = size.height() as f64;
+
+    // ③ PDF 바이트.
+    let pdf = svg2pdf::to_pdf(
+        &tree,
+        svg2pdf::ConversionOptions::default(),
+        svg2pdf::PageOptions::default(),
+    )
+    .map_err(|e| NativeHostError::InvalidArgument(format!("svg2pdf: {}", e)))?;
+
+    Ok((pdf, width_pt, height_pt))
+}
+'''
+
+
+def patch_native_cargo_deps(path: pathlib.Path) -> list[str]:
+    """bindings/Native 에 svg2pdf(= rhwp-svg2pdf) 의존성을 더한다.
+
+    상류 루트가 쓰는 것과 **같은 버전**(=0.13.0-rhwp.1), 같은 벤더 경로를 가리킨다.
+    버전이 어긋나면 타입이 두 벌이 되어 깨지므로 못박는다. usvg 는 svg2pdf 가
+    재수출하므로 따로 적지 않는다.
+    """
+    text = path.read_text(encoding="utf-8")
+    if "rhwp-svg2pdf" in text:
+        return ["bindings/Native: svg2pdf 의존성 이미 있음"]
+    anchor = "[dependencies]\n"
+    if anchor not in text:
+        raise PatchError("bindings/Native/Cargo.toml 에서 [dependencies] 를 못 찾았습니다.")
+    dep = ('svg2pdf = { package = "rhwp-svg2pdf", path = "../../vendor/svg2pdf", '
+           'version = "=0.13.0-rhwp.1" }\n')
+    text = text.replace(anchor, anchor + dep, 1)
+    path.write_text(text, encoding="utf-8")
+    return ["bindings/Native: svg2pdf(= rhwp-svg2pdf, 상류와 동일 버전·경로) 의존성 추가"]
+
+
+def install_ext_module(lib_path: pathlib.Path) -> list[str]:
+    """hwp4tvos_ext.rs 를 써 넣고 lib.rs 에 모듈 선언을 더한다(멱등)."""
+    src_dir = lib_path.parent
+    ext = src_dir / "hwp4tvos_ext.rs"
+    changed = (not ext.is_file()) or ext.read_text(encoding="utf-8") != EXT_MODULE_SOURCE
+    if changed:
+        ext.write_text(EXT_MODULE_SOURCE, encoding="utf-8")
+    notes = ["bindings/Native/src/hwp4tvos_ext.rs: " + ("생성/갱신" if changed else "이미 최신")]
+
+    text = lib_path.read_text(encoding="utf-8")
+    if "mod hwp4tvos_ext;" in text:
+        notes.append("lib.rs: mod 선언 이미 있음")
+        return notes
+    anchor = "mod session;\n"
+    if anchor not in text:
+        raise PatchError("bindings/Native/src/lib.rs 에서 `mod session;` 를 못 찾았습니다.")
+    text = text.replace(anchor, anchor + "mod hwp4tvos_ext;\n", 1)
+    lib_path.write_text(text, encoding="utf-8")
+    notes.append("lib.rs: mod hwp4tvos_ext 선언 추가")
+    return notes
+
+
+def patch_session_request(path: pathlib.Path) -> list[str]:
+    """Request 에 renderPagePdf 변종과 디스패치 arm 을 더한다(멱등).
+
+    변종은 enum 머리 바로 뒤에, arm 은 RenderTiledRegion arm 바로 앞에 넣는다.
+    serde(rename_all_fields=camelCase)로 JSON 키는 page·scale·fontPaths 가 된다.
+    """
+    text = path.read_text(encoding="utf-8")
+    if "RenderPagePdf" in text:
+        return ["session.rs: renderPagePdf 이미 있음"]
+    notes = []
+
+    enum_anchor = "enum Request {\n"
+    if enum_anchor not in text:
+        raise PatchError("session.rs 에서 `enum Request {` 를 못 찾았습니다.")
+    variant = (
+        "    RenderPagePdf {\n"
+        "        page: u32,\n"
+        "        scale: f64,\n"
+        "        font_paths: Vec<std::path::PathBuf>,\n"
+        "    },\n"
+    )
+    text = text.replace(enum_anchor, enum_anchor + variant, 1)
+    notes.append("session.rs: Request::RenderPagePdf 변종 추가")
+
+    arm_anchor = (
+        "                Request::RenderTiledRegion { page, x, y, width, height, scale } => {\n"
+    )
+    if arm_anchor not in text:
+        raise PatchError("session.rs 에서 RenderTiledRegion 디스패치 arm 을 못 찾았습니다.")
+    arm = (
+        '                Request::RenderPagePdf { page, scale, font_paths } => {\n'
+        '                    let revision = session.revision();\n'
+        '                    let font_generation = session.font_generation();\n'
+        '                    let (pdf, width_pt, height_pt) =\n'
+        '                        crate::hwp4tvos_ext::render_page_pdf(session.document(), page, scale, &font_paths)?;\n'
+        '                    let byte_length = pdf.len();\n'
+        '                    let buffer = retain_buffer(&mut host, pdf)?;\n'
+        '                    Ok(json!({"ok":true,"buffer":buffer,"byteLength":byte_length,"revision":revision,"fontGeneration":font_generation,"widthPt":width_pt,"heightPt":height_pt,"page":page,"scale":scale}))\n'
+        '                }\n'
+    )
+    text = text.replace(arm_anchor, arm + arm_anchor, 1)
+    notes.append("session.rs: RenderPagePdf 디스패치 arm 추가")
+
+    path.write_text(text, encoding="utf-8")
+    return notes
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("사용법: patch-rhwp.py <vendor/rhwp 경로>", file=sys.stderr)
@@ -172,6 +343,9 @@ def main() -> int:
         (root / "Cargo.toml", patch_cargo_toml),
         (root / "src/renderer/mod.rs", patch_renderer_mod),
         (root / "bindings/Native/Cargo.toml", patch_native_crate_type),
+        (root / "bindings/Native/Cargo.toml", patch_native_cargo_deps),
+        (root / "bindings/Native/src/lib.rs", install_ext_module),
+        (root / "bindings/Native/src/session.rs", patch_session_request),
         (root / "rust-toolchain.toml", patch_toolchain),
         (root / "src/lib.rs", check_cli_not_in_lib),
     ]
