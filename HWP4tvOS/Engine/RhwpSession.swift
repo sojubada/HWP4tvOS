@@ -27,8 +27,8 @@ public final class RhwpSession {
             try consume(rhwp_session_capabilities(), fn: "rhwp_session_capabilities")
         }
         let caps: RhwpCapabilities = try decode(raw, op: "capabilities")
-        let ta = caps.threadAffine.map(String.init) ?? "-"
-        let mx = caps.maxSessions.map(String.init) ?? "-"
+        let ta = String(caps.threadAffine)
+        let mx = String(caps.maxSessions)
         let fc = caps.features?.count ?? 0
         let el = Self.ms(since: started)
         DiagLog.info(.parse, "capabilities",
