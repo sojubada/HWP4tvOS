@@ -1,3 +1,6 @@
+// ⚠️ 2026-12-09 — 세 모드가 **전제부터 틀렸습니다.**
+// engineRender·engineRenderRegion 은 애플TV 에서 featureDisabled 입니다(계약서 9절).
+// PDF 경로(renderPagePdf → CGPDFDocument) 기준으로 모드를 다시 정해야 합니다.
 import UIKit
 
 public struct ForegroundBenchmark {

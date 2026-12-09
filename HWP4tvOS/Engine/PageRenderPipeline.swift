@@ -1,3 +1,8 @@
+// ⚠️ 2026-12-09 — 이 파일은 **다시 써야 합니다.**
+// `render`·`renderRegion` 은 애플TV 빌드에서 featureDisabled 입니다(native-skia 조건부,
+// 그 feature 는 기본값이 아님). 쪽 그림은 fork 확장 `renderPagePdf` 로 PDF 바이트를 받아
+// CGPDFDocument 로 그립니다. 근거: docs/hwpedit-session-abi-contract.md 9절,
+// 설계 5.4절(v3.2). 아래 코드는 구조 참고용으로만 둡니다.
 import UIKit
 
 public struct RenderedPage {

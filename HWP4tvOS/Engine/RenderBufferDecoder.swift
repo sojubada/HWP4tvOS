@@ -1,3 +1,7 @@
+// ⚠️ 2026-12-09 — 쪽 렌더에는 **쓰이지 않습니다.**
+// 엔진이 애플TV 에서 RGBA 프레임을 주지 않습니다(계약서 9절). 래스터 경로가 열릴 때를
+// 위해 파일은 남기지만, 파이프라인에서는 떼어냅니다. 단위 시험은 계약 해석을 지키는
+// 용도로 계속 돌립니다.
 import UIKit
 
 public enum RenderDecodeError: Error, LocalizedError {

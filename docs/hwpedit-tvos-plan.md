@@ -109,6 +109,12 @@
 
 > **v3에서 가장 많이 바뀐 단계입니다.** v2의 "`rust/hwpedit` staticlib에 상자 바이너리 v2 구현"이
 > 사라지고, **`RhwpSession` Swift 래퍼 + 요청 4종**으로 바뀌었습니다.
+>
+> **2026-12-09 정정 — 렌더 창구가 바뀝니다.** 세션 ABI 의 `render`·`renderRegion`·
+> `renderTiledRegion` 은 애플TV 빌드에서 `featureDisabled` 입니다(`native-skia` 조건부이고
+> 그 feature 는 기본값이 아닙니다). 쪽 그림은 **fork 확장 `renderPagePdf` → PDF 바이트 →
+> `CGPDFDocument`** 로 갑니다. Argo 에서 검증된 그 경로입니다. 근거는 계약서 9절,
+> 설계 5.4절(v3.2). **조판·캐럿·적중·편집·저장은 영향 없습니다.**
 
 산출물
 - **`rust/hwp4tvos-shim`**: **`vendor/rhwp/bindings/Native`(패키지 `rhwp-native-ffi`)** 를
@@ -129,7 +135,11 @@
 - 캐럿·선택·히트테스트는 **요청으로**: `HitTest` · `Caret` · `SelectionRects` · `MoveVertical`.
 - **형식 머리글 판정**(설계 2.1) — HWP 3.0이면 읽기 전용으로 열고 편집 기능키 전부 비활성.
 - 글자 폭 보정 처음부터(설계 10절).
+- **fork 확장 `renderPagePdf`**: `hwp4tvos_ext.rs` + `session.rs` 위임 한 줄.
+  `patch-rhwp.py` 가 멱등 적용하고 앵커가 없으면 실패한다. CI 심볼 단계에서 패치 적용 여부를 확인한다.
+  (근거: 상류 C ABI 에는 skia 없는 렌더 경로가 없다 — `rhwp_export_pdf_direct` 도 `featureDisabled`)
 - **전경 방식 측정 하네스**: 글자 1개 삽입 → 화면 반영까지 200회, 중앙값·95분위를 진단 화면에 표시.
+  **모드는 PDF 경로 기준으로 다시 정한다**(쪽 전체 재생성 / 바뀐 쪽만 / 겹침 층만).
 - **메모리 측정**: 200쪽 문서를 끝까지 넘기며 footprint 최고값. 엔진 캐시 상한을 쓸 수 없으므로
   (설계 11.2절) 우리 LRU 가 버티는지가 2단계에서 판정돼야 한다.
 
@@ -140,8 +150,11 @@
 - **HWP 3.0 15건이 전부 읽기 전용으로 열린다**(확장자가 `.hwp` 인 것 포함).
 - **200쪽 문서 footprint 최고값이 1,400MB 밑**이다. 넘으면 전경 판정보다 이것을 먼저 고친다.
 - `capabilities` 가 `threadAffine: true` 를 알리고, 엔진 호출이 **한 스레드에서만** 돈다(시험으로 고정).
-- **전경 방식 판정이 끝난다** — 95분위 30ms 이하면 2안(`RenderRegion`) 고정, 넘으면 1안.
+- **전경 방식 판정이 끝난다** — 95분위 30ms 이하면 "바뀐 쪽만 다시 뜨기" 고정, 넘으면
+  "겹침 층만 그리기". `RenderRegion` 을 쓰는 안은 **없어졌습니다**(featureDisabled).
   판정 결과와 숫자를 `docs/RELEASE_002.md` 에 적습니다.
+- **`renderPagePdf` 가 20개 샘플 전부에서 PDF 바이트를 돌려준다.** 이것이 2단계의
+  첫 관문입니다 — 안 되면 쪽을 한 장도 못 그립니다.
 - 2단계 배정 기능 ID **25건 전부 ✓**.
 
 **실용 지점 1**: 이 시점부터 애플TV에서 한글문서를 **읽는 용도로 실사용** 가능합니다.

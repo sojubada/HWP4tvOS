@@ -110,8 +110,9 @@ char *rhwp_string_free(char *s);
 | `applyImeEdit` | `expectedRevision` `expected` `edit` | `outcome` (모양 확인 안 됨) |
 | `undo` / `redo` / `clearHistory` | `expectedRevision` | `outcome` |
 | `pageSize` | `page` | `page` · **`size`** = `{width, height}` |
-| `render` | `page` `scale` | 6절 프레임 |
-| `renderRegion` / `renderTiledRegion` | `page` `x` `y` `width` `height` `scale` | 6절 프레임 |
+| `render` | `page` `scale` | **애플TV 에서 `featureDisabled` — 9절** |
+| `renderRegion` / `renderTiledRegion` | `page` `x` `y` `width` `height` `scale` | **애플TV 에서 `featureDisabled` — 9절** |
+| **`renderPagePdf`**(fork 확장) | `page` | `buffer` · `byteLength` — 쪽 PDF 바이트. 9.4절 |
 | `isFrameCurrent` | `revision` `fontGeneration` | `current`(bool) |
 | `clearCaches` | — | (없음) |
 | `setRasterCacheLimit` | `maxBytes` | **`native-skia` 전용 — 애플TV 에서는 `featureDisabled`** |
@@ -209,3 +210,128 @@ open  →  (View)  →  beginEdit{selection, expectedRevision}  →  (Edit)  →
 | `prepareSave` 의 `caretPolicy` 값 | 4단계 저장 |
 
 | `native_host_request`(워커 4개) 가 tvOS 에서 쓸모 있는지 | 미정. 2~7단계 계획에 없다 |
+
+---
+
+## 9. 2026-12-09 — **렌더 경로가 막혀 있었습니다** (가장 큰 정정)
+
+세션 ABI 로 쪽을 그린다는 2단계 설계의 전제가 **사실이 아닙니다.** 상류 `981ce66b`(v0.9.1)
+소스를 읽어 확인했습니다.
+
+### 9.1 사실
+
+`src/native_host/mod.rs` 의 세 함수가 모두 `native-skia` 조건부입니다.
+
+```rust
+pub fn render_page(&self, page: u32, scale: f64) -> Result<NativeFrame, NativeHostError> {
+    self.check_page(page)?; Self::check_scale(scale)?;
+    #[cfg(feature = "native-skia")]       { /* ... 래스터 ... */ }
+    #[cfg(not(feature = "native-skia"))]  Err(NativeHostError::FeatureDisabled)   // ← 우리 빌드
+}
+```
+
+`render_region`·`render_tiled_region` 도 같습니다(각각 mod.rs 303·324행).
+
+그리고 `native-skia` 는 **기본 feature 가 아닙니다.**
+
+```toml
+# 루트 Cargo.toml
+default = ["console_error_panic_hook", "pdf-import", "pdf-jbig2", "pdf-jpeg2000", "pdf-icc", "wasm-api"]
+native-skia = ["dep:skia-safe", "dep:icy_sixel"]        # ← default 에 없다
+```
+
+`bindings/Native/Cargo.toml` 도 `default = []` 이고 `rhwp_core` 를 기본 feature 로 가져옵니다.
+즉 **우리 tvOS 빌드에서 `render`·`renderRegion`·`renderTiledRegion` 은 전부
+`{"ok":false,"code":"featureDisabled"}` 입니다.** 2·3절 표의 그 세 줄은 애플TV 에서 쓸 수 없습니다.
+
+skia 를 켜는 길은 없습니다 — Skia 는 C++ 이고 tvOS 슬라이스가 없습니다(스킬 5절 "Skia에 묶인
+라이브러리"는 이미 막다른 길로 적혀 있습니다).
+
+### 9.2 C ABI 에도 대체 경로가 없습니다
+
+`bindings/Native/src/lib.rs` 가 내보내는 것은 export/read 계열과 세션·presentation 계열입니다.
+그중 PDF 를 만드는 `rhwp_export_pdf_direct` 는 **주석이 직접 못박고 있습니다**:
+
+> The symbol is available in every build. With valid arguments but without `native-skia`, it
+> returns `{"ok":false,"code":"featureDisabled",...}`. Native rendering uses the print profile
+> and **never selects the SVG backend.**
+
+그래서 "C 심볼이 있으니 되겠지"가 통하지 않습니다. 심볼은 있고 기능이 없습니다.
+
+### 9.3 그러면 skia 없이 되는 것은 무엇인가
+
+**조판·텍스트 모델·편집·적중 판정·저장은 전부 됩니다.** 막힌 것은 **래스터화 하나**입니다.
+
+| 되는 것 | 근거 |
+|---|---|
+| `open`·`info`·`pageSize` | 조건부 없음 |
+| `caretRect`·`hitTest`·`selectionRects`·`moveVertical` | 조건부 없음 |
+| 편집 명령 11개·undo/redo·IME | 조건부 없음 |
+| `prepareSave`·`acknowledgeSave` | 조건부 없음 |
+| `fontState`·`setFonts` | 조건부 없음 |
+| **`render`·`renderRegion`·`renderTiledRegion`** | **`featureDisabled`** |
+| `cacheStats`·`rasterCacheStats`·`setRasterCacheLimit` | `featureDisabled`(이미 알고 있었음) |
+
+그리고 **라이브러리 쪽에는 skia 없는 렌더러가 있습니다.**
+
+```
+// src/document_core/queries/rendering.rs:1795 — impl DocumentCore
+pub fn render_page_svg_native(&self, page_num: u32) -> Result<String, HwpError>
+```
+
+`src/renderer/svg.rs` 에 `native-skia` 조건부가 **0개**입니다. PDF 변환도 있습니다 —
+`src/renderer/pdf.rs` 의 `svg_to_pdf` / `svgs_to_pdf` 는 `#[cfg(not(target_arch = "wasm32"))]`
+하나만 걸려 있어 `aarch64-apple-tvos` 에서 살아 있습니다(`pdf-import` 는 기본 feature 라
+`tiny-skia` 가 함께 들어옵니다 — 이름만 비슷하고 Skia C++ 와 무관한 순수 Rust 입니다).
+
+이것이 **Argo 에서 이미 증명된 경로**입니다: 문서 → 쪽별 SVG → PDF → `CGPDFDocument`.
+
+### 9.4 그래서 fork 확장이 필요합니다 (설계 4.3.1절이 예상한 그대로)
+
+세션이 쥔 `DocumentCore` 는 호스트 안에 있고(`thread_local! HOST`), 밖에서 꺼낼 수 없습니다.
+다만 접근자가 공개입니다.
+
+```rust
+// src/native_host/mod.rs:201
+pub fn document(&self) -> &DocumentCore { &self.core }
+```
+
+따라서 벤더링한 `bindings/Native/src/session.rs` 에 요청 하나를 더합니다.
+
+```rust
+// Request enum 에 한 줄
+RenderPagePdf { page: u32 },
+
+// dispatch 에 세 줄 — SVG 를 거쳐 PDF 바이트로 돌려준다
+Request::RenderPagePdf { page } => {
+    let svg = session.document().render_page_svg_native(page)?;
+    let pdf = rhwp_core::renderer::pdf::svg_to_pdf(&svg).map_err(/* documentError */)?;
+    buffer_result(&mut host, pdf)      // 기존 buffer 전달 방식을 그대로 쓴다
+}
+```
+
+- **왜 PDF 이고 SVG 가 아닌가** — tvOS 에는 `CGPDFDocument` 가 있고 Argo 가 이미 그것으로
+  글꼴·벡터를 제대로 그렸습니다. SVG 문자열을 받아 우리가 그리려면 문서급 SVG 파서를 새로
+  써야 합니다(아이콘용 `SvgIconLoader` 는 `path`·`circle`·`rect` 만 다룹니다 — 문서에는 못 씁니다).
+- 전달은 `rhwp_session_buffer_copy` 를 그대로 씁니다. 새 전달 방식을 만들지 않습니다.
+- 격리는 유지합니다 — 확장 본체는 `hwp4tvos_ext.rs` 에 두고 `session.rs` 에는 한 줄만 위임합니다.
+  `rust/patch-rhwp.py` 가 그 패치를 멱등으로 적용하고, 앵커가 없으면 큰 소리로 실패합니다.
+
+### 9.5 이미 쓴 코드에 미치는 영향
+
+| 파일 | 어떻게 되나 |
+|---|---|
+| `RenderBufferDecoder.swift` | 쪽 렌더에는 **쓰이지 않습니다.** 엔진이 RGBA 를 주지 않습니다. 나중에 래스터가 열릴 때를 위해 남기되 파이프라인에서 떼어냅니다 |
+| `PageRenderPipeline.swift` | **고쳐야 합니다** — `render` 요청 → `renderPagePdf` 요청 + `CGPDFDocument` 그리기 |
+| `PageBitmapLRUCache.swift` | 그대로 씁니다. 캐시하는 것이 "엔진이 준 비트맵"에서 "우리가 PDF 에서 뜬 비트맵"으로 바뀔 뿐입니다 |
+| `ForegroundBenchmarkHarness.swift` | 세 모드(`engineRender`·`engineRenderRegion`·우리 것)가 전제부터 틀렸습니다. **PDF 경로 기준으로 다시 정해야 합니다** |
+| `RhwpFrame`·`RhwpRequest.render*` | 계약 타입은 남기되 "애플TV 에서 `featureDisabled`"를 주석에 박습니다 |
+| 캐럿·선택·적중·편집·저장 전부 | **영향 없습니다.** 조건부가 걸려 있지 않습니다 |
+
+### 9.6 왜 CI 가 이것을 잡지 못했나
+
+CI 는 **컴파일과 심볼만** 봤습니다. `featureDisabled` 는 컴파일 오류가 아니라 실행 시
+응답입니다. 그리고 2026-12-09 빌드에서 심볼 검사 자체가 틀린 이유로 실패했습니다 —
+`nm | grep -q` 에서 `grep -q` 가 첫 일치에 끝내 `nm` 이 SIGPIPE(141)로 죽고 `pipefail` 이
+그것을 집어 **심볼이 다 있는데 8개 전부 없다고** 보고했습니다. `nm` 을 파일로 받아 고쳤고,
+확장 요청이 패치되었는지도 같은 단계에서 확인합니다.

@@ -379,23 +379,44 @@ page=1 x=200 y=300  →  hit.position { section:0, paragraph:3, scalarOffset:0, 
 - 응답 지연이 입력 체감을 지배하므로, **마우스 이동 중 히트테스트는 16ms 간격으로 묶습니다**
   (`rd4tvos-pointer-guide.md` 의 이동 합산 규칙과 같은 방식).
 
-### 5.4 쪽 그림 만드는 경로
+### 5.4 쪽 그림 만드는 경로 (v3.2 — **v3.1 보정을 되돌립니다**)
 
-> **v3.1 보정 — 세션 ABI 는 래스터를 바로 줍니다.** `render`·`renderRegion` 의 응답은
-> **RGBA8 프리멀티플라이드·sRGB 생픽셀**이고(`pixelFormat`·`colorSpace` 로 스스로 알립니다),
-> 줄 간격은 `width * 4` 가 아니라 **`stride`** 입니다. 그래서 **세션 경로에서는 아래 SVG → PDF →
-> `CGPDFDocument` 를 거치지 않습니다.** `CGImage(bytesPerRow: stride)` 로 바로 올립니다.
-> `width*4` 를 넣으면 그림이 기울어집니다.
+> **v3.1 에서 제가 틀렸습니다.** "세션 ABI 가 래스터를 바로 주므로 SVG → PDF 경로를 거치지
+> 않는다"고 적었는데, 상류 소스를 읽어 보니 **`render`·`renderRegion`·`renderTiledRegion` 이
+> 전부 `native-skia` 조건부**이고 그 feature 는 기본값이 아닙니다. 우리 tvOS 빌드에서 세 요청은
+> `{"ok":false,"code":"featureDisabled"}` 를 돌려줍니다. 근거와 소스 위치는
+> **계약서 9절**에 전부 적었습니다.
 >
-> 아래 경로는 **PDF 내보내기(FL-08)** 에 남겨 둡니다. Argo 에서 검증된 경로이므로 버리지 않습니다.
+> 그래서 **Argo 에서 검증된 SVG → PDF → `CGPDFDocument` 경로가 유일한 길입니다.** 내렸던 것을
+> 올립니다. v3.1 의 `stride`·`pixelFormat` 보정 자체는 사실이지만, **그 응답을 받을 수 있는
+> 빌드가 애플TV 에 없습니다.**
 
 ```
-Paint IR ─(renderer/svg)→ 쪽 SVG ─(usvg + svg2pdf)→ 쪽 PDF ─(CGPDFDocument)→ 비트맵
+DocumentCore ─(renderer/svg, skia 무관)→ 쪽 SVG ─(svg_to_pdf, 순수 Rust)→ 쪽 PDF
+             ─(CGPDFDocument)→ 비트맵 ─(PageBitmapLRUCache)→ 화면
 ```
 
-- v1과 같습니다. **Argo에서 검증된 유일한 경로**이므로 바꾸지 않습니다.
-- 다만 **편집 응답성** 때문에 쪽 PDF는 **파일로 떨어뜨려** 캐시하고, 화면에는 비트맵을 둡니다.
-- 쪽당 시간 상한 기본 10초. 넘으면 "그릴 수 없음" 자리표시자 + `Render` 로그에 숫자.
+- **엔진 안에서 SVG→PDF 까지 끝내고 PDF 바이트만 받습니다.** SVG 문자열을 받아 우리가 그리는
+  길은 택하지 않습니다 — 문서급 SVG 파서를 새로 써야 합니다(아이콘용 `SvgIconLoader` 는
+  `path`·`circle`·`rect` 만 다룹니다).
+- 받는 창구는 **fork 확장 요청 `renderPagePdf {page}`** 입니다. 전달은 기존
+  `rhwp_session_buffer_copy` 를 그대로 씁니다. 상세는 계약서 9.4절.
+- 격리는 4.3.1절 그대로 — 확장 본체는 `hwp4tvos_ext.rs`, `session.rs` 에는 위임 한 줄,
+  패치는 `rust/patch-rhwp.py` 가 멱등으로 적용하고 앵커가 없으면 실패합니다.
+- 쪽 PDF 는 파일로 떨어뜨려 캐시하고 화면에는 비트맵을 둡니다. 쪽당 시간 상한 기본 10초.
+  넘으면 "그릴 수 없음" 자리표시자 + `Render` 로그에 숫자.
+- **막힌 것은 래스터화 하나입니다.** 조판·캐럿·적중 판정·편집 11종·저장은 조건부가 없어
+  그대로 됩니다(계약서 9.3절 표).
+
+#### 5.4.1 이 정정으로 바뀌는 코드
+
+| 파일 | 조치 |
+|---|---|
+| `PageRenderPipeline.swift` | `render` → `renderPagePdf` + `CGPDFDocument`. **다시 써야 합니다** |
+| `ForegroundBenchmarkHarness.swift` | 세 모드가 전제부터 틀렸습니다. PDF 경로 기준으로 다시 정합니다 |
+| `RenderBufferDecoder.swift` | 파이프라인에서 떼어냅니다. 래스터가 열릴 때를 위해 파일은 남깁니다 |
+| `PageBitmapLRUCache.swift` | 그대로. 캐시 대상이 "엔진 비트맵"에서 "PDF 에서 뜬 비트맵"으로 바뀔 뿐입니다 |
+| 캐럿·선택·편집·저장 | 영향 없습니다 |
 
 ---
 
