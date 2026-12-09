@@ -18,6 +18,10 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true        # push 로 생긴 중복 실행을 취소한다
 
+# 릴리즈 생성에 필요. 저장소 기본 GITHUB_TOKEN 은 읽기 전용이라 403 이 났다(run 48394537685).
+permissions:
+  contents: write
+
 jobs:
   tipa:
     runs-on: macos-15             # macos-14 는 2026-11-02 폐기
@@ -197,8 +201,11 @@ jobs:
         if: ${{ inputs.make_release == true }}
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTE: ${{ inputs.release_note }}   # 노트를 셸에 직접 끼우지 않는다(따옴표·명령 치환 방지)
         run: |
-          TAG="v$(date +%Y%m%d-%H%M)"
+          TAG="v$(TZ=Asia/Seoul date +%Y%m%d-%H%M)"
           gh release create "$TAG" HWP4tvOS.tipa \
             --title "$TAG" \
-            --notes "${{ inputs.release_note }}"
+            --target "$GITHUB_SHA" \
+            --notes "$RELEASE_NOTE"
+          echo "릴리즈 $TAG"
