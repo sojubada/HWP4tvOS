@@ -1,7 +1,8 @@
-# 릴리즈 기록 — 2단계 첫 릴리즈 (태그는 CI 가 붙인다: v20261210-HHMM)
+# 릴리즈 기록 — v20261210-0706 (2단계 첫 릴리즈)
 
 단계: 2단계(뷰어) 확인용 첫 릴리즈 · 기능 원장 기준: `docs/hwpedit-feature-matrix.md`
-빌드: workflow_dispatch(make_release) · 코드 기준 커밋 `0962200`(이 문서 커밋은 문서만 바꿈) · 같은 코드의 검증 빌드 CI run 48296086914
+빌드: CI run 48404477293(workflow_dispatch) · 대상 커밋 `6c1083c`(앱 코드는 `0962200` 과 같음, 그 뒤는 문서·워크플로만) · tipa 18,596,813바이트
+설치: https://github.com/sojubada/HWP4tvOS/releases/download/v20261210-0706/HWP4tvOS.tipa
 
 이번 릴리즈의 목적: **쪽이 기기에서 실제로 그려지는가**를 처음 확인한다.
 (애플TV 빌드에서는 엔진의 `render` 가 native-skia 전용이라 featureDisabled → 포크 확장 `renderPagePdf` 로 우회)
