@@ -39,3 +39,18 @@ print(f'커버리지    {numer}/{den} = {numer/den*100:.1f}%')
 # group tally
 g = collections.Counter(f[:2] for f in ids)
 print('군별        ' + ' · '.join(f'{k}:{v}' for k, v in sorted(g.items())))
+
+# CI 에서 쓰므로 어긋나면 반드시 실패해야 한다. 찍어 놓고 0 으로 끝나면
+# 사람이 센 숫자를 믿지 않겠다는 목적 자체가 없어진다.
+problems = []
+if dup:
+    problems.append(f'중복 ID {dup}')
+if other:
+    problems.append(f'단계 칸 이상 {other}')
+if sum(num.values()) != numer:
+    problems.append(f'단계 합 {sum(num.values())} != 분자 {numer}')
+if problems:
+    print('\n원장 정합성 실패:', file=sys.stderr)
+    for problem in problems:
+        print(f'  - {problem}', file=sys.stderr)
+    sys.exit(1)

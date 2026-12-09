@@ -250,17 +250,54 @@ public struct RhwpFontStateResult: Decodable, Sendable {
     public var changed: Bool?
 }
 
-/// `capabilities` 응답. `threadAffine` 이 이 설계의 전제다.
+/// `capabilities` 응답 — 상류가 실제로 싣는 것만 적었다.
+///
+/// **지원 요청·명령 목록이 없다.** 상류는 요청 이름을 열거해 주지 않는다. 그래서 설계 4.4절 2항의
+/// "capabilities 가 유일한 출처"는 **우리 포크가 `features` 대응표를 실어 줄 때만** 성립한다.
+/// 그때까지 기능키 비활성 판정은 우리 정적 표(`RibbonActionItem.enabledInStage2Viewer`)가 맡는다.
 public struct RhwpCapabilities: Decodable, Sendable {
-    public var threadAffine: Bool?
-    public var maxSessions: Int?
-    public var maxDocumentBytes: Int?
-    public var worker: Bool?
-    public var maxWorkers: Int?
-    public var viewState: Bool?
-    public var accessibilitySnapshots: Bool?
+    /// 1 이다. 바뀌면 계약이 바뀐 것이므로 **빌드를 멈추고 계약서를 다시 읽는다.**
+    public var abiVersion: Int
 
-    /// 원장 기능 ID 대응표. 상류에는 아직 없고 우리 포크가 더한다(설계 4.3절 1항).
-    /// 없으면 nil 이고, 그때는 기능키 비활성 판정을 2단계 뷰어 기준으로 둔다.
+    /// 세션이 스레드에 묶이는가. 이 설계 전체의 전제다(`RhwpEngineThread`).
+    public var threadAffine: Bool
+
+    // native-skia 가 있어야 되는 것들. 애플TV 빌드에서는 모두 false 다.
+    public var nativeSkia: Bool
+    /// `renderTiledRegion` 요청이 되는가. **애플TV 에서는 false** — `render`·`renderRegion` 만 쓴다.
+    public var renderTiledRegion: Bool
+    /// `setRasterCacheLimit`·`cacheStats`·`rasterCacheStats` 가 되는가.
+    /// **애플TV 에서는 false** 이므로 쪽 캐시는 우리가 관리한다(설계 11.2절).
+    public var rasterCacheControls: Bool
+
+    public var recoveryOpen: Bool
+    public var atomicImeEdits: Bool
+    public var viewState: Bool
+    public var accessibilitySnapshots: Bool
+
+    // 실제 상한. 넘기면 요청이 거부된다.
+    public var maxSessions: Int
+    public var maxDocumentBytes: Int
+    public var maxRequestBytes: Int
+    public var maxBufferBytes: Int
+
+    /// 픽셀 모양. 프레임 응답과 같은 값이어야 한다.
+    public var pixelFormat: String
+    public var colorSpace: String
+
+    /// 원장 기능 ID 대응표. **상류에는 없고 우리 포크가 더한다**(설계 4.3절 1항).
+    /// nil 이면 아직 안 붙인 것이고, 그때는 우리 정적 표로 판정한다.
     public var features: [String: [String]]?
+
+    /// 이 코드가 맞춰 쓴 ABI 판. 다르면 계약서를 다시 읽어야 한다.
+    public static let expectedAbiVersion = 1
+}
+
+/// `executeCommand` 응답 — `outcome` 과 **`preferredX` 가 나란히** 실린다.
+///
+/// `preferredX` 는 세로 이동에서 "원래 열"을 이어 가는 값이고, 세로 이동이 아닌 명령은 null 이다.
+/// `outcome` 만 꺼내면 이 값을 잃어 ↑↓ 이동이 들쭉날쭉해진다.
+public struct RhwpCommandResult: Decodable, Sendable {
+    public var outcome: RhwpEditOutcome
+    public var preferredX: Double?
 }

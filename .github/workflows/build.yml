@@ -24,6 +24,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 기능 원장 정합성 (사람이 센 숫자를 믿지 않는다)
+        run: |
+          python3 tools/count-matrix.py docs/hwpedit-feature-matrix.md
+          python3 tools/check-shortcuts.py docs/hwpedit-feature-matrix.md
+
       - name: Xcode 16 고정
         run: |
           sudo xcode-select -s /Applications/Xcode_16.app || sudo xcode-select -s /Applications/Xcode.app

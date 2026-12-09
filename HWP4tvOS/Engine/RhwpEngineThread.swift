@@ -84,6 +84,18 @@ final class RhwpEngineThread {
         return try result.get()
     }
 
+    /// 엔진 스레드에서 돌리고 **결과를 메인에서** 받는다. 호출하는 쪽을 막지 않는다.
+    ///
+    /// 화면 쪽(파이프라인·캐럿 제어기·하네스)은 이것만 쓴다. `sync` 를 메인에서 부르면
+    /// 조판이 길어질 때 화면이 멈춘다.
+    func perform<T>(_ body: @escaping () throws -> T,
+                    completion: @escaping (Result<T, Error>) -> Void) {
+        async {
+            let outcome = Result { try body() }
+            DispatchQueue.main.async { completion(outcome) }
+        }
+    }
+
     /// 기다리지 않고 보낸다. 닫기·버퍼 해제처럼 결과를 보지 않는 일에만 쓴다.
     func async(_ body: @escaping () -> Void) {
         lock.lock()

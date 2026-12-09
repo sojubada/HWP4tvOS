@@ -136,7 +136,10 @@ public enum RhwpRequest: Encodable {
         case .pageSize:                     return "size"
         case .render, .renderRegion, .renderTiledRegion:
             return nil                      // buffer·width·stride… 가 평평하게 실린다
-        case .beginEdit, .executeCommand, .setSelection, .replaceSelection,
+        case .executeCommand:
+            // outcome 과 preferredX 가 나란히 실린다 → 봉투째 읽는다(RhwpCommandResult)
+            return nil
+        case .beginEdit, .setSelection, .replaceSelection,
              .pasteText, .pasteHtml, .copySelection, .cutSelection,
              .beginComposition, .updateComposition, .commitComposition,
              .cancelComposition, .focusLost, .undo, .redo, .clearHistory:
