@@ -1,8 +1,5 @@
-// ⚠️ 2026-12-09 — 이 파일은 **다시 써야 합니다.**
-// `render`·`renderRegion` 은 애플TV 빌드에서 featureDisabled 입니다(native-skia 조건부,
-// 그 feature 는 기본값이 아님). 쪽 그림은 fork 확장 `renderPagePdf` 로 PDF 바이트를 받아
-// CGPDFDocument 로 그립니다. 근거: docs/hwpedit-session-abi-contract.md 9절,
-// 설계 5.4절(v3.2). 아래 코드는 구조 참고용으로만 둡니다.
+// 쪽 그림 = renderPagePdf(PDF 바이트) → CGPDFDocument → 비트맵. 계약서 9절, 설계 5.4절(v3.2).
+// (`render`·`renderRegion` 은 애플TV 빌드에서 featureDisabled — native-skia 전용)
 import UIKit
 
 public struct RenderedPage {
@@ -78,35 +75,48 @@ public final class PageRenderPipeline {
                                     elapsedMs: 0, fromCache: true)
             }
 
-            // ② 쪽 크기와 픽셀. 둘 다 엔진 스레드 안에서 부른다.
-            let size = try session.request(.pageSize(page: page), as: RhwpPageSize.self,
-                                           traceId: traceId)
-            let frame = try session.request(.render(page: page, scale: scale),
-                                            as: RhwpFrame.self, traceId: traceId)
-            let pixels = try session.takeBuffer(frame.buffer, byteLength: frame.byteLength)
-            let image = try RenderBufferDecoder.decode(pixels: pixels, frame: frame)
+            // ② 쪽 PDF 는 엔진 스레드에서 받고, 그 자리에서 비트맵으로 굽는다.
+            let engineStarted = Date()
+            let pdfPage = try session.request(
+                .renderPagePdf(page: page, scale: scale, fontPaths: BundledFonts.paths),
+                as: RhwpPdfPage.self, traceId: traceId)
+            let pdf = try session.takeBuffer(pdfPage.buffer, byteLength: pdfPage.byteLength)
+            let engineMs = Int(Date().timeIntervalSince(engineStarted) * 1000)
+
+            let rasterStarted = Date()
+            let image = try Self.rasterize(pdf: pdf, widthPt: pdfPage.widthPt,
+                                           heightPt: pdfPage.heightPt, scale: scale)
+            let rasterMs = Int(Date().timeIntervalSince(rasterStarted) * 1000)
             let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+            let pageSizePt = CGSize(width: pdfPage.widthPt, height: pdfPage.heightPt)
+            let cost = max(1, Int(image.size.width * image.size.height * 4))
 
             // ③ 캐시에 넣기 전에 옛 리비전·글꼴 세대를 버린다.
-            let dropped = cache.invalidateStale(revision: frame.revision,
-                                                fontGeneration: frame.fontGeneration)
+            let dropped = cache.invalidateStale(revision: pdfPage.revision,
+                                                fontGeneration: pdfPage.fontGeneration)
             let finalKey = PageCacheKey(page: page, scale: scale,
-                                        revision: frame.revision,
-                                        fontGeneration: frame.fontGeneration)
-            cache.insert(key: finalKey, image: image,
-                         pageSize: CGSize(width: size.width, height: size.height),
-                         revision: frame.revision, fontGeneration: frame.fontGeneration,
-                         cost: RenderBufferDecoder.byteCost(of: frame))
+                                        revision: pdfPage.revision,
+                                        fontGeneration: pdfPage.fontGeneration)
+            cache.insert(key: finalKey, image: image, pageSize: pageSizePt,
+                         revision: pdfPage.revision, fontGeneration: pdfPage.fontGeneration,
+                         cost: cost)
 
-            DiagLog.info(.render, "page", traceId: traceId,
-                         detail: "p=\(page) scale=\(scale) rev=\(frame.revision) "
-                               + "fg=\(frame.fontGeneration) \(frame.width)x\(frame.height) "
-                               + "stride=\(frame.stride) bytes=\(frame.byteLength) "
-                               + "stale버림=\(dropped) ms=\(elapsed)")
+            let ptText = "\(Int(pdfPage.widthPt.rounded()))x\(Int(pdfPage.heightPt.rounded()))"
+            let pxText = "\(Int(image.size.width))x\(Int(image.size.height))"
+            // 긴 + 연결은 타입 검사 시간 초과를 낸 적이 있다(RhwpSession:30) → 조각을 배열로 잇는다.
+            let parts: [String] = [
+                "p=\(page)", "scale=\(scale)",
+                "rev=\(pdfPage.revision)", "fg=\(pdfPage.fontGeneration)",
+                "pt=\(ptText)", "px=\(pxText)",
+                "pdfBytes=\(pdf.count)", "fonts=\(BundledFonts.paths.count)",
+                "engineMs=\(engineMs)", "rasterMs=\(rasterMs)",
+                "stale버림=\(dropped)", "ms=\(elapsed)",
+            ]
+            DiagLog.info(.render, "page", traceId: traceId, detail: parts.joined(separator: " "))
 
-            return RenderedPage(page: page, image: image,
-                                pageSizePt: CGSize(width: size.width, height: size.height),
-                                revision: frame.revision, fontGeneration: frame.fontGeneration,
+            return RenderedPage(page: page, image: image, pageSizePt: pageSizePt,
+                                revision: pdfPage.revision,
+                                fontGeneration: pdfPage.fontGeneration,
                                 elapsedMs: elapsed, fromCache: false)
         }, completion: { result in
             if case .failure(let error) = result {
@@ -115,6 +125,37 @@ public final class PageRenderPipeline {
             }
             completion(result)
         })
+    }
+
+    /// 한 쪽짜리 PDF 를 비트맵으로 굽는다. CGPDF 쪽 번호는 1부터다.
+    private static func rasterize(pdf: Data, widthPt: Double, heightPt: Double,
+                                  scale: Double) throws -> UIImage {
+        let pxW = (widthPt * scale).rounded()
+        let pxH = (heightPt * scale).rounded()
+        guard pxW.isFinite, pxH.isFinite, pxW > 0, pxH > 0, pxW <= 16384, pxH <= 16384 else {
+            throw PdfRasterError.badSize(w: pxW, h: pxH)
+        }
+        guard let provider = CGDataProvider(data: pdf as CFData),
+              let doc = CGPDFDocument(provider) else {
+            throw PdfRasterError.badPdf(bytes: pdf.count)
+        }
+        guard let pdfPage = doc.page(at: 1) else {
+            throw PdfRasterError.noPage
+        }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let size = CGSize(width: pxW, height: pxH)
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.fill(CGRect(origin: .zero, size: size))
+            cg.translateBy(x: 0, y: pxH)
+            cg.scaleBy(x: scale, y: -scale)
+            cg.drawPDFPage(pdfPage)
+        }
     }
 
     /// 쪽 하나를 **그려만 두고** 캐시에 남긴다. 다음 쪽 미리 받기에 쓴다.
@@ -186,4 +227,42 @@ public struct FootprintReport {
         - 판정: **\(passes ? "통과" : "초과 — 캐시 예산을 줄여야 한다")**
         """
     }
+}
+
+enum PdfRasterError: Error, LocalizedError {
+    case badPdf(bytes: Int)
+    case noPage
+    case badSize(w: Double, h: Double)
+
+    var errorDescription: String? {
+        switch self {
+        case .badPdf(let bytes):   return "PDF 디코딩 실패 (bytes=\(bytes))"
+        case .noPage:              return "PDF에 1쪽이 없음"
+        case .badSize(let w, let h): return "잘못된 래스터 크기 (\(w)x\(h))"
+        }
+    }
+}
+
+/// 앱 번들 `Fonts/` 의 글꼴 경로. CI 가 빌드 때 받아 넣는다(저장소에는 없다).
+/// 엔진이 이 경로로 usvg 글꼴 DB 를 채운다 — 엔진의 setFonts 는 애플TV 에서 featureDisabled.
+enum BundledFonts {
+    static let paths: [String] = {
+        let fontsDir = Bundle.main.resourceURL?.appendingPathComponent("Fonts", isDirectory: true)
+        let dirPath = fontsDir?.path ?? "-"
+        let allowed: Set<String> = ["ttf", "otf", "ttc"]
+        let urls = fontsDir.flatMap {
+            try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil,
+                                                         options: [.skipsHiddenFiles])
+        } ?? []
+        let matched = urls
+            .filter { allowed.contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        if matched.isEmpty {
+            DiagLog.warn(.render, "번들 글꼴 없음 — 글자가 빠진다", detail: "dir=\(dirPath)")
+            return []
+        }
+        let names = matched.map(\.lastPathComponent).joined(separator: ",")
+        DiagLog.info(.render, "번들 글꼴", detail: "n=\(matched.count) 이름=\(names)")
+        return matched.map(\.path)
+    }()
 }

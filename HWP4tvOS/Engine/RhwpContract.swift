@@ -228,6 +228,17 @@ public struct RhwpFrame: Decodable, Sendable {
     public var colorSpace: String
 }
 
+/// `renderPagePdf`(포크 확장) 응답. buffer 는 **한 쪽짜리 PDF 바이트**다(픽셀 아님).
+/// 엔진은 scale 을 쓰지 않는다 — 래스터화는 Swift 가 한다. 계약서 9절.
+public struct RhwpPdfPage: Decodable, Sendable {
+    public var buffer: UInt64
+    public var byteLength: Int
+    public var revision: UInt64
+    public var fontGeneration: UInt64
+    public var widthPt: Double
+    public var heightPt: Double
+}
+
 public struct RhwpPrepareSaveResult: Decodable, Sendable {
     public var buffer: UInt64
     public var byteLength: Int

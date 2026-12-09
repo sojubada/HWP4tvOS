@@ -130,6 +130,17 @@ jobs:
             echo "  주의 — 확장 요청 아직 없음. 이 빌드로는 쪽을 그릴 수 없습니다."
           fi
 
+      - name: 번들 글꼴 캐시
+        uses: actions/cache@v4
+        with:
+          path: Fonts
+          key: fonts-${{ hashFiles('scripts/fetch-fonts.sh') }}
+
+      # Pretendard(고딕)·나눔명조(명조), 둘 다 SIL OFL. SHA-256 고정.
+      # 엔진의 setFonts 는 애플TV 에서 featureDisabled 라 앱이 경로를 renderPagePdf 에 직접 넘긴다.
+      - name: 번들 글꼴 받기
+        run: bash scripts/fetch-fonts.sh Fonts
+
       - name: XcodeGen 설치
         run: brew install xcodegen
 
@@ -170,6 +181,10 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-appletvos/HWP4tvOS.app Payload/
+          # 글꼴이 번들에 폴더째 들어갔는가. 없으면 쪽에 글자가 빠진다 → 여기서 멈춘다.
+          N=$(find Payload/HWP4tvOS.app/Fonts -maxdepth 1 \( -name '*.otf' -o -name '*.ttf' \) 2>/dev/null | wc -l | tr -d ' ')
+          echo "번들 글꼴 ${N}개"; ls -l Payload/HWP4tvOS.app/Fonts || true
+          [ "$N" -ge 4 ] || { echo "::error::번들 글꼴 없음 — project.yml Fonts 폴더 참조 확인"; exit 1; }
           zip -qry HWP4tvOS.tipa Payload
           ls -lh HWP4tvOS.tipa
 

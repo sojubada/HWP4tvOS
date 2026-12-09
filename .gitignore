@@ -9,6 +9,8 @@ Payload/
 
 # 상류 벤더링 — 저장소에 남의 코드를 넣지 않는다. rust/vendor-rhwp.sh 가 CI에서 받는다.
 vendor/
+# 번들 글꼴 — scripts/fetch-fonts.sh 가 CI에서 받는다(OFL, 저장소에 넣지 않는다).
+Fonts/
 rust/hwp4tvos-shim/target/
 
 # Python

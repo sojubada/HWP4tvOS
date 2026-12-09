@@ -168,6 +168,9 @@ public final class RhwpSession {
         case let frame as RhwpFrame:
             lastRevision = frame.revision
             lastFontGeneration = frame.fontGeneration
+        case let pdfPage as RhwpPdfPage:
+            lastRevision = pdfPage.revision
+            lastFontGeneration = pdfPage.fontGeneration
         case let info as RhwpInfoResult:
             lastRevision = info.revision
             lastFontGeneration = info.fontGeneration

@@ -22,6 +22,11 @@ targets:
       - path: HWP4tvOS
         excludes:
           - "Bridge/rhwp_bridge.h"   # 브리징 헤더는 복사하지 않고 SWIFT_OBJC_BRIDGING_HEADER 로만 쓴다
+      # 번들 글꼴 — CI 가 scripts/fetch-fonts.sh 로 받아 둔다(저장소에 없음).
+      # 폴더 참조로 넣어야 번들 안에 `Fonts/` 폴더째 들어간다(BundledFonts.paths 가 그 경로를 본다).
+      - path: Fonts
+        type: folder
+        buildPhase: resources
     info:
       path: HWP4tvOS/App/Info.plist
       properties:

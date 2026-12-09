@@ -58,6 +58,7 @@ public enum RhwpRequest: Encodable {
     // 렌더
     case pageSize(page: UInt32)
     case render(page: UInt32, scale: Double)
+    case renderPagePdf(page: UInt32, scale: Double, fontPaths: [String])
     case renderRegion(page: UInt32, x: Double, y: Double,
                       width: Double, height: Double, scale: Double)
     case renderTiledRegion(page: UInt32, x: Double, y: Double,
@@ -108,6 +109,7 @@ public enum RhwpRequest: Encodable {
         case .clearHistory:         return "clearHistory"
         case .pageSize:             return "pageSize"
         case .render:               return "render"
+        case .renderPagePdf:        return "renderPagePdf"
         case .renderRegion:         return "renderRegion"
         case .renderTiledRegion:    return "renderTiledRegion"
         case .isFrameCurrent:       return "isFrameCurrent"
@@ -134,7 +136,7 @@ public enum RhwpRequest: Encodable {
         case .selectionRects:               return "rects"
         case .moveVertical:                 return "movement"
         case .pageSize:                     return "size"
-        case .render, .renderRegion, .renderTiledRegion:
+        case .render, .renderRegion, .renderTiledRegion, .renderPagePdf:
             return nil                      // buffer·width·stride… 가 평평하게 실린다
         case .executeCommand:
             // outcome 과 preferredX 가 나란히 실린다 → 봉투째 읽는다(RhwpCommandResult)
@@ -154,8 +156,8 @@ public enum RhwpRequest: Encodable {
     public var isMutating: Bool {
         switch self {
         case .info, .fontState, .hitTest, .caret, .selectionRects, .moveVertical,
-             .pageSize, .render, .renderRegion, .renderTiledRegion, .isFrameCurrent,
-             .clearCaches, .setRasterCacheLimit, .cacheStats, .rasterCacheStats,
+             .pageSize, .render, .renderPagePdf, .renderRegion, .renderTiledRegion,
+             .isFrameCurrent, .clearCaches, .setRasterCacheLimit, .cacheStats, .rasterCacheStats,
              .copySelection, .prepareSave:
             return false
         default:
@@ -165,7 +167,7 @@ public enum RhwpRequest: Encodable {
 
     private enum CodingKeys: String, CodingKey {
         case op
-        case page, x, y, width, height, scale
+        case page, x, y, width, height, scale, fontPaths
         case position, selection, direction, preferredX
         case command, text, html, expectedRevision, compositionId, policy
         case revision, fontGeneration, maxBytes
@@ -245,6 +247,11 @@ public enum RhwpRequest: Encodable {
         case let .render(page, scale):
             try c.encode(page, forKey: .page)
             try c.encode(scale, forKey: .scale)
+
+        case let .renderPagePdf(page, scale, fontPaths):
+            try c.encode(page, forKey: .page)
+            try c.encode(scale, forKey: .scale)
+            try c.encode(fontPaths, forKey: .fontPaths)
 
         case let .renderRegion(page, x, y, w, h, scale),
              let .renderTiledRegion(page, x, y, w, h, scale):
