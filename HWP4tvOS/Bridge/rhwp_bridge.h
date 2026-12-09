@@ -35,9 +35,6 @@ char *rhwp_native_host_request(const uint8_t *req, size_t req_len,
                                const uint8_t *data, size_t data_len);
 char *rhwp_string_free(char *s);
 
-/* shim 의 링크 닻. 부르지 않는다. */
-const void *hwp4tvos_shim_link_anchor(uint32_t which);
-
 #ifdef __cplusplus
 }
 #endif

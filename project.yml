@@ -37,15 +37,15 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sojubada.hwp4tvos
         SWIFT_OBJC_BRIDGING_HEADER: HWP4tvOS/Bridge/rhwp_bridge.h
-        # rust/vendor-rhwp.sh → cargo 가 만든 staticlib. CI 가 xcodegen 앞에서 먼저 만든다.
+        # 상류 bindings/Native(rhwp-native-ffi)를 직접 staticlib 으로 빌드한 것.
+        # CI 가 xcodegen 앞에서 먼저 만든다. 껍데기 크레이트를 두지 않는 이유는
+        # docs/hwpedit-session-abi-contract.md 1절 참고.
         LIBRARY_SEARCH_PATHS:
           - $(inherited)
-          - $(SRCROOT)/rust/hwp4tvos-shim/target/aarch64-apple-tvos/release
+          - $(SRCROOT)/vendor/rhwp/target/aarch64-apple-tvos/release
         OTHER_LDFLAGS:
           - $(inherited)
-          - -lhwp4tvos_shim
-          # 엔진이 C 런타임을 쓴다. Rust staticlib 이 요구하는 시스템 라이브러리.
-          - -lc++
+          - -lrhwp_native_ffi
         # Rust 가 만든 아카이브에는 비트코드가 없다.
         ENABLE_BITCODE: "NO"
 

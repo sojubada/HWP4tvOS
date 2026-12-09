@@ -47,39 +47,45 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            rust/hwp4tvos-shim/target
-          key: cargo-tvos-${{ hashFiles('rust/rhwp.pin', 'rust/hwp4tvos-shim/Cargo.toml') }}
+            vendor/rhwp/target
+          key: cargo-tvos-v2-${{ hashFiles('rust/rhwp.pin', 'rust/patch-rhwp.py') }}
 
       - name: 상류 rhwp 가져오기 + 패치
         run: bash rust/vendor-rhwp.sh
 
-      - name: libhwp4tvos_shim.a 빌드 (aarch64-apple-tvos)
-        working-directory: rust/hwp4tvos-shim
+      - name: librhwp_native_ffi.a 빌드 (aarch64-apple-tvos)
         run: |
           set -euo pipefail
+          # 상류 bindings/Native(rhwp-native-ffi)를 staticlib 으로 **직접** 빌드한다.
+          # C ABI 심볼은 이 크레이트가 정의하고 그 mod 는 비공개다. 다른 크레이트에서
+          # extern "C" 로만 선언하면 rustc 가 통째로 죽은 코드로 걷어낸다
+          # (2026-12-08 CI 실측: 아카이브 1.9MB, 심볼 0개). 그래서 껍데기 크레이트를 두지 않는다.
           TVOS_SDKROOT="$(xcrun --sdk appletvos --show-sdk-path)"
           export SDKROOT="$TVOS_SDKROOT"
           export CC_aarch64_apple_tvos="$(xcrun --sdk appletvos --find clang)"
           export AR_aarch64_apple_tvos="$(xcrun --sdk appletvos --find ar)"
           export CFLAGS_aarch64_apple_tvos="-arch arm64 -isysroot $TVOS_SDKROOT -mtvos-version-min=16.0"
           cargo +nightly build --release \
+            --manifest-path vendor/rhwp/bindings/Native/Cargo.toml \
             --target aarch64-apple-tvos \
             -Z build-std=std,panic_abort
-          ls -lh target/aarch64-apple-tvos/release/libhwp4tvos_shim.a
+          ls -lh vendor/rhwp/target/aarch64-apple-tvos/release/librhwp_native_ffi.a
 
       - name: 심볼·링크 검사 (staticlib)
         run: |
           set -euo pipefail
-          LIB=rust/hwp4tvos-shim/target/aarch64-apple-tvos/release/libhwp4tvos_shim.a
+          LIB=vendor/rhwp/target/aarch64-apple-tvos/release/librhwp_native_ffi.a
+          echo "--- 아카이브에 실제로 있는 rhwp_* 심볼 (앞 20개) ---"
+          nm -gU "$LIB" 2>/dev/null | grep -E ' T _rhwp_' | head -20 || true
           echo "--- C ABI 심볼 8개 ---"
           MISSING=0
           for S in rhwp_session_open rhwp_session_request rhwp_session_close \
                    rhwp_session_capabilities rhwp_session_buffer_copy \
                    rhwp_session_buffer_release rhwp_native_host_request rhwp_string_free; do
-            if nm -gU "$LIB" 2>/dev/null | grep -q "_$S$"; then
+            if nm -gU "$LIB" 2>/dev/null | grep -q " T _$S$"; then
               echo "  ok  $S"
             else
-              echo "::error::심볼 없음 — $S (shim 의 link_anchor 가 모자랍니다)"; MISSING=1
+              echo "::error::심볼 없음 — $S"; MISSING=1
             fi
           done
           [ "$MISSING" = 0 ]

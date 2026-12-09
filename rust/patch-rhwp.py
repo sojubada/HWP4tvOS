@@ -7,8 +7,14 @@
 쓰지 않는 기능이므로, 선택 feature(`webfonts`)로 돌려 기본 그래프에서 끊는다.
 결과: 의존성 227 → 210, `ring`·`rustls`·`webpki` 소거.
 
-고치는 곳은 **두 파일뿐**이다(Cargo.toml · src/renderer/mod.rs). 그 밖의 상류 파일은
-건드리지 않는다(설계 4.3.1 격리 원칙). 세 번째로 `src/lib.rs` 는 고치지 않고 **전제만 검사**한다.
+고치는 곳은 **세 파일**이다.
+  1. `Cargo.toml` — ureq·wuff 를 선택 feature(`webfonts`)로 돌려 `ring` 을 끊는다.
+  2. `src/renderer/mod.rs` — `native_webfonts` 에 그 feature 를 건다.
+  3. `bindings/Native/Cargo.toml` — crate-type 을 **staticlib 하나로** 줄인다.
+     상류는 `["cdylib","staticlib"]` 인데, tvOS 에서 쓰지도 않는 cdylib 을 링크하다 깨질 수 있다.
+  4. `rust-toolchain.toml` — nightly + rust-src. tvOS 는 Tier 3 이라 `-Z build-std` 가 필요하다.
+그 밖의 상류 파일은 건드리지 않는다(설계 4.3.1 격리 원칙).
+`src/lib.rs` 는 고치지 않고 **전제만 검사**한다.
 
 적용할 자리를 못 찾으면 **조용히 넘어가지 않고 실패**한다. 상류 버전을 올렸을 때
 패치가 헛돌아 `ring` 이 그대로 들어오는 것이 가장 위험하기 때문이다.
@@ -91,6 +97,46 @@ def patch_renderer_mod(path: pathlib.Path) -> list[str]:
     return ["renderer/mod.rs: native_webfonts 에 cfg 추가"]
 
 
+def patch_native_crate_type(path: pathlib.Path) -> list[str]:
+    """`bindings/Native` 를 staticlib 만 내게 한다.
+
+    **왜 이 크레이트를 직접 빌드하는가.** C ABI 심볼 8개는 이 크레이트가 `#[no_mangle]` 로
+    정의하고, 그 함수들이 사는 `mod session` 은 **비공개**다. 그래서 다른 크레이트에서
+    Rust 경로로 닿을 수 없고, `extern "C"` 로만 선언하면 rustc 가 이 크레이트를
+    **죽은 코드로 통째로 걷어낸다**(2026-12-08 CI 실측: 아카이브 1.9MB, 심볼 0개).
+    상류가 이미 staticlib 타깃을 갖고 있으므로 그것을 그대로 쓴다.
+
+    cdylib 은 애플TV 에서 쓰지 않는다. 남겨 두면 링크 단계가 하나 더 생겨 깨질 여지만 는다.
+    """
+    text = path.read_text(encoding="utf-8")
+    if re.search(r'^crate-type\s*=\s*\["staticlib"\]\s*$', text, re.M):
+        return ["bindings/Native: 이미 staticlib 하나"]
+    match = re.search(r'^crate-type\s*=\s*\[[^\]]*\][ \t]*$', text, re.M)
+    if match is None:
+        raise PatchError("bindings/Native/Cargo.toml 에서 crate-type 줄을 못 찾았습니다.")
+    if "staticlib" not in match.group(0):
+        raise PatchError(f"bindings/Native 의 crate-type 에 staticlib 이 없습니다: {match.group(0)}")
+    text = text[: match.start()] + 'crate-type = ["staticlib"]' + text[match.end():]
+    path.write_text(text, encoding="utf-8")
+    return ["bindings/Native: crate-type → staticlib 하나"]
+
+
+def patch_toolchain(path: pathlib.Path) -> list[str]:
+    """nightly + rust-src 로 바꾼다.
+
+    상류는 1.93.1 stable 을 못박고 targets 에 wasm32 만 둔다. tvOS 는 Tier 3 이라
+    nightly 와 `-Z build-std` 가 필요하고 build-std 는 rust-src 를 요구한다.
+    명령줄 `cargo +nightly` 가 이 파일을 덮지만, rustup 의 우선순위에 기대지 않고 못박는다.
+    """
+    wanted = '[toolchain]\nchannel = "nightly"\ncomponents = ["rust-src"]\n'
+    if path.is_file():
+        text = path.read_text(encoding="utf-8")
+        if 'channel = "nightly"' in text and "rust-src" in text:
+            return ["rust-toolchain.toml: 이미 nightly + rust-src"]
+    path.write_text(wanted, encoding="utf-8")
+    return ["rust-toolchain.toml: nightly + rust-src 로 바꿨다"]
+
+
 def check_cli_not_in_lib(path: pathlib.Path) -> list[str]:
     """`src/cli` 가 라이브러리에 들어오지 않는다는 전제를 검사한다.
 
@@ -125,6 +171,8 @@ def main() -> int:
     steps = [
         (root / "Cargo.toml", patch_cargo_toml),
         (root / "src/renderer/mod.rs", patch_renderer_mod),
+        (root / "bindings/Native/Cargo.toml", patch_native_crate_type),
+        (root / "rust-toolchain.toml", patch_toolchain),
         (root / "src/lib.rs", check_cli_not_in_lib),
     ]
     try:

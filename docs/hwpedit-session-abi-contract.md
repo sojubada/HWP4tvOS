@@ -38,8 +38,14 @@ char *rhwp_string_free(char *s);
 ```
 
 - **심볼이 있는 크레이트는 `rhwp` 가 아니다.** `bindings/Native`(패키지 `rhwp-native-ffi`,
-  lib 이름 `rhwp_native_ffi`, `crate-type = ["cdylib","staticlib"]`)에 있다.
-  `rhwp` 만 의존해서 `pub use rhwp::*` 로는 **심볼이 하나도 안 나온다.**
+  lib 이름 `rhwp_native_ffi`)에 있다. `rhwp` 만 의존해서 `pub use rhwp::*` 로는
+  **심볼이 하나도 안 나온다.**
+- **그 크레이트를 직접 staticlib 으로 빌드한다. 껍데기 크레이트를 두면 안 된다.**
+  함수들이 사는 `mod session` 이 **비공개**라 다른 크레이트에서 Rust 경로로 닿을 수 없고,
+  `extern "C"` 로만 선언하면 rustc 가 그 크레이트를 **통째로 죽은 코드로 걷어낸다.**
+  2026-12-08 CI 에서 실제로 그렇게 됐다 — 컴파일은 통과했고 아카이브는 **1.9MB,
+  C ABI 심볼 0개**였다. 그래서 `cargo build --manifest-path vendor/rhwp/bindings/Native/Cargo.toml`
+  로 직접 빌드하고 `-lrhwp_native_ffi` 로 링크한다. CI 가 `nm` 으로 8개를 검사한다.
 - 돌려받은 `char*` 는 **모두** `rhwp_string_free` 로 푼다.
 - `rhwp_session_capabilities` 는 호스트를 건드리지 않으므로 스레드와 무관하다(그래도 같은 스레드에서 부른다).
 
@@ -177,6 +183,20 @@ cancelSave{token}        실패 → 엔진이 더티 상태를 유지한다
 - `prepareSave` 가 실패하면 버퍼를 붙잡지 않는다(상류가 실패 경로에서 `cancel_save` 를 부른다).
 - `report` 는 `ContentLossReport` 의 JSON 이다. 설계 7.4절 1겹에 해당한다.
 
+## 7.1 `beginEdit` 는 **필수**다 (2026-12-09 확인)
+
+세션은 `ManagedSession::View` 로 열린다(`session.rs:854`). 편집 요청은 모두 `editor_mut()` 를
+거치고, View 상태에서는 **`invalidArgument` + "beginEdit is required"** 로 거부된다.
+
+```
+open  →  (View)  →  beginEdit{selection, expectedRevision}  →  (Edit)  →  편집 요청들
+```
+
+- 그러므로 **첫 편집 전에 `beginEdit` 를 한 번 보내야** 한다. 선택 위치를 같이 준다.
+- 읽기·렌더·조회(`hitTest`·`caret`·`render`·`pageSize`·`info`)는 View 에서도 된다.
+  **2단계 뷰어는 `beginEdit` 가 필요 없다.**
+- `beginEdit` 응답은 `outcome` 이다.
+
 ## 8. 아직 확인하지 않은 것
 
 정직하게 적어 둡니다. 쓰기 전에 소스를 읽습니다.
@@ -187,5 +207,5 @@ cancelSave{token}        실패 → 엔진이 더티 상태를 유지한다
 | `accessibility` 의 `snapshot` 모양 | 7단계 |
 | `fontState` 의 `state` 모양, `FontEnvironment` 구조 | 3단계 글꼴 |
 | `prepareSave` 의 `caretPolicy` 값 | 4단계 저장 |
-| `beginEdit` 없이 편집 요청을 보내면 어떻게 되는지(세션이 View 로 시작하는지) | 3단계 첫 편집 |
+
 | `native_host_request`(워커 4개) 가 tvOS 에서 쓸모 있는지 | 미정. 2~7단계 계획에 없다 |
