@@ -27,18 +27,20 @@ public final class RhwpSession {
             try consume(rhwp_session_capabilities(), fn: "rhwp_session_capabilities")
         }
         let caps: RhwpCapabilities = try decode(raw, op: "capabilities")
+        let ta = caps.threadAffine.map(String.init) ?? "-"
+        let mx = caps.maxSessions.map(String.init) ?? "-"
+        let fc = caps.features?.count ?? 0
+        let el = Self.ms(since: started)
         DiagLog.info(.parse, "capabilities",
-                     detail: "threadAffine=\(caps.threadAffine.map(String.init) ?? "-") "
-                           + "maxSessions=\(caps.maxSessions.map(String.init) ?? "-") "
-                           + "features=\(caps.features?.count ?? 0) "
-                           + "ms=\(Self.ms(since: started))")
+                     detail: "threadAffine=\(ta) maxSessions=\(mx) features=\(fc) ms=\(el)")
         return caps
     }
 
     // MARK: - 열기 · 닫기
 
     /// 문서를 연다. `password` 는 암호 문서(FL-05)에만.
-    public init(data: Data, password: String? = nil, traceId: String = DiagLog.newTrace()) throws {
+    public init(data: Data, password: String? = nil, traceId: String? = nil) throws {
+        let traceId = traceId ?? DiagLog.newTrace()
         let started = Date()
         let pwData = password?.data(using: .utf8)
 

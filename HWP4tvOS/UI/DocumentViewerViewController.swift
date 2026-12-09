@@ -19,7 +19,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     private var page: UInt32 = 1
     private var renderScale = 2.0
     private var activeToggleActionIDs: Set<String> = ["PG-19.fitPage", "VW-05"]
-    private var isEditing = false
+    private var isEngineEditing = false
 
     private let statusBar = UIView()
     private let statusLabel = UILabel()
@@ -248,7 +248,7 @@ public final class DocumentViewerViewController: GCEventViewController {
         ribbon.refresh(context: RibbonContext(
             isReadOnlyDocument: documentFormat.isPermanentlyReadOnly,
             hasTextSelection: hasTextSelection,
-            isEditing: isEditing),
+            isEditing: isEngineEditing),
                        activeToggleActionIDs: activeToggleActionIDs)
     }
 

@@ -13,7 +13,7 @@ class GCEventHostViewController: GCEventViewController {
     func setRawInput(_ on: Bool) {
         guard rawMode != on else { return }
         rawMode = on
-        controllerUserInteraction = !on
+        controllerUserInteractionEnabled = !on
         DiagLog.info(.input, "raw mode", detail: "on=\(on ? 1 : 0) path=\(KeyRouter.shared.activePath)")
     }
 

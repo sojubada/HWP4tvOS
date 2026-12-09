@@ -101,7 +101,6 @@ final class KeyRouter {
         if down(.leftControl) || down(.rightControl) { f.insert(.control) }
         if down(.leftAlt)     || down(.rightAlt)     { f.insert(.alternate) }
         if down(.leftGUI)     || down(.rightGUI)     { f.insert(.command) }
-        if down(.keyboardCapsLock)                   { f.insert(.alphaShift) }
         return f
     }
 

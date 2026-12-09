@@ -137,7 +137,7 @@ final class DiagFileSink {
                 kept.append((u, m, s))
             }
         }
-        var total = kept.reduce(0) { $0 + $2 }
+        var total = kept.reduce(0) { $0 + $1.2 }
         var removedBySize = 0
         kept.sort { $0.1 < $1.1 }
         while total > Self.sizeCapBytes, let oldest = kept.first,

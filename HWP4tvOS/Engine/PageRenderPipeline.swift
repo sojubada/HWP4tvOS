@@ -62,8 +62,9 @@ public final class PageRenderPipeline {
     /// 쪽 하나를 그린다. 캐시에 있으면 그것을 쓴다.
     public func renderPage(page: UInt32,
                            scale: Double,
-                           traceId: String = DiagLog.newTrace(),
+                           traceId: String? = nil,
                            completion: @escaping (Result<RenderedPage, Error>) -> Void) {
+        let traceId = traceId ?? DiagLog.newTrace()
         engine.perform({ [session, cache] () throws -> RenderedPage in
             let started = Date()
 
