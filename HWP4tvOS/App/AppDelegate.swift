@@ -8,7 +8,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // 순서가 중요하다: 파일 Sink 를 먼저 열어야 그 뒤 로그가 파일에 남는다.
         DiagFileSink.shared.start()
-        DiagNetSink.shared.start()
+        DiagWebDAVSink.shared.start()
         DiagLog.info(.lifecycle, "app launch", detail: "stage=1")
 
         KeyRouter.shared.start()

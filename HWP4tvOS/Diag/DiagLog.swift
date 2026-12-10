@@ -59,7 +59,6 @@ struct DiagLog {
         default:     lg.error("\(line, privacy: .public)")
         }
         DiagFileSink.shared.write(category: c, level: l, line: line)
-        DiagNetSink.shared.send(category: c, level: l, line: line)
     }
 
     // MARK: 마스킹 도우미 — 개인정보·보안 규칙(설계 12절)

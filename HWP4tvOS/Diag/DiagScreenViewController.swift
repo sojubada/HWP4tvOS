@@ -73,14 +73,13 @@ final class DiagScreenViewController: UIViewController {
         }
 
         // 전송 대상
-        stack.addArrangedSubview(sectionTitle("로그 전송 대상 (NAS)"))
+        let curInsecure = DiagConfig.shared.webdav?.allowInsecureTLS == true
+        let insecureTitle = curInsecure ? "인증서 검사 끄기: 켬" : "인증서 검사 끄기: 끔"
+        stack.addArrangedSubview(sectionTitle("로그 전송 대상 (NAS WebDAV)"))
         stack.addArrangedSubview(buttonRow([
-            ("주소 입력", { self.askSinkAddress() }),
-            ("전송 끄기", {
-                DiagNetSink.shared.retarget(nil)
-                DiagLog.info(.lifecycle, "diag sink off", detail: "target=-")
-                self.refreshStatus()
-            }),
+            ("NAS WebDAV", { self.askWebDAVConfig() }),
+            ("지금 NAS 로 올리기", { self.flushWebDAVNow() }),
+            (insecureTitle, { self.toggleInsecureTLS() }),
         ]))
 
         // 꺼내기
@@ -137,19 +136,86 @@ final class DiagScreenViewController: UIViewController {
         refreshStatus()
     }
 
-    private func askSinkAddress() {
-        let ac = UIAlertController(title: "NAS 주소", message: "예: 192.168.0.20:9999", preferredStyle: .alert)
+    private func askWebDAVConfig() {
+        let current = DiagConfig.shared.webdav
+        let ac = UIAlertController(
+            title: "NAS WebDAV",
+            message: "예: https://cooltall.iptime.org:5006/dav",
+            preferredStyle: .alert
+        )
         ac.addTextField { tf in
-            tf.text = DiagConfig.shared.sinkHostPort
+            tf.placeholder = "URL (https://...)"
+            tf.text = current?.urlString
             tf.keyboardType = .URL
         }
-        ac.addAction(UIAlertAction(title: "저장", style: .default) { _ in
-            let v = ac.textFields?.first?.text
-            DiagNetSink.shared.retarget(v?.isEmpty == true ? nil : v)
+        ac.addTextField { tf in
+            tf.placeholder = "아이디"
+            tf.text = current?.username
+        }
+        ac.addTextField { tf in
+            tf.placeholder = "비밀번호"
+            tf.text = current?.password
+            tf.isSecureTextEntry = true
+        }
+
+        let saveHandler: (Bool) -> Void = { testAfterSave in
+            let urlText = ac.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let userText = ac.textFields?[1].text ?? ""
+            let passText = ac.textFields?[2].text ?? ""
+
+            var candidate = WebDAVServer()
+            candidate.urlString = urlText
+            candidate.username = userText
+            candidate.password = passText
+            candidate.allowInsecureTLS = current?.allowInsecureTLS ?? false
+
+            guard candidate.isValid else {
+                self.toastMessage(title: "입력 오류", message: "http(s):// 로 시작하는 주소를 넣어 주십시오")
+                return
+            }
+
+            DiagConfig.shared.webdav = candidate
+            DiagWebDAVSink.shared.reconfigure()
             self.refreshStatus()
-        })
+
+            if testAfterSave {
+                let client = WebDAVClient(server: candidate)
+                client.testConnection { res in
+                    switch res {
+                    case .success:
+                        self.toastMessage(title: "연결 시험", message: "연결됨")
+                    case .failure(let err):
+                        self.toastMessage(title: "연결 시험", message: err.localizedDescription)
+                    }
+                }
+            }
+        }
+
+        ac.addAction(UIAlertAction(title: "저장", style: .default) { _ in saveHandler(false) })
+        ac.addAction(UIAlertAction(title: "저장하고 연결 시험", style: .default) { _ in saveHandler(true) })
         ac.addAction(UIAlertAction(title: "취소", style: .cancel))
         present(ac, animated: true)
+    }
+
+    private func toggleInsecureTLS() {
+        var next = DiagConfig.shared.webdav ?? WebDAVServer()
+        next.allowInsecureTLS.toggle()
+        if !next.urlString.isEmpty {
+            DiagConfig.shared.webdav = next
+        } else {
+            UserDefaults.standard.set(next.allowInsecureTLS, forKey: "diag.webdav.insecure")
+        }
+        DiagWebDAVSink.shared.reconfigure()
+        // buildUI() 를 다시 부르면 화면이 한 벌 더 쌓인다 — 단추 글자는 다음 진입 때 바뀐다.
+        toastMessage(title: "인증서 검사 끄기", message: next.allowInsecureTLS ? "켬 (자체 서명 인증서 허용)" : "끔")
+        refreshStatus()
+    }
+
+    private func flushWebDAVNow() {
+        DiagWebDAVSink.shared.flushNow { ok, msg in
+            self.toastMessage(title: ok ? "업로드 완료" : "업로드 실패", message: msg)
+            self.refreshStatus()
+        }
     }
 
     private func confirmClear() {
@@ -163,27 +229,44 @@ final class DiagScreenViewController: UIViewController {
     }
 
     private func toast(_ r: DiagExport.Result) {
-        let (t, m): (String, String)
         switch r {
-        case .ok(let s):   (t, m) = ("완료", s)
-        case .fail(let s): (t, m) = ("실패", s)
+        case .ok(let s):   toastMessage(title: "완료", message: s)
+        case .fail(let s): toastMessage(title: "실패", message: s)
         }
-        let ac = UIAlertController(title: t, message: m, preferredStyle: .alert)
+    }
+
+    private func toastMessage(title: String, message: String) {
+        let ac = UIAlertController(title: title, message: message, preferredStyle: .alert)
         ac.addAction(UIAlertAction(title: "확인", style: .default))
         present(ac, animated: true)
     }
 
     private func refreshStatus() {
         DiagFileSink.shared.status { f in
-            DiagNetSink.shared.status { n in
+            DiagWebDAVSink.shared.status { w in
                 let mem = DiagScreenViewController.footprintMB()
-                self.statusLabel.text =
-                    "로그파일 \(f.files)개 · 오늘 \(f.todayBytes / 1024)KB · 줄 \(f.lines) · 쓰기실패 \(f.writeFails)\n"
-                  + "전송 \(n.target) · ready=\(n.ready ? 1 : 0) · 보냄 \(n.sent) · 실패 \(n.failed) · 버림 \(n.dropped)\n"
-                  + "메모리 \(mem)MB / 상한 2097MB · 폴더 \(f.dir)"
+                let timeStr: String
+                if let at = w.lastAt {
+                    timeStr = Self.clockFormatter.string(from: at)
+                } else {
+                    timeStr = "--:--:--"
+                }
+                let lines = [
+                    "로그파일 \(f.files)개 · 오늘 \(f.todayBytes / 1024)KB · 줄 \(f.lines) · 쓰기실패 \(f.writeFails) · 상한버림 \(f.capDropped) · 묶음 \(f.repeatsCollapsed)",
+                    "NAS \(w.host) · 올림 \(w.uploads) · 실패 \(w.failures) · 최근 \(w.lastResult) \(timeStr)",
+                    "메모리 \(mem)MB / 상한 2097MB · 폴더 \(f.dir)",
+                ]
+                self.statusLabel.text = lines.joined(separator: "\n")
             }
         }
     }
+
+    private static let clockFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "HH:mm:ss"
+        return df
+    }()
 
     static func footprintMB() -> Int {
         var info = task_vm_info_data_t()

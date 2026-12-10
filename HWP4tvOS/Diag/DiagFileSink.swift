@@ -14,11 +14,18 @@ final class DiagFileSink {
     private var dirURL: URL?
     private var lines = 0
     private var bytes = 0
+    private var capDropped = 0
+    private var capNotifiedToday = false
+    private var repeatsCollapsed = 0
+    private var repeatCount = 0
+    private var lastKey: (String, String, String)?
+    private var lastStamp: String = ""
     private var writeFailCount = 0
     private var lastFailReport = Date.distantPast
 
     static let retentionDays = 7
     static let sizeCapBytes = 32 * 1024 * 1024
+    static let dayCapBytes = 20 * 1024 * 1024
 
     private init() {}
 
@@ -59,10 +66,16 @@ final class DiagFileSink {
            let cap = vals.volumeAvailableCapacity {
             freeMB = cap / (1024 * 1024)
         }
-        DiagLog.info(.lifecycle, "diag start",
-                     detail: "app=\(v)(\(b)) model=\(dev.model) tvos=\(dev.systemVersion) "
-                           + "dir=\(DiagLog.safePath(dirURL?.path ?? "-")) freeMB=\(freeMB) "
-                           + "sink=\(DiagConfig.shared.sinkHostPort ?? "-")")
+        let webdavHost = DiagConfig.shared.webdav.flatMap { URL(string: $0.urlString)?.host } ?? "-"
+        let startParts = [
+            "app=\(v)(\(b))",
+            "model=\(dev.model)",
+            "tvos=\(dev.systemVersion)",
+            "dir=\(DiagLog.safePath(dirURL?.path ?? "-"))",
+            "freeMB=\(freeMB)",
+            "webdav=\(webdavHost)",
+        ]
+        DiagLog.info(.lifecycle, "diag start", detail: startParts.joined(separator: " "))
         if let f = DiagConfig.shared.lastFailure {
             DiagLog.info(.lifecycle, "last failure carried over", detail: f)
         }
@@ -75,15 +88,59 @@ final class DiagFileSink {
         q.async {
             self.rotateIfNeeded()
             guard let h = self.handle else { self.noteFailure(nil); return }
+
+            let key = (category.rawValue, level.label, line)
+            if let prev = self.lastKey, prev == key {
+                self.repeatCount += 1
+                self.repeatsCollapsed += 1
+                self.lastStamp = stamp
+                return
+            }
+
+            self.flushRepeatSummaryIfNeeded(handle: h, fallbackStamp: stamp)
+            self.lastKey = key
+            self.lastStamp = stamp
+
             let text = "\(stamp) [\(category.rawValue)] \(level.label) \(line)\n"
             guard let data = text.data(using: .utf8) else { return }
-            do {
-                try h.write(contentsOf: data)
-                self.lines += 1
-                self.bytes += data.count
-            } catch {
-                self.noteFailure(error)
+            self.appendRawData(data, handle: h, stamp: stamp, countAsLogLine: true)
+        }
+    }
+
+    private func flushRepeatSummaryIfNeeded(handle: FileHandle, fallbackStamp: String) {
+        guard repeatCount > 0, let prev = lastKey else {
+            repeatCount = 0
+            return
+        }
+        let summaryStamp = lastStamp.isEmpty ? fallbackStamp : lastStamp
+        let summaryText = "\(summaryStamp) [\(prev.0)] \(prev.1) ↑ 같은 줄 ×\(repeatCount)회\n"
+        repeatCount = 0
+        if let data = summaryText.data(using: .utf8) {
+            appendRawData(data, handle: handle, stamp: summaryStamp, countAsLogLine: false)
+        }
+    }
+
+    private func appendRawData(_ data: Data, handle: FileHandle, stamp: String, countAsLogLine: Bool) {
+        if self.bytes >= Self.dayCapBytes {
+            self.capDropped += 1
+            if !self.capNotifiedToday {
+                self.capNotifiedToday = true
+                let capLine = "\(stamp) [Storage] warn WARN diag day cap reached | capMB=20\n"
+                if let capData = capLine.data(using: .utf8) {
+                    try? handle.write(contentsOf: capData)
+                }
             }
+            return
+        }
+
+        do {
+            try handle.write(contentsOf: data)
+            if countAsLogLine {
+                self.lines += 1
+            }
+            self.bytes += data.count
+        } catch {
+            self.noteFailure(error)
         }
     }
 
@@ -101,8 +158,15 @@ final class DiagFileSink {
         guard let dir = dirURL else { return }
         let day = Self.dayFormatter.string(from: Date())
         guard day != openedDay || handle == nil else { return }
+        if let h = handle {
+            flushRepeatSummaryIfNeeded(handle: h, fallbackStamp: DiagLog.stamp())
+        }
         try? handle?.close()
         handle = nil
+        self.capDropped = 0
+        self.capNotifiedToday = false
+        self.repeatCount = 0
+        self.lastKey = nil
         let url = dir.appendingPathComponent("\(day).log")
         let fm = FileManager.default
         if !fm.fileExists(atPath: url.path) {
@@ -111,9 +175,10 @@ final class DiagFileSink {
         guard let h = try? FileHandle(forWritingTo: url) else {
             noteFailure(nil); return
         }
-        _ = try? h.seekToEnd()
+        let end = (try? h.seekToEnd()) ?? 0
         handle = h
         openedDay = day
+        bytes = Int(end)   // 하루 상한(dayCapBytes)을 오늘 파일 크기 기준으로 재려고 — 재시작해도 이어서 센다
     }
 
     // MARK: 정리
@@ -169,7 +234,15 @@ final class DiagFileSink {
 
     // MARK: 상태(진단 화면 표시용)
 
-    struct Status { var files = 0; var todayBytes = 0; var lines = 0; var writeFails = 0; var dir = "-" }
+    struct Status {
+        var files = 0
+        var todayBytes = 0
+        var lines = 0
+        var writeFails = 0
+        var capDropped = 0
+        var repeatsCollapsed = 0
+        var dir = "-"
+    }
 
     func status(_ done: @escaping (Status) -> Void) {
         q.async {
@@ -177,6 +250,8 @@ final class DiagFileSink {
             s.lines = self.lines
             s.todayBytes = self.bytes
             s.writeFails = self.writeFailCount
+            s.capDropped = self.capDropped
+            s.repeatsCollapsed = self.repeatsCollapsed
             s.dir = DiagLog.safePath(self.dirURL?.path ?? "-")
             if let dir = self.dirURL,
                let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
