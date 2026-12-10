@@ -111,6 +111,11 @@ public final class PageRenderPipeline {
                 "pdfBytes=\(pdf.count)", "fonts=\(BundledFonts.paths.count)",
                 "engineMs=\(engineMs)", "rasterMs=\(rasterMs)",
                 "stale버림=\(dropped)", "ms=\(elapsed)",
+                // 엔진 안쪽 시간 — 느릴 때 글꼴 준비·SVG·PDF 중 어디인지 가른다
+                "fontDb=\(pdfPage.fontDbCached.map { $0 ? "hit" : "miss" } ?? "-")",
+                "faces=\(pdfPage.fontFaces ?? -1)", "fontFail=\(pdfPage.fontLoadFailed ?? -1)",
+                "svgBytes=\(pdfPage.svgBytes ?? -1)",
+                "msFont=\(pdfPage.msFont ?? -1)", "msSvg=\(pdfPage.msSvg ?? -1)", "msPdf=\(pdfPage.msPdf ?? -1)",
             ]
             DiagLog.info(.render, "page", traceId: traceId, detail: parts.joined(separator: " "))
 

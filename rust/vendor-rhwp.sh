@@ -19,7 +19,12 @@ fetch_into() {
 }
 
 if [ -d "$DEST/.git" ] && [ "$(git -C "$DEST" rev-parse HEAD 2>/dev/null || true)" = "$RHWP_REF" ]; then
-  echo "vendor/rhwp 이미 $RHWP_REF — 패치만 다시 적용한다"
+  echo "vendor/rhwp 이미 $RHWP_REF — 원상태로 되돌린 뒤 패치를 다시 적용한다"
+  # 캐시에서 꺼낸 트리에는 **지난번 패치**가 남아 있다. 패치는 "이미 있음"이면 건너뛰므로
+  # 그대로 두면 바뀐 패치(예: 디스패치 arm)가 반영되지 않는다 → 추적 파일을 되돌리고 새 파일을 지운다.
+  # (.gitignore 대상인 target/ 등은 git clean -fd 가 지우지 않는다.)
+  git -C "$DEST" reset -q --hard HEAD
+  git -C "$DEST" clean -fdq
 else
   rm -rf "$DEST"
   mkdir -p "$DEST"

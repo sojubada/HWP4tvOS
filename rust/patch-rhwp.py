@@ -178,65 +178,274 @@ EXT_MODULE_SOURCE = '''//! HWP4tvOS 확장 — 쪽 PDF 렌더. **patch-rhwp.py �
 //!
 //! rhwp 는 SVG→PDF 를 하지 않고, tvOS 는 native-skia 가 꺼져 래스터 렌더도 막혀 있다.
 //! 그래서 쪽 그림은 벡터 경로로만 만든다:
-//!   DocumentCore::render_page_svg_with_fonts(page, None, font_paths) → 자족 SVG
-//!   svg2pdf::usvg::Tree::from_str(svg, options{fontdb=번들폰트})      → usvg 트리
-//!   svg2pdf::to_pdf(tree, ..)                                        → PDF 바이트
+//!   DocumentCore::render_page_svg_with_fonts(page, FontEmbedMode::None, font_paths) → 자족 SVG
+//!   svg2pdf::usvg::Tree::from_str(svg, options{fontdb=번들폰트캐시, font_resolver}) → usvg 트리
+//!   svg2pdf::to_pdf(tree, ..)                                                     → PDF 바이트
 //! Swift 는 이 PDF 를 CGPDFDocument 로 받아 그린다(설계 §5.4 v3.2).
 //!
 //! 글꼴: set_font_sources 는 native-skia 전용이라 tvOS 에서 죽으므로 쓰지 않는다.
-//! 요청이 번들 폰트 파일 경로를 직접 싣고, 같은 폰트를 usvg fontdb 에도 적재한다
-//! (usvg 는 SVG 안 @font-face 를 읽지 않으므로 FontEmbedMode 는 None 으로 충분하다).
+//! 요청이 번들 폰트 파일 경로를 직접 싣고, 같은 경로 목록이면 전역 fontdb 캐시를 재사용한다
+//! (쪽마다 글꼴 파일을 다시 읽지 않는다). 문서 글꼴명은 select_font 에서
+//! NanumMyeongjo(명조·바탕 계열) 또는 Pretendard(그 밖)로 이어 준다 — usvg 기본 규칙은
+//! 못 찾은 이름을 serif 로 돌리고, fontdb 기본 serif 는 번들에 없는 Times New Roman 이다.
+//! (usvg 는 SVG 안 @font-face 를 읽지 않으므로 FontEmbedMode 는 None 으로 충분하다.)
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 use rhwp_core::native_host::NativeHostError;
 use rhwp_core::renderer::svg::FontEmbedMode;
 use rhwp_core::DocumentCore;
+use svg2pdf::usvg;
+use svg2pdf::usvg::fontdb;
 
-/// 쪽 하나를 PDF 바이트로 만든다. 반환: (pdf, widthPt, heightPt).
+type FontDbCache = Option<(Vec<PathBuf>, Arc<fontdb::Database>)>;
+
+static FONT_DB: OnceLock<Mutex<FontDbCache>> = OnceLock::new();
+
+/// 명조 계열로 볼 글꼴명 조각(공백 제거·소문자로 비교).
+const MYEONGJO_KEYWORDS: &[&str] = &[
+    "명조",
+    "바탕",
+    "궁서",
+    "신명",
+    "휴먼명조",
+    "신문명조",
+    "batang",
+    "myeongjo",
+    "myungjo",
+    "gungsuh",
+    "serif",
+    "times",
+];
+
+const FAMILY_MYEONGJO: &str = "NanumMyeongjo";
+const FAMILY_MYEONGJO_KO: &str = "나눔명조";
+const FAMILY_SANS: &str = "Pretendard";
+
+/// 쪽 하나의 결과와 원인을 가를 측정값.
+pub(crate) struct PdfPageOut {
+    pub pdf: Vec<u8>,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub font_db_cached: bool,
+    pub font_faces: usize,
+    pub font_load_failed: usize,
+    pub svg_bytes: usize,
+    pub ms_font: u64,
+    pub ms_svg: u64,
+    pub ms_pdf: u64,
+}
+
+fn lock_font_db() -> MutexGuard<'static, FontDbCache> {
+    let m = FONT_DB.get_or_init(|| Mutex::new(None));
+    match m.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn build_font_db(
+    font_paths: &[PathBuf],
+) -> Result<(Arc<fontdb::Database>, usize), NativeHostError> {
+    let mut db = fontdb::Database::new();
+    let mut failed = 0usize;
+    for p in font_paths {
+        if db.load_font_file(p).is_err() {
+            failed += 1;
+        }
+    }
+    if db.len() == 0 {
+        return Err(NativeHostError::InvalidArgument(format!(
+            "no font faces loaded (paths={}, failed={})",
+            font_paths.len(),
+            failed
+        )));
+    }
+    db.set_serif_family(FAMILY_MYEONGJO);
+    db.set_sans_serif_family(FAMILY_SANS);
+    Ok((Arc::new(db), failed))
+}
+
+/// 반환: (db, 캐시 적중, 글꼴 면 수, 실패 파일 수)
+fn get_or_build_font_db(
+    font_paths: &[PathBuf],
+) -> Result<(Arc<fontdb::Database>, bool, usize, usize), NativeHostError> {
+    let mut guard = lock_font_db();
+    if let Some((paths, db)) = guard.as_ref() {
+        if paths.as_slice() == font_paths {
+            return Ok((Arc::clone(db), true, db.len(), 0));
+        }
+    }
+    let (db, failed) = build_font_db(font_paths)?;
+    let faces = db.len();
+    *guard = Some((font_paths.to_vec(), Arc::clone(&db)));
+    Ok((db, false, faces, failed))
+}
+
+fn norm(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn is_bundled(name: &str) -> bool {
+    name == FAMILY_SANS || name == FAMILY_MYEONGJO || name == FAMILY_MYEONGJO_KO
+}
+
+fn classify_named(name: &str) -> &'static str {
+    let n = norm(name);
+    if MYEONGJO_KEYWORDS.iter().any(|kw| n.contains(&norm(kw))) {
+        FAMILY_MYEONGJO
+    } else {
+        FAMILY_SANS
+    }
+}
+
+fn classify(family: &usvg::FontFamily) -> &'static str {
+    match family {
+        usvg::FontFamily::Named(n) => classify_named(n),
+        usvg::FontFamily::Serif => FAMILY_MYEONGJO,
+        usvg::FontFamily::SansSerif
+        | usvg::FontFamily::Cursive
+        | usvg::FontFamily::Fantasy
+        | usvg::FontFamily::Monospace => FAMILY_SANS,
+    }
+}
+
+fn to_style(s: usvg::FontStyle) -> fontdb::Style {
+    match s {
+        usvg::FontStyle::Normal => fontdb::Style::Normal,
+        usvg::FontStyle::Italic => fontdb::Style::Italic,
+        usvg::FontStyle::Oblique => fontdb::Style::Oblique,
+    }
+}
+
+fn to_stretch(s: usvg::FontStretch) -> fontdb::Stretch {
+    match s {
+        usvg::FontStretch::UltraCondensed => fontdb::Stretch::UltraCondensed,
+        usvg::FontStretch::ExtraCondensed => fontdb::Stretch::ExtraCondensed,
+        usvg::FontStretch::Condensed => fontdb::Stretch::Condensed,
+        usvg::FontStretch::SemiCondensed => fontdb::Stretch::SemiCondensed,
+        usvg::FontStretch::Normal => fontdb::Stretch::Normal,
+        usvg::FontStretch::SemiExpanded => fontdb::Stretch::SemiExpanded,
+        usvg::FontStretch::Expanded => fontdb::Stretch::Expanded,
+        usvg::FontStretch::ExtraExpanded => fontdb::Stretch::ExtraExpanded,
+        usvg::FontStretch::UltraExpanded => fontdb::Stretch::UltraExpanded,
+    }
+}
+
+fn query(
+    db: &fontdb::Database,
+    family: &str,
+    weight: fontdb::Weight,
+    stretch: fontdb::Stretch,
+    style: fontdb::Style,
+) -> Option<fontdb::ID> {
+    let families = [fontdb::Family::Name(family)];
+    db.query(&fontdb::Query {
+        families: &families,
+        weight,
+        stretch,
+        style,
+    })
+}
+
+/// usvg FontSelectionFn. 문서가 번들 글꼴 이름을 직접 쓰면 그대로, 아니면 첫 family 를 분류해
+/// 번들 글꼴로 잇는다. 그 글꼴이 없으면 다른 번들 글꼴로 한 번 더 찾는다.
+fn select_bundled_font(font: &usvg::Font, db: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
+    let weight = fontdb::Weight(font.weight());
+    let style = to_style(font.style());
+    let stretch = to_stretch(font.stretch());
+    let db: &fontdb::Database = db;
+
+    let mut target: Option<&'static str> = None;
+    for fam in font.families() {
+        if let usvg::FontFamily::Named(n) = fam {
+            if is_bundled(n) {
+                if let Some(id) = query(db, n, weight, stretch, style) {
+                    return Some(id);
+                }
+            }
+        }
+        if target.is_none() {
+            target = Some(classify(fam));
+        }
+    }
+    let target = target.unwrap_or(FAMILY_MYEONGJO);
+    if let Some(id) = query(db, target, weight, stretch, style) {
+        return Some(id);
+    }
+    if target == FAMILY_MYEONGJO {
+        if let Some(id) = query(db, FAMILY_MYEONGJO_KO, weight, stretch, style) {
+            return Some(id);
+        }
+    }
+    let other = if target == FAMILY_MYEONGJO {
+        FAMILY_SANS
+    } else {
+        FAMILY_MYEONGJO
+    };
+    query(db, other, weight, stretch, style)
+}
+
+/// 쪽 하나를 PDF 바이트로 만든다.
 ///
 /// `page` 는 0-based(코어 check_page 와 같은 규약). `scale` 은 지금 쓰지 않는다 —
-/// PDF 는 벡터라 해상도 독립이고 확대는 Swift 의 CGPDF 그리기에서 한다. 캐시 키의
-/// 일부로만 넘어온다.
-///
-/// TODO(2단계 튜닝): 문서가 요구하는 글꼴명이 번들 폰트와 다르면 usvg 가 대체 폰트로
-/// 그린다. 번들 글꼴(Pretendard+명조)의 실제 family 이름이 정해지면 options.font_family
-/// 기본값과 별칭을 여기에 건다. 1차는 "글자가 PDF 에 나온다"까지가 목표다.
+/// PDF 는 벡터라 해상도 독립이고 확대는 Swift 의 CGPDF 그리기에서 한다.
 pub(crate) fn render_page_pdf(
     core: &DocumentCore,
     page: u32,
     _scale: f64,
     font_paths: &[PathBuf],
-) -> Result<(Vec<u8>, f64, f64), NativeHostError> {
-    // ① 자족 SVG. 폰트는 usvg 가 fontdb 로 따로 해석하므로 임베딩은 켜지 않는다.
+) -> Result<PdfPageOut, NativeHostError> {
+    // ① 글꼴 DB(같은 경로 목록이면 재사용)
+    let t = Instant::now();
+    let (db, font_db_cached, font_faces, font_load_failed) = get_or_build_font_db(font_paths)?;
+    let ms_font = t.elapsed().as_millis() as u64;
+
+    // ② 자족 SVG
+    let t = Instant::now();
     let svg = core.render_page_svg_with_fonts(page, FontEmbedMode::None, font_paths)?;
+    let svg_bytes = svg.len();
+    let ms_svg = t.elapsed().as_millis() as u64;
 
-    // ② usvg 트리. 번들 폰트를 fontdb 에 적재한다(없으면 글자가 빠진다).
-    let mut options = svg2pdf::usvg::Options::default();
-    {
-        let db = options.fontdb_mut();
-        for p in font_paths {
-            db.load_font_file(p).map_err(|e| {
-                NativeHostError::InvalidArgument(format!("font load {:?}: {}", p, e))
-            })?;
-        }
-    }
-    let tree = svg2pdf::usvg::Tree::from_str(&svg, &options)
+    // ③ usvg 트리 → PDF
+    let t = Instant::now();
+    let mut options = usvg::Options::default();
+    options.fontdb = db; // fontdb_mut() 는 공유 중인 DB 를 복제하므로 쓰지 않는다
+    options.font_family = FAMILY_MYEONGJO.to_string(); // font-family 가 아예 없을 때
+    options.font_resolver = usvg::FontResolver {
+        select_font: Box::new(select_bundled_font),
+        select_fallback: usvg::FontResolver::default_fallback_selector(),
+    };
+    let tree = usvg::Tree::from_str(&svg, &options)
         .map_err(|e| NativeHostError::InvalidArgument(format!("usvg parse: {}", e)))?;
-
     let size = tree.size();
     let width_pt = size.width() as f64;
     let height_pt = size.height() as f64;
-
-    // ③ PDF 바이트.
     let pdf = svg2pdf::to_pdf(
         &tree,
         svg2pdf::ConversionOptions::default(),
         svg2pdf::PageOptions::default(),
     )
     .map_err(|e| NativeHostError::InvalidArgument(format!("svg2pdf: {}", e)))?;
+    let ms_pdf = t.elapsed().as_millis() as u64;
 
-    Ok((pdf, width_pt, height_pt))
+    Ok(PdfPageOut {
+        pdf,
+        width_pt,
+        height_pt,
+        font_db_cached,
+        font_faces,
+        font_load_failed,
+        svg_bytes,
+        ms_font,
+        ms_svg,
+        ms_pdf,
+    })
 }
 '''
 
@@ -316,11 +525,11 @@ def patch_session_request(path: pathlib.Path) -> list[str]:
         '                Request::RenderPagePdf { page, scale, font_paths } => {\n'
         '                    let revision = session.revision();\n'
         '                    let font_generation = session.font_generation();\n'
-        '                    let (pdf, width_pt, height_pt) =\n'
+        '                    let out =\n'
         '                        crate::hwp4tvos_ext::render_page_pdf(session.document(), page, scale, &font_paths)?;\n'
-        '                    let byte_length = pdf.len();\n'
-        '                    let buffer = retain_buffer(&mut host, pdf)?;\n'
-        '                    Ok(json!({"ok":true,"buffer":buffer,"byteLength":byte_length,"revision":revision,"fontGeneration":font_generation,"widthPt":width_pt,"heightPt":height_pt,"page":page,"scale":scale}))\n'
+        '                    let byte_length = out.pdf.len();\n'
+        '                    let buffer = retain_buffer(&mut host, out.pdf)?;\n'
+        '                    Ok(json!({"ok":true,"buffer":buffer,"byteLength":byte_length,"revision":revision,"fontGeneration":font_generation,"widthPt":out.width_pt,"heightPt":out.height_pt,"page":page,"scale":scale,"fontDbCached":out.font_db_cached,"fontFaces":out.font_faces,"fontLoadFailed":out.font_load_failed,"svgBytes":out.svg_bytes,"msFont":out.ms_font,"msSvg":out.ms_svg,"msPdf":out.ms_pdf}))\n'
         '                }\n'
     )
     text = text.replace(arm_anchor, arm + arm_anchor, 1)

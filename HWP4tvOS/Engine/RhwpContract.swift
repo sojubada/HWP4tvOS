@@ -237,6 +237,14 @@ public struct RhwpPdfPage: Decodable, Sendable {
     public var fontGeneration: UInt64
     public var widthPt: Double
     public var heightPt: Double
+    // 측정값(포크 확장 v2). 옛 엔진에는 없으므로 선택값으로 받는다.
+    public var fontDbCached: Bool?
+    public var fontFaces: Int?
+    public var fontLoadFailed: Int?
+    public var svgBytes: Int?
+    public var msFont: Int?
+    public var msSvg: Int?
+    public var msPdf: Int?
 }
 
 public struct RhwpPrepareSaveResult: Decodable, Sendable {
