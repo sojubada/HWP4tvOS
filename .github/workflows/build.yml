@@ -11,6 +11,11 @@ on:
         description: "릴리즈 노트"
         type: string
         default: ""
+      runner:
+        description: "러너 — macOS arm64 자리가 없을 때 intel 로(2026-12-11: arm64 미배정으로 세 번 취소)"
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
   push:
     branches: [main]
 
@@ -24,7 +29,7 @@ permissions:
 
 jobs:
   tipa:
-    runs-on: macos-15             # macos-14 는 2026-11-02 폐기
+    runs-on: ${{ inputs.runner || 'macos-15' }}   # macos-14 는 2026-11-02 폐기. push 는 inputs 가 없어 macos-15
     steps:
       - uses: actions/checkout@v4
 
