@@ -42,13 +42,35 @@ jobs:
           xcodebuild -version
           xcrun simctl list runtimes | grep -i tvos || true
 
+      # 엔진 산출물(.a) 자체를 캐시한다. 키 = 엔진 고정 버전 + 패치 + 가져오기 스크립트.
+      # 셋이 그대로면 엔진 받기·cargo 빌드(약 35분)를 통째로 건너뛴다 → Swift 만 바꾼 빌드는 약 10분.
+      # cargo 캐시만으로는 vendor 를 다시 받는 순간 파일 시각이 바뀌어 전부 다시 빌드됐다(2026-12-10 실측).
+      # 엔진을 바꿨는데도 옛 .a 가 쓰이면 안 되므로 rust/ 아래가 바뀌면 키가 바뀐다.
+      - name: 엔진 산출물 캐시 (librhwp_native_ffi.a)
+        id: libcache
+        uses: actions/cache@v4
+        with:
+          path: prebuilt/librhwp_native_ffi.a
+          key: rhwplib-v1-${{ hashFiles('rust/**') }}
+
+      - name: 캐시된 엔진 산출물 배치
+        if: steps.libcache.outputs.cache-hit == 'true'
+        run: |
+          OUT=vendor/rhwp/target/aarch64-apple-tvos/release
+          mkdir -p "$OUT"
+          cp prebuilt/librhwp_native_ffi.a "$OUT/"
+          ls -lh "$OUT/librhwp_native_ffi.a"
+          echo "엔진 캐시 적중 — Rust 빌드를 건너뜁니다"
+
       - name: Rust nightly + rust-src (tvOS 는 Tier 3)
+        if: steps.libcache.outputs.cache-hit != 'true'
         run: |
           rustup toolchain install nightly --component rust-src --profile minimal
           rustup target list --toolchain nightly | grep -q 'aarch64-apple-tvos' || true
           rustc +nightly --version
 
       - name: 상류 rhwp 캐시
+        if: steps.libcache.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: vendor/rhwp
@@ -60,6 +82,7 @@ jobs:
       # 저장이 영구히 건너뛰어져** 옛 산출물이 박히고 매 실행 75분을 다시 쓴다
       # (2026-12-09 실측: 48195560230·48201173213 둘 다 처음부터 빌드).
       - name: cargo 캐시
+        if: steps.libcache.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -72,9 +95,11 @@ jobs:
             cargo-tvos-v3-
 
       - name: 상류 rhwp 가져오기 + 패치
+        if: steps.libcache.outputs.cache-hit != 'true'
         run: bash rust/vendor-rhwp.sh
 
       - name: librhwp_native_ffi.a 빌드 (aarch64-apple-tvos)
+        if: steps.libcache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           # 상류 bindings/Native(rhwp-native-ffi)를 staticlib 으로 **직접** 빌드한다.
@@ -96,6 +121,8 @@ jobs:
           mkdir -p "$OUT"
           cp "$CARGO_TARGET_DIR/aarch64-apple-tvos/release/librhwp_native_ffi.a" "$OUT/"
           ls -lh "$OUT/librhwp_native_ffi.a"
+          # 다음 실행이 건너뛸 수 있게 산출물 캐시 자리에 둔다(작업 끝에 저장된다).
+          mkdir -p prebuilt && cp "$OUT/librhwp_native_ffi.a" prebuilt/
 
       - name: 심볼·링크 검사 (staticlib)
         run: |
@@ -132,7 +159,9 @@ jobs:
           # skia 가 없으면 render·renderRegion·renderTiledRegion 이 featureDisabled 다.
           # 2단계 렌더는 fork 확장 요청으로 간다(docs/hwpedit-session-abi-contract.md 9절).
           echo "--- 렌더 경로 확인: 확장 요청이 패치되었는가 ---"
-          if grep -q 'RenderPagePdf' vendor/rhwp/bindings/Native/src/session.rs; then
+          if [ "${{ steps.libcache.outputs.cache-hit }}" = "true" ]; then
+            echo "  엔진 캐시 적중 — 소스 확인은 그 산출물을 만든 실행에서 이미 했습니다"
+          elif grep -q 'RenderPagePdf' vendor/rhwp/bindings/Native/src/session.rs; then
             echo "  ok  renderPagePdf 확장 있음"
           else
             echo "  주의 — 확장 요청 아직 없음. 이 빌드로는 쪽을 그릴 수 없습니다."

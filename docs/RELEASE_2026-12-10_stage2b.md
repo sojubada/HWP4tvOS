@@ -1,4 +1,7 @@
-# 릴리즈 기록 — 2단계 두 번째 (태그는 CI 가 붙인다: v20261210-HHMM)
+# 릴리즈 기록 — v20261210-2200 (2단계 두 번째)
+
+빌드: CI run 48542962670(workflow_dispatch) · 대상 커밋 `e2d6e84` · tipa 30,786,263바이트
+설치: https://github.com/sojubada/HWP4tvOS/releases/download/v20261210-2200/HWP4tvOS.tipa
 
 목적: ① 진단 로그 폭주 수정 ② NAS(WebDAV) 로그 전송 ③ 앱 아이콘 — 그리고 **쪽 그리기 실기기 확인**(첫 릴리즈에서 문서를 열지 않아 미확인).
 

@@ -16,3 +16,4 @@ rust/hwp4tvos-shim/target/
 # Python
 __pycache__/
 *.pyc
+prebuilt/
