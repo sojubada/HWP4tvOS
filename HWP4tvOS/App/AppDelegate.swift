@@ -1,6 +1,6 @@
 import UIKit
 
-@main
+/// 진입점은 main.swift — 키보드 누름을 맨 앞에서 거르는 AppApplication 을 쓰려고 @main 을 쓰지 않는다.
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
@@ -12,8 +12,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         DiagLog.info(.lifecycle, "app launch", detail: "stage=1")
 
         KeyRouter.shared.start()
+        AppKeyboard.install()            // 키보드로 앱 전체 조작(방향키 포커스·Return 실행·Esc 뒤로)
         GCMouseProbe.shared.start()
-        X1MouseController.shared.start()
+        PointerController.shared.start() // X1 중계기 마우스 → 커서·클릭으로 앱 전체 조작
 
         let w = UIWindow(frame: UIScreen.main.bounds)
         w.rootViewController = UINavigationController(rootViewController: RootViewController())

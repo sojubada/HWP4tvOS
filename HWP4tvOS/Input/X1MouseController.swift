@@ -1,31 +1,52 @@
-import Foundation
 import CoreBluetooth
+import Foundation
 import UIKit
+import os.lock
 
-/// X1 중계기(ESP32-C3) 마우스. docs/rd4tvos-pointer-guide.md 1절을 **하나도 빼지 않고** 따른다.
+/// 마우스 버튼 상태. 리포트는 **상태**(비트마스크)로 오고, 누름·뗌은 직전 상태와 비교해 만든다.
+struct X1Buttons: OptionSet {
+    let rawValue: Int
+    static let left   = X1Buttons(rawValue: 1 << 0)
+    static let right  = X1Buttons(rawValue: 1 << 1)
+    static let middle = X1Buttons(rawValue: 1 << 2)
+}
+
+/// X1 중계기(ESP32-C3) 마우스 클라이언트.
 ///
-/// 이식 원본: sojubada/TV-safari 의 `BrowserX1MouseController.m`.
-/// TODO(제미나이): 아래 `parse(report:)` 와 서비스·특성 UUID 를 원본에서 그대로 옮긴다.
-///   원본에 있는 리포트 구분값(report reference) 처리와 첫 리포트 바이트 로그도 함께 옮긴다.
-///   **새로 설계하지 말 것** — 실기기에서 검증된 코드다.
+/// 이식 원본: sojubada/Mouse4tvOS `AGENT_GUIDE.md` §6(Swift 클라이언트)·§4(배선 규약)·§8(어기면 안 되는 규칙).
+/// 실기기 원본은 RD4tvOS `RDX1Mouse.m`, TV-safari `BrowserX1MouseController.m` 이다.
+/// 지침의 print 를 DiagLog 로 바꾸고, 이 앱이 이미 쓰던 공개 창구(shared·speed·stateText·start)를 유지했다.
 ///
-/// 지켜야 할 규칙(어기면 메인이 밀려 클릭이 몰린다)
-///  1. CBCentralManager 는 전용 직렬 큐에서 돈다. 메인 큐 금지.
-///  2. 이동은 블루투스 큐에서 합산하고, 메인에는 대기 전달이 없을 때만 넘긴다.
-///  3. 합산값 보호는 os_unfair_lock. dispatch_sync 금지(두 큐가 서로를 기다리지 않게).
-///  4. 버튼·휠 전에 대기 중인 이동을 먼저 비운다.
-///  5. 백그라운드로 가면 연결을 놓고, 활성 복귀 시 다시 잡는다. willResignActive 로는 놓지 않는다.
-///  6. 화면 끝 자동 스크롤 없음(마우스는 손 떼는 이벤트가 없다).
+/// 규칙(§8 — 실제로 터진 버그만 담았다)
+///  1. CBCentralManager 는 전용 직렬 큐. 메인 큐 금지(14초·34초 멈춤 뒤 클릭 몰림).
+///  2. 이동은 블루투스 큐에서 합산, os_unfair_lock 으로 보호. dispatch_sync 금지.
+///  3. 버튼·휠 **직전에** 대기 이동을 비운다 — 같은 메인 큐 블록 안에서.
+///  4. 가속은 리포트 단위로 합산 **전에**. 기본 속도 0.4.
+///  5. 백그라운드에서 연결을 놓는다(didEnterBackground — willResignActive 아님).
+///  6. 끊기면 재스캔하지 않고 같은 기기에 연결을 걸어 둔다.
+///  7. 0x2908(Report Reference)을 읽어 두 Report 특성을 가른다 — Data·NSNumber 양쪽 처리.
+///  8. 로그를 #if DEBUG 로 감싸지 않는다.
+/// 애플TV 블루투스 설정에 중계기가 **안 보이는 것이 정상**이다(HID 서비스를 광고하지 않는다).
 final class X1MouseController: NSObject {
     static let shared = X1MouseController()
 
+    private enum UUIDs {
+        static let service   = CBUUID(string: "2B080000-BDB5-F6EB-24AE-9D6AB282AB63")
+        static let proto     = "2A4E"
+        static let report    = "2A4D"
+        static let reportRef = "2908"
+    }
+
     // MARK: 설정
 
-    /// 1679 는 1800 DPI 라 1.0 이면 너무 빠르다. Moonlight 의 나눗수 2.5 와 같은 값.
+    /// 1800 DPI 기준 0.4 가 맞다(Moonlight 의 나눗수 2.5).
     var speed: Double {
         get { UserDefaults.standard.object(forKey: "x1.speed") as? Double ?? 0.4 }
-        set { UserDefaults.standard.set(min(2.0, max(0.1, newValue)), forKey: "x1.speed")
-              DiagLog.info(.input, "x1 speed", detail: "speed=\(newValue)") }
+        set {
+            let v = min(2.0, max(0.1, (newValue * 10).rounded() / 10))
+            UserDefaults.standard.set(v, forKey: "x1.speed")
+            DiagLog.info(.input, "x1 speed", detail: "speed=\(v)")
+        }
     }
 
     var enabled: Bool {
@@ -33,34 +54,42 @@ final class X1MouseController: NSObject {
         set { UserDefaults.standard.set(newValue, forKey: "x1.enabled") }
     }
 
-    // MARK: 대리자 — 화면이 꽂는다
+    // MARK: 대리자 — 모두 메인 큐에서 불린다
 
-    /// 합산된 이동(pt). 메인 큐에서 불린다.
-    var onMove: ((CGFloat, CGFloat) -> Void)?
-    /// 버튼. button 0 왼쪽 1 오른쪽 2 가운데.
-    var onButton: ((Int, Bool) -> Void)?
-    /// 휠 노치.
+    /// 합산된 이동(pt).
+    var onMove: ((CGPoint) -> Void)?
+    /// 버튼 상태가 바뀔 때(누름·뗌 둘 다). 해석하지 않고 상태를 그대로 넘긴다(지침 §7.5).
+    var onButtons: ((X1Buttons) -> Void)?
+    /// 휠 노치(양수 = 사용자에게서 먼 쪽).
     var onWheel: ((Int) -> Void)?
+    /// 연결·끊김.
+    var onAvailable: ((Bool) -> Void)?
+
+    private(set) var stateText = "미연결"
+    var isConnected: Bool { peer?.state == .connected && xyChar != nil }
 
     // MARK: 내부
 
-    private let bleQueue = DispatchQueue(label: "x1.ble")
+    private let btq = DispatchQueue(label: "x1.mouse")                 // 규칙 1
     private var central: CBCentralManager?
-    private var peripheral: CBPeripheral?
+    private var peer: CBPeripheral?
+    private var xyChar: CBCharacteristic?
+    private var btnChar: CBCharacteristic?
 
-    private var lock = os_unfair_lock_s()
-    private var pendingDX: Double = 0
-    private var pendingDY: Double = 0
-    private var deliveryScheduled = false
+    private var accLock = os_unfair_lock_s()                            // 규칙 2
+    private var accDX: CGFloat = 0
+    private var accDY: CGFloat = 0
+    private var deliveryPending = false
 
-    private var xyReports = 0
-    private var merged = 0
-    private var buttonReports = 0
-    private var clicks = 0
-    private var distance: Double = 0
-    private var firstReportLogged = false
+    private var lastButtons: X1Buttons = []
+    private var wantScan = false
+    private var loggedFirstReport = false
+    private var observers: [NSObjectProtocol] = []
+
+    // 원인을 가를 숫자(30초마다 한 줄)
+    private var xyN = 0, btnN = 0, mergedN = 0, clicksN = 0, wheelN = 0
+    private var distance: CGFloat = 0
     private var statsTimer: Timer?
-    private(set) var stateText = "미연결"
 
     private override init() { super.init() }
 
@@ -71,187 +100,296 @@ final class X1MouseController: NSObject {
             DiagLog.info(.input, "x1 disabled", detail: "enabled=0")
             return
         }
-        central = CBCentralManager(delegate: self, queue: bleQueue)   // 규칙 1
+        guard central == nil else { return }
+        wantScan = true
+        // 복원 식별자 없음: tvOS 는 백그라운드 BLE·상태 복원이 없다.
+        central = CBCentralManager(delegate: self, queue: btq)
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(didEnterBackground),
-                       name: UIApplication.didEnterBackgroundNotification, object: nil)
-        nc.addObserver(self, selector: #selector(didBecomeActive),
-                       name: UIApplication.didBecomeActiveNotification, object: nil)
+        observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                        object: nil, queue: .main) { [weak self] _ in
+            self?.releaseLink()                                         // 규칙 5
+        })
+        observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                        object: nil, queue: .main) { [weak self] _ in
+            self?.reacquire()
+        })
         statsTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             self?.logStats()
         }
         DiagLog.info(.input, "x1 start", detail: "speed=\(speed)")
     }
 
-    /// 규칙 5 — 백그라운드에서 연결을 놓는다. 안 그러면 Moonlight·브라우저가 중계기를 못 찾는다.
-    @objc private func didEnterBackground() {
-        bleQueue.async {
-            if let p = self.peripheral { self.central?.cancelPeripheralConnection(p) }
-            self.stateText = "백그라운드"
+    private func setState(_ s: String) {
+        DispatchQueue.main.async { self.stateText = s }
+    }
+
+    private func releaseLink() {
+        btq.async {
+            guard let central = self.central else { return }
+            if central.isScanning { central.stopScan() }
+            if let p = self.peer { central.cancelPeripheralConnection(p) }
+            self.setState("백그라운드")
             DiagLog.info(.input, "x1 release", detail: "reason=background")
         }
     }
 
-    @objc private func didBecomeActive() {
-        bleQueue.async {
-            guard let p = self.peripheral else { self.scan(); return }
-            self.central?.connect(p, options: nil)           // 규칙: 걸어 둔다(타임아웃 없음)
-            DiagLog.info(.input, "x1 reconnect", detail: "reason=active")
+    private func reacquire() {
+        guard wantScan else { return }
+        btq.async {
+            if let p = self.peer, let central = self.central {
+                central.connect(p, options: nil)                       // 규칙 6
+                DiagLog.info(.input, "x1 reconnect", detail: "reason=active name=\(p.name ?? "-")")
+            } else {
+                self.scanIfPossible()
+            }
         }
     }
 
-    private func scan() {
-        guard central?.state == .poweredOn else { return }
-        // TODO(제미나이): 원본의 서비스 UUID 로 바꿘다. 전체 스캔은 배터리·성능에 좋지 않다.
-        central?.scanForPeripherals(withServices: nil, options: nil)
-        stateText = "탐색"
-        DiagLog.info(.input, "x1 scan", detail: "services=TODO")
+    // MARK: 탐색·연결 (블루투스 큐)
+
+    private func scanIfPossible() {
+        guard wantScan, let central, central.state == .poweredOn, peer == nil else { return }
+        let known = central.retrieveConnectedPeripherals(withServices: [UUIDs.service])
+        if let first = known.first {
+            DiagLog.info(.input, "x1 known peripheral", detail: "name=\(first.name ?? "-")")
+            connect(first)
+            return
+        }
+        central.scanForPeripherals(withServices: [UUIDs.service],
+                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        setState("탐색")
+        DiagLog.info(.input, "x1 scan", detail: "service=\(UUIDs.service.uuidString)")
     }
 
-    // MARK: 리포트 → 입력 (규칙 2·3·4)
-
-    /// 중계기에서 온 원본 바이트. **블루투스 큐에서만** 불린다.
-    private func handle(report: Data) {
-        if !firstReportLogged {
-            firstReportLogged = true
-            DiagLog.info(.input, "x1 first report", detail: DiagLog.safeBlob(report, head: 12))
-        }
-
-        // TODO(제미나이): 원본 BrowserX1MouseController.m 의 파싱을 그대로 옮긴다.
-        guard let r = Self.parse(report: report) else { return }
-
-        if r.dx != 0 || r.dy != 0 {
-            xyReports += 1
-            // 가속은 리포트 하나 단위로, 합산 **전에** 적용한다.
-            let d = max(abs(Double(r.dx)), abs(Double(r.dy)))
-            let gain = speed * min(3.0, 1 + 0.06 * max(0, d - 3))
-            accumulate(dx: Double(r.dx) * gain, dy: Double(r.dy) * gain)
-            distance += d
-        }
-
-        if let btn = r.button {
-            flushPendingMoveNow()        // 규칙 4 — 클릭이 커서가 보이는 자리에서 일어나게
-            buttonReports += 1
-            if btn.pressed { clicks += 1 }
-            DispatchQueue.main.async { self.onButton?(btn.index, btn.pressed) }
-        }
-
-        if r.wheel != 0 {
-            flushPendingMoveNow()        // 규칙 4
-            let notches = r.wheel
-            DispatchQueue.main.async { self.onWheel?(notches) }
-        }
+    private func connect(_ p: CBPeripheral) {
+        guard let central else { return }
+        if central.isScanning { central.stopScan() }
+        peer = p
+        p.delegate = self
+        central.connect(p, options: nil)          // 대기 연결, 타임아웃 없음 — 중계기를 켜는 순간 붙는다
+        setState("연결 중")
     }
 
-    private func accumulate(dx: Double, dy: Double) {
-        os_unfair_lock_lock(&lock)       // 규칙 3
-        pendingDX += dx
-        pendingDY += dy
-        let needSchedule = !deliveryScheduled
-        if needSchedule { deliveryScheduled = true } else { merged += 1 }
-        os_unfair_lock_unlock(&lock)
+    // MARK: 합산·전달 (규칙 2·3·4)
 
-        guard needSchedule else { return }   // 규칙 2 — 대기 전달이 있으면 합산만 한다
-        DispatchQueue.main.async { self.deliverPendingMove() }
+    /// 가속은 리포트 하나 단위로, 합산 **전에** 적용한다.
+    private func applyRaw(dx: Int16, dy: Int16) {
+        let fx = CGFloat(dx), fy = CGFloat(dy)
+        let mag = (fx * fx + fy * fy).squareRoot()
+        let gain = CGFloat(speed) * min(3.0, 1.0 + 0.06 * max(0.0, mag - 3.0))
+        distance += mag
+        var schedule = false
+        os_unfair_lock_lock(&accLock)
+        accDX += fx * gain
+        accDY += fy * gain
+        if !deliveryPending { deliveryPending = true; schedule = true } else { mergedN += 1 }
+        os_unfair_lock_unlock(&accLock)
+        guard schedule else { return }
+        DispatchQueue.main.async { [weak self] in self?.drainOnMain() }
     }
 
-    private func deliverPendingMove() {
-        os_unfair_lock_lock(&lock)
-        let dx = pendingDX, dy = pendingDY
-        pendingDX = 0; pendingDY = 0
-        deliveryScheduled = false
-        os_unfair_lock_unlock(&lock)
-        guard dx != 0 || dy != 0 else { return }
-        onMove?(CGFloat(dx), CGFloat(dy))
+    /// 메인 큐 전용.
+    private func drainOnMain() {
+        os_unfair_lock_lock(&accLock)
+        let delta = CGPoint(x: accDX, y: accDY)
+        accDX = 0; accDY = 0
+        deliveryPending = false
+        os_unfair_lock_unlock(&accLock)
+        guard delta.x != 0 || delta.y != 0 else { return }
+        onMove?(delta)
     }
 
-    /// 버튼·휠 직전에 부른다. 블루투스 큐에서 불리므로 메인을 기다리지 않는다(dispatch_sync 금지).
-    private func flushPendingMoveNow() {
-        os_unfair_lock_lock(&lock)
-        let has = pendingDX != 0 || pendingDY != 0
-        os_unfair_lock_unlock(&lock)
-        guard has else { return }
-        DispatchQueue.main.async { self.deliverPendingMove() }
+    private func notify(available: Bool) {
+        DispatchQueue.main.async { [weak self] in self?.onAvailable?(available) }
+    }
+
+    /// 12비트 부호 확장.
+    static func sx12(_ v: UInt16) -> Int16 {
+        let m = v & 0x0FFF
+        return (m & 0x0800) != 0 ? Int16(bitPattern: m | 0xF000) : Int16(m)
     }
 
     private func logStats() {
-        // merged 가 0 이면 메인이 여유 있다는 뜻이고, 크면 메인이 밀리고 있다는 뜻이다 — 숫자로 판정한다.
-        DiagLog.info(.input, "x1 stats",
-                     detail: "xy=\(xyReports) merged=\(merged) buttons=\(buttonReports) clicks=\(clicks) "
-                           + "dist=\(Int(distance)) speed=\(speed) state=\(stateText)")
-    }
-
-    // MARK: 파싱 (이식 대상)
-
-    struct Report { var dx: Int16 = 0; var dy: Int16 = 0; var wheel: Int = 0
-                    var button: (index: Int, pressed: Bool)? }
-
-    /// TODO(제미나이): 원본의 리포트 형식을 그대로 옮긴다. 아래는 자리만 잡아 둔 것이며
-    /// 실제 바이트 배치는 **원본 코드와 기기 로그(`x1 first report`)로 확인**한다.
-    static func parse(report: Data) -> Report? {
-        guard report.count >= 3 else { return nil }
-        return nil
+        // merged 가 0 에 가까우면 메인이 여유 있고, 크면 메인이 밀린다 — 숫자로 판정한다.
+        let parts = ["xy=\(xyN)", "merged=\(mergedN)", "buttons=\(btnN)", "clicks=\(clicksN)",
+                     "wheel=\(wheelN)", "dist=\(Int(distance))", "speed=\(speed)", "state=\(stateText)"]
+        DiagLog.info(.input, "x1 stats", detail: parts.joined(separator: " "))
     }
 }
 
-// MARK: - CBCentralManagerDelegate
+// MARK: - CBCentralManagerDelegate (블루투스 큐)
 
 extension X1MouseController: CBCentralManagerDelegate {
-    func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        DiagLog.info(.input, "x1 state", detail: "state=\(central.state.rawValue)")
-        if central.state == .poweredOn { scan() } else { stateText = "블루투스 꺼짐" }
+
+    func centralManagerDidUpdateState(_ c: CBCentralManager) {
+        DiagLog.info(.input, "x1 state", detail: "state=\(c.state.rawValue)")
+        if c.state == .poweredOn {
+            scanIfPossible()
+        } else {
+            setState("블루투스 꺼짐")
+            notify(available: false)
+        }
     }
 
-    func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral,
+    func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        // TODO(제미나이): 원본의 후보 판정(candidate) 조건을 옮긴다. 이름·서비스로 가른다.
-        DiagLog.debug(.input, "x1 candidate",
-                      detail: "name=\(p.name ?? "-") rssi=\(RSSI.intValue)")
+        // 서비스 UUID 로 걸러 스캔했으므로 찾은 것이 곧 중계기다.
+        DiagLog.info(.input, "x1 found", detail: "name=\(p.name ?? "-") rssi=\(RSSI.intValue)")
+        connect(p)
     }
 
-    func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
-        peripheral = p
-        p.delegate = self
-        stateText = "연결"
-        central.stopScan()
-        p.discoverServices(nil)
+    func centralManager(_ c: CBCentralManager, didConnect p: CBPeripheral) {
+        loggedFirstReport = false
+        setState("연결")
         DiagLog.info(.input, "x1 connect", detail: "name=\(p.name ?? "-")")
+        p.discoverServices([UUIDs.service])
     }
 
-    func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
-        stateText = "연결 실패"
-        DiagLog.warn(.input, "x1 connect failed", detail: "name=\(p.name ?? "-")")
-        // 연결 실패에만 2초 뒤 재스캔한다.
-        bleQueue.asyncAfter(deadline: .now() + 2) { self.scan() }
+    func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
+        DiagLog.warn(.input, "x1 connect failed",
+                     detail: "name=\(p.name ?? "-") err=\(error?.localizedDescription ?? "-")")
+        peer = nil
+        setState("연결 실패")
+        btq.asyncAfter(deadline: .now() + 2) { self.scanIfPossible() }
     }
 
-    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
-        stateText = "끊김(대기 연결)"
-        // 끊기면 같은 장치에 걸어 둔다(X1Kit 방식, 타임아웃 없음). 재스캔보다 빨리 붙는다.
-        central.connect(p, options: nil)
-        DiagLog.warn(.input, "x1 reconnect pending", detail: "name=\(p.name ?? "-")")
+    func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+        DiagLog.warn(.input, "x1 disconnected",
+                     detail: "xy=\(xyN) buttons=\(btnN) err=\(error?.localizedDescription ?? "-")")
+        xyChar = nil; btnChar = nil
+        notify(available: false)
+        if wantScan {
+            peer = p                                   // 규칙 6 — 재스캔 대신 걸어 둔다
+            p.delegate = self
+            c.connect(p, options: nil)
+            setState("끊김(대기 연결)")
+        } else {
+            peer = nil
+            setState("미연결")
+        }
     }
 }
 
-// MARK: - CBPeripheralDelegate
+// MARK: - CBPeripheralDelegate (블루투스 큐)
 
 extension X1MouseController: CBPeripheralDelegate {
+
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
-        for s in p.services ?? [] { p.discoverCharacteristics(nil, for: s) }
+        if let error {
+            DiagLog.error(.input, "x1 service discovery", error: error)
+            return
+        }
         DiagLog.info(.input, "x1 services", detail: "n=\(p.services?.count ?? 0)")
+        p.services?.forEach { p.discoverCharacteristics(nil, for: $0) }
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
-        // TODO(제미나이): 원본에서 리포트 특성과 리포트 구분값(report reference)을 고르는 부분을 옮긴다.
-        for c in s.characteristics ?? [] where c.properties.contains(.notify) {
-            p.setNotifyValue(true, for: c)
+        if let error {
+            DiagLog.error(.input, "x1 characteristic discovery", error: error)
+            return
+        }
+        var reports = 0
+        for c in s.characteristics ?? [] {
+            let u = c.uuid.uuidString.uppercased()
+            if u.hasPrefix(UUIDs.proto) {
+                p.writeValue(Data([0x00]), for: c, type: .withResponse)   // Boot Protocol
+            } else if u.hasPrefix(UUIDs.report) {
+                reports += 1
+                p.discoverDescriptors(for: c)   // 두 Report 가 UUID 가 같다 — 0x2908 로 가른다(규칙 7)
+            }
         }
         DiagLog.info(.input, "x1 characteristics",
-                     detail: "service=\(s.uuid.uuidString) n=\(s.characteristics?.count ?? 0)")
+                     detail: "n=\(s.characteristics?.count ?? 0) reports=\(reports)")
+    }
+
+    func peripheral(_ p: CBPeripheral, didDiscoverDescriptorsFor c: CBCharacteristic, error: Error?) {
+        if let error {
+            DiagLog.error(.input, "x1 descriptor discovery", error: error)
+            return
+        }
+        for d in c.descriptors ?? [] where d.uuid.uuidString.uppercased().hasPrefix(UUIDs.reportRef) {
+            p.readValue(for: d)
+        }
+    }
+
+    func peripheral(_ p: CBPeripheral, didUpdateValueFor d: CBDescriptor, error: Error?) {
+        if let error {
+            DiagLog.error(.input, "x1 report-ref read", error: error)
+            return
+        }
+        // 0x2908 은 OS 판에 따라 Data 로도, NSNumber 로도 온다(규칙 7).
+        var bytes: [UInt8] = []
+        if let data = d.value as? Data {
+            bytes = Array(data)
+        } else if let n = d.value as? NSNumber {
+            let v = n.uint16Value
+            bytes = [UInt8(v & 0xFF), UInt8(v >> 8)]
+        }
+        guard bytes.count >= 2, let c = d.characteristic else { return }
+        DiagLog.info(.input, "x1 report ref", detail: String(format: "id=%02x type=%02x", bytes[0], bytes[1]))
+
+        switch bytes[0] {
+        case 0x02: xyChar = c; p.setNotifyValue(true, for: c)
+        case 0x01: btnChar = c; p.setNotifyValue(true, for: c)
+        default:
+            DiagLog.warn(.input, "x1 unknown report-ref", detail: String(format: "id=%02x", bytes[0]))
+            return
+        }
+        if xyChar != nil {
+            setState("연결")
+            notify(available: true)
+        }
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
-        guard let d = c.value else { return }
-        handle(report: d)                 // 블루투스 큐에서 처리된다
+        guard error == nil, let data = c.value, !data.isEmpty else { return }
+        let b = Array(data)
+
+        if !loggedFirstReport {
+            loggedFirstReport = true
+            let hex = b.prefix(8).map { String(format: "%02x", $0) }.joined()
+            DiagLog.info(.input, "x1 first report", detail: "len=\(b.count) bytes=\(hex)")
+        }
+
+        if c === xyChar {
+            guard b.count >= 3 else { return }
+            xyN += 1
+            applyRaw(dx: Self.sx12(UInt16(b[0]) | (UInt16(b[1] & 0x0F) << 8)),
+                     dy: Self.sx12((UInt16(b[2]) << 4) | (UInt16(b[1]) >> 4)))
+            return
+        }
+
+        guard c === btnChar else { return }
+        btnN += 1
+        var m: X1Buttons = []
+        if b[0] & 0x01 != 0 { m.insert(.left) }
+        if b[0] & 0x02 != 0 { m.insert(.right) }
+        if b[0] & 0x04 != 0 { m.insert(.middle) }
+
+        var wheel = 0
+        if b.count >= 5 {
+            let rx = Self.sx12(UInt16(b[1]) | (UInt16(b[2] & 0x0F) << 8))
+            let ry = Self.sx12((UInt16(b[3]) << 4) | (UInt16(b[2]) >> 4))
+            if rx != 0 || ry != 0 { applyRaw(dx: rx, dy: ry) }
+            wheel = Int(Int8(bitPattern: b[4]))
+        } else if b.count >= 2 {
+            wheel = Int(Int8(bitPattern: b[1]))
+        }
+
+        let changed = (m != lastButtons)
+        if changed {
+            if !m.subtracting(lastButtons).isEmpty { clicksN += 1 }
+            lastButtons = m
+        }
+        if wheel != 0 { wheelN += 1 }
+        guard changed || wheel != 0 else { return }
+
+        // 규칙 3 — 이동을 먼저 비우고, 같은 블록에서 버튼·휠을 넘긴다.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.drainOnMain()
+            if changed { self.onButtons?(m) }
+            if wheel != 0 { self.onWheel?(wheel) }
+        }
     }
 }

@@ -21,6 +21,17 @@ public final class DocumentViewerViewController: GCEventViewController {
     private var activeToggleActionIDs: Set<String> = ["PG-19.fitPage", "VW-05"]
     private var isEngineEditing = false
 
+    /// 리모컨 조작 대상. false(문서) = 좌우 쪽 넘김·상하 스크롤, true(리본) = 포커스 엔진이 기능키 사이를 옮긴다.
+    /// 둘을 가르지 않으면 리모컨 좌우 한 번에 리본 탭 이동과 쪽 넘김이 **같이** 일어난다(2026-12-10 실기기).
+    /// 마우스·키보드의 포커스 요청은 모드와 무관하게 통과한다(FocusDriver.isRequesting).
+    private var ribbonMode = false {
+        didSet {
+            guard ribbonMode != oldValue else { return }
+            DiagLog.info(.input, "viewer mode", detail: "mode=\(ribbonMode ? "ribbon" : "document")")
+            updateStatus()
+        }
+    }
+
     private let statusBar = UIView()
     private let statusLabel = UILabel()
     private let readOnlyLabel = UILabel()
@@ -267,48 +278,60 @@ public final class DocumentViewerViewController: GCEventViewController {
         var line = "\(fileURL.lastPathComponent) · 쪽 \(page)/\(totalPages)"
             + " · \(documentFormat.rawValue.uppercased()) · \(footprint)MB"
         if let note { line += " · \(note)" }
+        line += ribbonMode ? " · [리본] Menu·Esc=문서로" : " · [문서] ▶︎·Tab=리본"
         statusLabel.text = line
         readOnlyLabel.text = documentFormat.readOnlyBannerText
     }
 
-    // MARK: - 리모컨·키보드
+    // MARK: - 리모컨
+    //
+    // 키보드는 여기로 오지 않는다 — AppApplication 이 맨 앞에서 KeyRouter 로 보내고,
+    // 이 화면의 handleKey(KeyCommandTarget)가 받는다. 여기는 리모컨 누름(press.key == nil)만 온다.
 
-    public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var handled = false
-        for press in presses {
-            if let key = press.key {
-                handled = handle(key) || handled
-                continue
-            }
-            switch press.type {
-            case .leftArrow:  load(page: page == 1 ? 1 : page - 1); handled = true
-            case .rightArrow: load(page: page + 1); handled = true
-            case .upArrow:    canvas.scrollBy(dx: 0, dy: -160); handled = true
-            case .downArrow:  canvas.scrollBy(dx: 0, dy: 160); handled = true
-            case .menu:       dismiss(animated: true); handled = true
-            default:          break
-            }
-        }
-        if !handled { super.pressesBegan(presses, with: event) }
+    /// 문서 모드에서는 포커스 엔진이 리본 사이를 움직이지 못하게 막는다(마우스·키보드 요청은 통과).
+    public override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+        ribbonMode || FocusDriver.shared.isRequesting
     }
 
-    private func handle(_ key: UIKey) -> Bool {
-        let command = key.modifierFlags.contains(.command)
-        switch key.keyCode {
-        case .keyboardPageUp:              load(page: page == 1 ? 1 : page - 1); return true
-        case .keyboardPageDown:            load(page: page + 1); return true
-        case .keyboardEqualSign where command: canvas.stepZoom(delta: 0.25); return true
-        case .keyboardHyphen where command:    canvas.stepZoom(delta: -0.25); return true
-        case .keyboard0 where command:     canvas.setFitMode(.fitPage); return true
-        case .keyboard9 where command:     canvas.setFitMode(.fitWidth); return true
-        case .keyboardD where command:
-            canvas.setNightMode(!canvas.isNightMode)
-            toggle("VW-06", on: canvas.isNightMode)
-            refreshRibbon()
-            return true
-        case .keyboardW where command:     dismiss(animated: true); return true
-        default:                           return false
+    public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var passToSystem: Set<UIPress> = []
+        for press in presses where press.key == nil {
+            switch (ribbonMode, press.type) {
+            case (_, .playPause):
+                setRibbonMode(!ribbonMode)
+            case (true, .menu):
+                setRibbonMode(false)
+            case (true, _):
+                passToSystem.insert(press)               // 리본: 방향·선택은 포커스 엔진의 몫
+            case (false, .leftArrow):  goToPage(page == 1 ? 1 : page - 1)
+            case (false, .rightArrow): goToPage(page + 1)
+            case (false, .upArrow):    canvas.scrollBy(dx: 0, dy: -160)
+            case (false, .downArrow):  canvas.scrollBy(dx: 0, dy: 160)
+            case (false, .menu):       dismiss(animated: true)
+            case (false, .select):     setRibbonMode(true)   // 문서에서 누르면 리본으로
+            default:                   passToSystem.insert(press)
+            }
         }
+        if !passToSystem.isEmpty { super.pressesBegan(passToSystem, with: event) }
+    }
+
+    public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        // 리본 모드의 방향·선택만 시스템에 넘긴 짝을 맞춘다.
+        let pass = presses.filter { $0.key == nil && ribbonMode && $0.type != .menu && $0.type != .playPause }
+        if !pass.isEmpty { super.pressesEnded(pass, with: event) }
+    }
+
+    private func setRibbonMode(_ on: Bool) {
+        ribbonMode = on
+        if on, FocusDriver.shared.focusedView == nil || !(FocusDriver.shared.focusedView?.isDescendant(of: ribbon) ?? false) {
+            FocusDriver.shared.moveFocusSequential(forward: true)
+        }
+    }
+
+    private func goToPage(_ p: UInt32) {
+        let target = min(max(1, p), totalPages)
+        guard target != page || canvas.currentPage == nil else { return }
+        load(page: target)
     }
 
     // MARK: - 마우스 (X1 중계기)
@@ -367,5 +390,78 @@ public final class DocumentViewerViewController: GCEventViewController {
         pipeline.measureFootprint(pages: pages, scale: renderScale, onPage: { [weak self] page, mb in
             self?.updateStatus(note: "메모리 측정 \(page)/\(pages.count) · \(Int(mb))MB")
         }, completion: completion)
+    }
+}
+
+// MARK: - 키보드 (AppKeyboard 가 준다)
+
+extension DocumentViewerViewController: KeyCommandTarget {
+    func handleKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
+        let command = modifiers.contains(.command)
+        if ribbonMode {
+            // 리본에서는 방향·Return 을 기본 탐색(FocusDriver)에 맡긴다. 나가는 키만 받는다.
+            switch code {
+            case HIDKey.escape: setRibbonMode(false); return true
+            case HIDKey.tab where modifiers.isEmpty: setRibbonMode(false); return true
+            default: return false
+            }
+        }
+        switch code {
+        case HIDKey.left where !command:  goToPage(page == 1 ? 1 : page - 1)
+        case HIDKey.right where !command: goToPage(page + 1)
+        case HIDKey.up:                   canvas.scrollBy(dx: 0, dy: -160)
+        case HIDKey.down:                 canvas.scrollBy(dx: 0, dy: 160)
+        case HIDKey.pageUp:               goToPage(page == 1 ? 1 : page - 1)
+        case HIDKey.pageDown, HIDKey.space: goToPage(page + 1)
+        case HIDKey.home:                 goToPage(1)
+        case HIDKey.end:                  goToPage(totalPages)
+        case HIDKey.tab:                  setRibbonMode(true)
+        case HIDKey.escape:               dismiss(animated: true)
+        case HIDKey.equal where command:  canvas.stepZoom(delta: 0.25)
+        case HIDKey.minus where command:  canvas.stepZoom(delta: -0.25)
+        case HIDKey.zero where command:   canvas.setFitMode(.fitPage)
+        case HIDKey.nine where command:   canvas.setFitMode(.fitWidth)
+        case HIDKey.d where command:
+            canvas.setNightMode(!canvas.isNightMode)
+            toggle("VW-06", on: canvas.isNightMode)
+            refreshRibbon()
+        case HIDKey.w where command:      dismiss(animated: true)
+        default:                          return false
+        }
+        return true
+    }
+}
+
+// MARK: - 마우스 (PointerController 가 준다)
+
+extension DocumentViewerViewController: PointerContentTarget {
+    private func canvasPoint(_ windowPoint: CGPoint) -> CGPoint {
+        canvas.convert(windowPoint, from: nil)
+    }
+
+    func pointerContentContains(_ windowPoint: CGPoint) -> Bool {
+        canvas.bounds.contains(canvasPoint(windowPoint))
+    }
+
+    func pointerDown(at windowPoint: CGPoint) {
+        ribbonMode = false               // 문서를 누르면 문서 모드
+        mouseDown(atCanvasPoint: canvasPoint(windowPoint))
+    }
+
+    func pointerDrag(to windowPoint: CGPoint) {
+        mouseDragged(toCanvasPoint: canvasPoint(windowPoint))
+    }
+
+    func pointerUp(at windowPoint: CGPoint) {
+        mouseUp()
+    }
+
+    func pointerWheel(_ notches: Int, at windowPoint: CGPoint) {
+        // 양수 = 사용자에게서 먼 쪽 = 위로 스크롤.
+        canvas.scrollBy(dx: 0, dy: CGFloat(-notches) * 120)
+    }
+
+    func pointerSecondary(at windowPoint: CGPoint) -> Bool {
+        false                            // 오른쪽 클릭 = 기본(뒤로 = 문서 닫기)
     }
 }

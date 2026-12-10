@@ -17,21 +17,6 @@ class GCEventHostViewController: GCEventViewController {
         DiagLog.info(.input, "raw mode", detail: "on=\(on ? 1 : 0) path=\(KeyRouter.shared.activePath)")
     }
 
-    // MARK: 경로 2 — UIPress
-
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var handled = false
-        for p in presses where KeyRouter.shared.handleUIPress(p, phase: .began) { handled = true }
-        if !handled { super.pressesBegan(presses, with: event) }
-    }
-
-    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var handled = false
-        for p in presses where KeyRouter.shared.handleUIPress(p, phase: .ended) { handled = true }
-        if !handled { super.pressesEnded(presses, with: event) }
-    }
-
-    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        super.pressesCancelled(presses, with: event)
-    }
+    // 키보드 누름(UIPress)은 AppApplication.sendEvent 가 맨 앞에서 KeyRouter 로 보낸다.
+    // 여기서 다시 보내면 탐침에 두 번 찍힌다 — 그래서 재정의하지 않는다.
 }

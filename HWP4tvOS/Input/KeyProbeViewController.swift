@@ -190,3 +190,11 @@ final class KeyProbeViewController: GCEventHostViewController {
         144: "Lang1(한/영)", 145: "Lang2(한자)",
     ]
 }
+
+// 탐침 화면은 키를 기록만 한다. 앱 전체 탐색(방향키 포커스 이동·Return 실행)이 끼어들지 않게
+// Esc 말고는 모두 받아 둔다. Esc 는 기본 처리(뒤로)로 넘겨 화면을 나갈 수 있게 한다.
+extension KeyProbeViewController: KeyCommandTarget {
+    func handleKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
+        code != HIDKey.escape
+    }
+}

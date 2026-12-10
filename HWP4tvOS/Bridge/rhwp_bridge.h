@@ -39,4 +39,9 @@ char *rhwp_string_free(char *s);
 }
 #endif
 
+/* Swift 가 잡을 수 없는 ObjC 예외 막이(UIAlertAction handler 꺼내기). */
+#ifdef __OBJC__
+#import "HWPObjCSafe.h"
+#endif
+
 #endif /* RHWP_BRIDGE_H */
