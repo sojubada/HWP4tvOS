@@ -23,6 +23,7 @@ enum HIDKey {
     static let right = 79, left = 80, down = 81, up = 82
     static let keypadEnter = 88
     static let capsLock = 57, lang1 = 144, rightAlt = 230, leftAlt = 226
+    static let s = 22, f = 9, g = 10, h = 11, f3 = 60
     static let a = 4, d = 7, w = 26, zero = 39, nine = 38, minus = 45, equal = 46
 }
 
@@ -48,13 +49,17 @@ enum AppKeyboard {
             if UIResponder.isTextInputActive { return false }
             guard down else {
                 if code == repeatCode { stopRepeat() }
-                if (code == HIDKey.rightAlt || code == HIDKey.leftAlt), lonelyAlt == code {
+                if lonelyAlt == code {
                     lonelyAlt = nil
-                    route(code: HIDKey.lang1, modifiers: [])     // 한/영 전환으로 넘긴다
+                    // 키보드 설정 화면은 그 키 자체를 기록해야 하므로 바꿔 넘기지 않는다.
+                    if !(FocusDriver.shared.topController is KeyboardSetupViewController) {
+                        route(code: HIDKey.lang1, modifiers: [])  // 한/영 전환으로 넘긴다
+                    }
                 }
                 return true                                       // 뗌은 삼킨다(처리는 누름에서)
             }
-            lonelyAlt = (code == HIDKey.rightAlt) ? code : nil
+            // 한/영으로 쓰는 수식키(키보드 설정에서 기억, 기본 오른쪽 Alt)를 홀로 눌렀는지 본다.
+            lonelyAlt = KeyboardProfileStore.shared.isLonelyToggleModifier(code) ? code : nil
             stopRepeat()                                          // 다른 키를 누르면 되풀이를 멈춘다
             let handled = route(code: code, modifiers: mods)
             if handled, repeatable.contains(code) { startRepeat(code: code, modifiers: mods) }

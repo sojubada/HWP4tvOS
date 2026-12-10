@@ -25,6 +25,7 @@ public final class DocumentEditor {
         public let info: RhwpInfoResult?
         public let error: Error?
         public let ms: Int
+        public var note: String? = nil
     }
 
     /// 메인 큐에서 부른다.
@@ -124,6 +125,46 @@ public final class DocumentEditor {
         enqueue(.paste(text))
     }
 
+    // MARK: 4단계 — 글자·문단 모양, 찾기·바꾸기
+
+    public enum CharToggle: String { case bold, italic, underline, strikethrough }
+
+    /// 굵게 등 켜기/끄기. 선택 첫 글자의 모양을 읽어 반대로 입힌다(한글 워드프로세서와 같은 규칙).
+    public func toggle(_ key: CharToggle) { finishComposition(); enqueue(.toggleChar(key)) }
+    /// 글자 크기를 pt 단위로 키우고 줄인다.
+    public func stepFontSize(_ deltaPt: Int) { finishComposition(); enqueue(.fontSize(deltaPt: deltaPt)) }
+    /// "#RRGGBB"
+    public func setTextColor(_ hex: String) {
+        finishComposition()
+        enqueue(.charFormat(#"{"textColor":"\#(hex)"}"#))
+    }
+    /// left · center · right · justify
+    public func align(_ value: String) {
+        finishComposition()
+        enqueue(.paraFormat(#"{"alignment":"\#(value)"}"#))
+    }
+
+    public private(set) var lastQuery: String?
+    public func find(_ query: String, forward: Bool = true) {
+        guard !query.isEmpty else { return }
+        lastQuery = query
+        finishComposition()
+        enqueue(.find(query, forward: forward))
+    }
+    /// 지금 선택이 찾은 글이면 바꾸고 다음을 찾는다. 아니면 다음을 찾기만 한다.
+    public func replaceNext(_ query: String, with text: String) {
+        guard !query.isEmpty else { return }
+        lastQuery = query
+        finishComposition()
+        enqueue(.replaceNext(query, with: text))
+    }
+    public func replaceAll(_ query: String, with text: String) {
+        guard !query.isEmpty else { return }
+        lastQuery = query
+        finishComposition()
+        enqueue(.replaceAll(query, with: text))
+    }
+
     /// 조합 중인 글자를 굳힌다(다른 키·클릭·화면 닫기 전에).
     public func finishComposition() {
         guard composer.isComposing else { return }
@@ -145,6 +186,13 @@ public final class DocumentEditor {
         case vertical(up: Bool, extend: Bool)
         case undo, redo
         case copy(cut: Bool)
+        case toggleChar(CharToggle)
+        case fontSize(deltaPt: Int)
+        case charFormat(String)
+        case paraFormat(String)
+        case find(String, forward: Bool)
+        case replaceNext(String, with: String)
+        case replaceAll(String, with: String)
 
         var name: String {
             switch self {
@@ -158,6 +206,13 @@ public final class DocumentEditor {
             case .undo: return "undo"
             case .redo: return "redo"
             case .copy(let cut): return cut ? "cut" : "copy"
+            case .toggleChar(let k): return "toggle.\(k.rawValue)"
+            case .fontSize: return "fontSize"
+            case .charFormat: return "charFormat"
+            case .paraFormat: return "paraFormat"
+            case .find: return "find"
+            case .replaceNext: return "replaceNext"
+            case .replaceAll: return "replaceAll"
             }
         }
     }
@@ -176,6 +231,8 @@ public final class DocumentEditor {
     private struct EngineResult {
         var outcome: RhwpEditOutcome?
         var copied: String?
+        /// 찾기·바꾸기 결과를 상태줄에 보일 말.
+        var note: String?
     }
 
     private func enqueue(_ intent: Intent) {
@@ -203,7 +260,9 @@ public final class DocumentEditor {
             }
             let update = try DocumentEditor.describe(intent, result: result, session: session,
                                            state: state, started: started, traceId: traceId)
-            return (update, result.copied)
+            var withNote = update
+            withNote.note = result.note
+            return (withNote, result.copied)
         }, completion: { [weak self] result in
             guard let self else { return }
             switch result {
@@ -369,6 +428,130 @@ public final class DocumentEditor {
             var result = r.outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
             result.copied = r.payload.plainText
             return result
+
+        case .toggleChar, .fontSize, .charFormat, .paraFormat, .find, .replaceNext, .replaceAll:
+            // 찾기·바꾸기는 캐럿이 없어도 된다 — 문서 처음에서 시작한다.
+            if state.desired == nil, state.synced == nil {
+                switch intent {
+                case .find, .replaceNext, .replaceAll:
+                    state.desired = RhwpTextSelection(caretAt: RhwpTextPosition())
+                default: break
+                }
+            }
+            try ensureEditing()
+            _ = try commitComposition()
+            state.preferredX = nil
+            return try runStage4(intent, session: session, state: state, traceId: traceId, adopt: adopt)
+        }
+    }
+
+    /// 선택의 앞쪽 끝과 뒤쪽 끝(문단·글자 순).
+    private static func ordered(_ s: RhwpTextSelection) -> (RhwpTextPosition, RhwpTextPosition) {
+        (s.anchor.paragraph, s.anchor.scalarOffset) <= (s.focus.paragraph, s.focus.scalarOffset)
+            ? (s.anchor, s.focus) : (s.focus, s.anchor)
+    }
+
+    private static func jsonEscape(_ text: String) -> String {
+        let data = (try? JSONEncoder().encode(text)) ?? Data("\"\"".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// 4단계 Intent. run 에서 넘어온다(편집 상태는 이미 맞춰져 있다).
+    private static func runStage4(_ intent: Intent, session: RhwpSession, state: EngineState,
+                                  traceId: String,
+                                  adopt: (RhwpEditOutcome) -> EngineResult) throws -> EngineResult {
+        func rev() -> UInt64 { session.lastRevision }
+        guard let current = state.synced ?? state.desired else {
+            throw RhwpError.engine(code: RhwpErrorCode.invalidArgument.rawValue,
+                                   message: "캐럿이 없습니다", op: intent.name)
+        }
+        let (start, end) = ordered(current)
+
+        func selectHit(_ hit: RhwpFindResult) throws -> RhwpEditOutcome? {
+            guard hit.found, let sec = hit.sec, let para = hit.para,
+                  let offset = hit.charOffset, let length = hit.length else { return nil }
+            let a = RhwpTextPosition(section: sec, paragraph: para, scalarOffset: offset)
+            let b = RhwpTextPosition(section: sec, paragraph: para, scalarOffset: offset + length)
+            return try session.edit(.setSelection(selection: RhwpTextSelection(anchor: a, focus: b),
+                                                  expectedRevision: rev()), traceId: traceId)
+        }
+
+        switch intent {
+        case .toggleChar(let key):
+            let props = try session.request(.hwp4CharPropertiesAt(position: start),
+                                            as: RhwpCharProperties.self, traceId: traceId)
+            let now: Bool
+            switch key {
+            case .bold: now = props.bold ?? false
+            case .italic: now = props.italic ?? false
+            case .underline: now = props.underline ?? false
+            case .strikethrough: now = props.strikethrough ?? false
+            }
+            return adopt(try session.edit(.hwp4ApplyCharFormat(props: #"{"\#(key.rawValue)":\#(!now)}"#,
+                                                               expectedRevision: rev()), traceId: traceId))
+        case .fontSize(let delta):
+            let props = try session.request(.hwp4CharPropertiesAt(position: start),
+                                            as: RhwpCharProperties.self, traceId: traceId)
+            let size = max(100, min(409_600, (props.fontSize ?? 1000) + delta * 100))
+            var r = adopt(try session.edit(.hwp4ApplyCharFormat(props: #"{"fontSize":\#(size)}"#,
+                                                                expectedRevision: rev()), traceId: traceId))
+            r.note = "글자 크기 \(size / 100)pt"
+            return r
+        case .charFormat(let props):
+            return adopt(try session.edit(.hwp4ApplyCharFormat(props: props, expectedRevision: rev()),
+                                          traceId: traceId))
+        case .paraFormat(let props):
+            return adopt(try session.edit(.hwp4ApplyParaFormat(props: props, expectedRevision: rev()),
+                                          traceId: traceId))
+        case let .find(query, forward):
+            let from = forward ? end : start
+            let hit = try session.request(.hwp4FindText(query: query, from: from, forward: forward,
+                                                        caseSensitive: false),
+                                          as: RhwpFindResult.self, traceId: traceId)
+            guard let o = try selectHit(hit) else {
+                return EngineResult(outcome: nil, copied: nil, note: "‘\(query)’ 없음")
+            }
+            var r = adopt(o)
+            r.note = "찾음 · 모두 \(hit.totalMatchCount ?? 0)곳"
+            return r
+        case let .replaceNext(query, text):
+            // 지금 선택이 바로 그 찾은 자리인가 — 선택 앞에서 다시 찾아 같은 자리·같은 길이면 맞다.
+            let here = try session.request(.hwp4FindText(query: query, from: start, forward: true,
+                                                         caseSensitive: false),
+                                           as: RhwpFindResult.self, traceId: traceId)
+            var replaced = false
+            if here.found, here.sec == start.section, here.para == start.paragraph,
+               here.charOffset == start.scalarOffset, end.paragraph == start.paragraph,
+               let length = here.length, end.scalarOffset == start.scalarOffset + length {
+                _ = try session.edit(.replaceSelection(text: text, expectedRevision: rev()), traceId: traceId)
+                replaced = true
+            }
+            let afterPosition = replaced
+                ? RhwpTextPosition(section: start.section, paragraph: start.paragraph,
+                                   scalarOffset: start.scalarOffset + UInt32(text.unicodeScalars.count))
+                : end
+            let next = try session.request(.hwp4FindText(query: query, from: afterPosition, forward: true,
+                                                         caseSensitive: false),
+                                           as: RhwpFindResult.self, traceId: traceId)
+            if let o = try selectHit(next) {
+                var r = adopt(o)
+                r.note = replaced ? "바꿈 · 다음 찾음" : "찾음 · 다시 누르면 바꿈"
+                return r
+            }
+            let o = try session.edit(.setSelection(selection: RhwpTextSelection(caretAt: afterPosition),
+                                                   expectedRevision: rev()), traceId: traceId)
+            var r = adopt(o)
+            r.note = replaced ? "바꿈 · 더 없음" : "‘\(query)’ 없음"
+            return r
+        case let .replaceAll(query, text):
+            let result = try session.request(.hwp4ReplaceAll(query: query, text: text, caseSensitive: false,
+                                                             expectedRevision: rev()),
+                                             as: RhwpReplaceAllResult.self, traceId: traceId)
+            var r = result.outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
+            r.note = "모두 바꿈 \(result.count)곳"
+            return r
+        default:
+            return EngineResult(outcome: nil, copied: nil)
         }
     }
 

@@ -368,3 +368,33 @@ extension RhwpSelectionRect {
         try c.encode(bounds, forKey: .bounds)
     }
 }
+
+
+// MARK: - 4단계 확장 요청 응답 (rust/patch-rhwp.py 의 hwp4tvos_ext.rs)
+
+/// `hwp4CharPropertiesAt` 의 `props` — 코어 build_char_properties_json 그대로. 쓰는 키만 읽는다.
+public struct RhwpCharProperties: Decodable, Sendable {
+    public var fontFamily: String?
+    public var fontSize: Int?          // 1/100 pt (1000 = 10pt)
+    public var bold: Bool?
+    public var italic: Bool?
+    public var underline: Bool?
+    public var strikethrough: Bool?
+    public var textColor: String?      // "#RRGGBB"
+}
+
+/// `hwp4FindText` 의 `result` — 코어 search_text_native 그대로.
+public struct RhwpFindResult: Decodable, Sendable {
+    public var found: Bool
+    public var sec: UInt32?
+    public var para: UInt32?
+    public var charOffset: UInt32?
+    public var length: UInt32?
+    public var totalMatchCount: Int?
+}
+
+/// `hwp4ReplaceAll` — 바꿀 것이 없으면 outcome 이 null, count 0.
+public struct RhwpReplaceAllResult: Decodable, Sendable {
+    public var outcome: RhwpEditOutcome?
+    public var count: UInt64
+}

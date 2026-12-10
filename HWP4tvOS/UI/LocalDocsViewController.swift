@@ -45,6 +45,7 @@ final class LocalDocsViewController: UITableViewController {
         let fm = FileManager.default
         var roots: [(URL, String)] = []
         if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            roots.append((caches.appendingPathComponent("Saved", isDirectory: true), "저장한 사본"))
             roots.append((caches.appendingPathComponent("NasDocs", isDirectory: true), "NAS 내려받음"))
         }
         roots.append((URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true), "임시"))

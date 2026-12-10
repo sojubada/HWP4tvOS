@@ -238,6 +238,143 @@ pub(crate) fn render_page_pdf(
 
     Ok((pdf, width_pt, height_pt))
 }
+
+// ─────────────────────────────────────────────────────────────────────────
+// 4단계 편집 확장 — 글자·문단 모양, 찾기, 모두 바꾸기.
+//
+// 세션 ABI 의 편집은 기본 캐럿 편집 11종뿐이다(계약서 5절). 모양·찾기는 DocumentCore 에만 있다.
+// 코어를 곧바로 고치면 되돌리기 기록과 리비전이 빠지므로, 상류 NativeEditor 에 공개 창구
+// `hwp4tvos_transaction` 하나를 더하고(editor.rs 패치) 그 안에서 코어 함수를 부른다.
+// 위치는 세션 ABI 와 같은 NativeTextPosition(scalarOffset = 코어 글자 위치, editor.rs 와 같은 규약).
+// 본문 문단만 — 표 칸(cellPath)·조판 부호 문단은 edit_transaction 이 먼저 거부한다.
+// ─────────────────────────────────────────────────────────────────────────
+
+use rhwp_core::document_core::native_interaction::{NativeTextPosition, NativeTextSelection};
+use rhwp_core::native_host::editor::{NativeEditOutcome, NativeEditor};
+use serde_json::Value;
+
+fn ordered(selection: &NativeTextSelection) -> (&NativeTextPosition, &NativeTextPosition) {
+    if (selection.anchor.paragraph, selection.anchor.scalar_offset)
+        <= (selection.focus.paragraph, selection.focus.scalar_offset)
+    {
+        (&selection.anchor, &selection.focus)
+    } else {
+        (&selection.focus, &selection.anchor)
+    }
+}
+
+fn paragraph_len(core: &DocumentCore, section: u32, paragraph: u32) -> Result<usize, NativeHostError> {
+    core.document()
+        .sections
+        .get(section as usize)
+        .and_then(|s| s.paragraphs.get(paragraph as usize))
+        .map(|p| p.text.chars().count())
+        .ok_or_else(|| NativeHostError::InvalidArgument("paragraph out of range".into()))
+}
+
+fn parse_json(raw: &str, what: &str) -> Result<Value, NativeHostError> {
+    serde_json::from_str(raw)
+        .map_err(|e| NativeHostError::InvalidArgument(format!("{} json: {}", what, e)))
+}
+
+/// 선택 범위에 글자 모양을 입힌다(굵게·기울임·밑줄·취소선·크기·색 …). props 는 코어 JSON
+/// (`{"bold":true}`, `{"fontSize":1200}` = 12pt, `{"textColor":"#C00000"}`).
+pub(crate) fn apply_char_format(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    props: &str,
+) -> Result<NativeEditOutcome, NativeHostError> {
+    editor.hwp4tvos_transaction(expected_revision, |core, selection| {
+        let (start, end) = ordered(selection);
+        if start == end {
+            return Err(NativeHostError::InvalidArgument("select text first".into()));
+        }
+        for paragraph in start.paragraph..=end.paragraph {
+            let from = if paragraph == start.paragraph { start.scalar_offset as usize } else { 0 };
+            let to = if paragraph == end.paragraph {
+                end.scalar_offset as usize
+            } else {
+                paragraph_len(core, start.section, paragraph)?
+            };
+            if to > from {
+                core.apply_char_format_native(start.section as usize, paragraph as usize, from, to, props)?;
+            }
+        }
+        Ok(selection.clone())
+    })
+}
+
+/// 선택이 걸친 문단마다 문단 모양을 입힌다(`{"alignment":"center"}` 등).
+pub(crate) fn apply_para_format(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    props: &str,
+) -> Result<NativeEditOutcome, NativeHostError> {
+    editor.hwp4tvos_transaction(expected_revision, |core, selection| {
+        let (start, end) = ordered(selection);
+        for paragraph in start.paragraph..=end.paragraph {
+            core.apply_para_format_native(start.section as usize, paragraph as usize, props)?;
+        }
+        Ok(selection.clone())
+    })
+}
+
+/// 위치의 글자 모양(코어 JSON 그대로). 굵게 등 켜기/끄기 판정에 쓴다.
+pub(crate) fn char_properties_at(
+    core: &DocumentCore,
+    position: &NativeTextPosition,
+) -> Result<Value, NativeHostError> {
+    let raw = core.get_char_properties_at_native(
+        position.section as usize,
+        position.paragraph as usize,
+        position.scalar_offset as usize,
+    )?;
+    parse_json(&raw, "charProperties")
+}
+
+/// 본문에서 찾기(표 안 제외 — 편집도 본문만 되므로). 코어 JSON 그대로:
+/// `{"found":true,"sec":0,"para":1,"charOffset":5,"length":3,"totalMatchCount":7}`.
+pub(crate) fn find_text(
+    core: &DocumentCore,
+    query: &str,
+    from: &NativeTextPosition,
+    forward: bool,
+    case_sensitive: bool,
+) -> Result<Value, NativeHostError> {
+    let raw = core.search_text_native(
+        query,
+        from.section as usize,
+        from.paragraph as usize,
+        from.scalar_offset as usize,
+        forward,
+        case_sensitive,
+        false,
+    )?;
+    parse_json(&raw, "search")
+}
+
+/// 모두 바꾸기 — 되돌리기 한 번으로 전부 되돌아간다. 바꾼 뒤 캐럿은 문서 처음.
+/// 바꿀 것이 없으면 기록을 남기지 않는다(outcome 없음, count 0).
+pub(crate) fn replace_all(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    query: &str,
+    text: &str,
+    case_sensitive: bool,
+) -> Result<(Option<NativeEditOutcome>, u64), NativeHostError> {
+    let probe = editor.session().document().search_text_native(query, 0, 0, 0, true, case_sensitive, false)?;
+    if !parse_json(&probe, "search")?.get("found").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok((None, 0));
+    }
+    let mut count = 0u64;
+    let outcome = editor.hwp4tvos_transaction(expected_revision, |core, _selection| {
+        let raw = core.replace_all_native(query, text, case_sensitive)?;
+        count = parse_json(&raw, "replaceAll")?.get("count").and_then(Value::as_u64).unwrap_or(0);
+        let start = NativeTextPosition { section: 0, paragraph: 0, scalar_offset: 0, cell_path: Vec::new() };
+        Ok(NativeTextSelection { anchor: start.clone(), focus: start })
+    })?;
+    Ok((Some(outcome), count))
+}
 '''
 
 
@@ -330,6 +467,76 @@ def patch_session_request(path: pathlib.Path) -> list[str]:
     return notes
 
 
+EDITOR_HOOK = """    /// [HWP4tvOS 확장 — patch-rhwp.py 가 넣는다] 코어를 직접 고치는 편집(글자·문단 모양,
+    /// 모두 바꾸기)을 되돌리기 기록·리비전에 묶는 공개 창구. edit_transaction 이 pub(super) 라
+    /// 바인딩 크레이트에서 닿지 않아 이것 하나만 연다. 본문 검사·스냅숏·롤백은 edit_transaction 그대로.
+    pub fn hwp4tvos_transaction(
+        &mut self,
+        expected_revision: u64,
+        edit: impl FnOnce(&mut DocumentCore, &NativeTextSelection) -> Result<NativeTextSelection, NativeHostError>,
+    ) -> Result<NativeEditOutcome, NativeHostError> {
+        let selection = self.selection.clone();
+        self.edit_transaction(expected_revision, move |core| edit(core, &selection))
+    }
+
+"""
+
+
+def patch_editor_hook(path: pathlib.Path) -> list[str]:
+    """NativeEditor 에 hwp4tvos_transaction 공개 창구를 더한다(멱등)."""
+    text = path.read_text(encoding="utf-8")
+    if "fn hwp4tvos_transaction" in text:
+        return ["editor.rs: hwp4tvos_transaction 이미 있음"]
+    anchor = "impl NativeEditor {\n"
+    if text.count(anchor) != 1:
+        raise PatchError("editor.rs 에서 `impl NativeEditor {` 를 정확히 한 번 찾지 못했습니다.")
+    for needed in ("pub(super) fn edit_transaction(", "use crate::DocumentCore;",
+                   "NativeTextSelection"):
+        if needed not in text:
+            raise PatchError(f"editor.rs 전제가 바뀌었습니다: `{needed}` 가 없습니다.")
+    text = text.replace(anchor, anchor + EDITOR_HOOK, 1)
+    path.write_text(text, encoding="utf-8")
+    return ["editor.rs: hwp4tvos_transaction 공개 창구 추가"]
+
+
+def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
+    """Request 에 4단계 편집 요청 다섯 갈래와 디스패치 arm 을 더한다(멱등).
+
+    JSON op: hwp4ApplyCharFormat · hwp4ApplyParaFormat · hwp4CharPropertiesAt · hwp4FindText · hwp4ReplaceAll.
+    """
+    text = path.read_text(encoding="utf-8")
+    if "Hwp4ApplyCharFormat" in text:
+        return ["session.rs: 4단계 편집 요청 이미 있음"]
+    enum_anchor = "enum Request {\n"
+    if enum_anchor not in text:
+        raise PatchError("session.rs 에서 `enum Request {` 를 못 찾았습니다.")
+    variants = (
+        "    Hwp4ApplyCharFormat { props: String, expected_revision: u64 },\n"
+        "    Hwp4ApplyParaFormat { props: String, expected_revision: u64 },\n"
+        "    Hwp4CharPropertiesAt { position: NativeTextPosition },\n"
+        "    Hwp4FindText { query: String, from: NativeTextPosition, forward: bool, case_sensitive: bool },\n"
+        "    Hwp4ReplaceAll { query: String, text: String, case_sensitive: bool, expected_revision: u64 },\n"
+    )
+    text = text.replace(enum_anchor, enum_anchor + variants, 1)
+
+    arm_anchor = "                Request::SetSelection { selection, expected_revision } =>"
+    if text.count(arm_anchor) != 1:
+        raise PatchError("session.rs 에서 SetSelection 디스패치 arm 을 정확히 한 번 찾지 못했습니다.")
+    arms = (
+        "                Request::Hwp4ApplyCharFormat { props, expected_revision } => Ok(edit_result(crate::hwp4tvos_ext::apply_char_format(record.editor_mut()?, expected_revision, &props)?)),\n"
+        "                Request::Hwp4ApplyParaFormat { props, expected_revision } => Ok(edit_result(crate::hwp4tvos_ext::apply_para_format(record.editor_mut()?, expected_revision, &props)?)),\n"
+        "                Request::Hwp4CharPropertiesAt { position } => Ok(json!({\"ok\":true,\"props\":crate::hwp4tvos_ext::char_properties_at(session.document(), &position)?})),\n"
+        "                Request::Hwp4FindText { query, from, forward, case_sensitive } => Ok(json!({\"ok\":true,\"result\":crate::hwp4tvos_ext::find_text(session.document(), &query, &from, forward, case_sensitive)?})),\n"
+        "                Request::Hwp4ReplaceAll { query, text, case_sensitive, expected_revision } => {\n"
+        "                    let (outcome, count) = crate::hwp4tvos_ext::replace_all(record.editor_mut()?, expected_revision, &query, &text, case_sensitive)?;\n"
+        "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"count\":count}))\n"
+        "                }\n"
+    )
+    text = text.replace(arm_anchor, arms + arm_anchor, 1)
+    path.write_text(text, encoding="utf-8")
+    return ["session.rs: 4단계 편집 요청 5갈래 + arm 추가"]
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("사용법: patch-rhwp.py <vendor/rhwp 경로>", file=sys.stderr)
@@ -346,6 +553,8 @@ def main() -> int:
         (root / "bindings/Native/Cargo.toml", patch_native_cargo_deps),
         (root / "bindings/Native/src/lib.rs", install_ext_module),
         (root / "bindings/Native/src/session.rs", patch_session_request),
+        (root / "bindings/Native/src/session.rs", patch_session_edit_requests),
+        (root / "src/native_host/editor.rs", patch_editor_hook),
         (root / "rust-toolchain.toml", patch_toolchain),
         (root / "src/lib.rs", check_cli_not_in_lib),
     ]

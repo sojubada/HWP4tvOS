@@ -50,6 +50,13 @@ public enum RhwpRequest: Encodable {
     case cancelComposition(compositionId: UInt64, expectedRevision: UInt64)
     case focusLost(policy: RhwpCompositionFocusLoss, expectedRevision: UInt64)
 
+    // 4단계 확장(포크 — rust/patch-rhwp.py). 글자·문단 모양은 코어 JSON(`{"bold":true}` 등)을 그대로 싣는다.
+    case hwp4ApplyCharFormat(props: String, expectedRevision: UInt64)
+    case hwp4ApplyParaFormat(props: String, expectedRevision: UInt64)
+    case hwp4CharPropertiesAt(position: RhwpTextPosition)
+    case hwp4FindText(query: String, from: RhwpTextPosition, forward: Bool, caseSensitive: Bool)
+    case hwp4ReplaceAll(query: String, text: String, caseSensitive: Bool, expectedRevision: UInt64)
+
     // 되돌리기
     case undo(expectedRevision: UInt64)
     case redo(expectedRevision: UInt64)
@@ -104,6 +111,11 @@ public enum RhwpRequest: Encodable {
         case .commitComposition:    return "commitComposition"
         case .cancelComposition:    return "cancelComposition"
         case .focusLost:            return "focusLost"
+        case .hwp4ApplyCharFormat:  return "hwp4ApplyCharFormat"
+        case .hwp4ApplyParaFormat:  return "hwp4ApplyParaFormat"
+        case .hwp4CharPropertiesAt: return "hwp4CharPropertiesAt"
+        case .hwp4FindText:         return "hwp4FindText"
+        case .hwp4ReplaceAll:       return "hwp4ReplaceAll"
         case .undo:                 return "undo"
         case .redo:                 return "redo"
         case .clearHistory:         return "clearHistory"
@@ -144,6 +156,10 @@ public enum RhwpRequest: Encodable {
         case .copySelection, .cutSelection:
             // payload 와 outcome(복사는 null)이 나란히 실린다 → 봉투째(RhwpClipboardResult)
             return nil
+        case .hwp4ApplyCharFormat, .hwp4ApplyParaFormat: return "outcome"
+        case .hwp4CharPropertiesAt: return "props"
+        case .hwp4FindText:         return "result"
+        case .hwp4ReplaceAll:       return nil   // outcome·count 가 나란히(RhwpReplaceAllResult)
         case .beginEdit, .setSelection, .replaceSelection,
              .pasteText, .pasteHtml,
              .beginComposition, .updateComposition, .commitComposition,
@@ -161,7 +177,7 @@ public enum RhwpRequest: Encodable {
         case .info, .fontState, .hitTest, .caret, .selectionRects, .moveVertical,
              .pageSize, .render, .renderPagePdf, .renderRegion, .renderTiledRegion,
              .isFrameCurrent, .clearCaches, .setRasterCacheLimit, .cacheStats, .rasterCacheStats,
-             .copySelection, .prepareSave:
+             .copySelection, .prepareSave, .hwp4CharPropertiesAt, .hwp4FindText:
             return false
         default:
             return true
@@ -175,6 +191,7 @@ public enum RhwpRequest: Encodable {
         case command, text, html, expectedRevision, compositionId, policy
         case revision, fontGeneration, maxBytes
         case paths, environment, format, token
+        case props, query, from, forward, caseSensitive
     }
 
     /// 쪽 번호 규약: **Swift(화면·파이프라인·캐시)는 1부터, 엔진 요청은 0부터**(코어 check_page 가 0-based).
@@ -240,6 +257,25 @@ public enum RhwpRequest: Encodable {
         case let .copySelection(rev), let .cutSelection(rev),
              let .beginComposition(rev), let .undo(rev), let .redo(rev),
              let .clearHistory(rev):
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .hwp4ApplyCharFormat(props, rev), let .hwp4ApplyParaFormat(props, rev):
+            try c.encode(props, forKey: .props)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .hwp4CharPropertiesAt(position):
+            try c.encode(position, forKey: .position)
+
+        case let .hwp4FindText(query, from, forward, caseSensitive):
+            try c.encode(query, forKey: .query)
+            try c.encode(from, forKey: .from)
+            try c.encode(forward, forKey: .forward)
+            try c.encode(caseSensitive, forKey: .caseSensitive)
+
+        case let .hwp4ReplaceAll(query, text, caseSensitive, rev):
+            try c.encode(query, forKey: .query)
+            try c.encode(text, forKey: .text)
+            try c.encode(caseSensitive, forKey: .caseSensitive)
             try c.encode(rev, forKey: .expectedRevision)
 
         case let .updateComposition(id, text, rev):

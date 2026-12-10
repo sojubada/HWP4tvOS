@@ -172,6 +172,8 @@ public final class RhwpSession {
             lastRevision = command.outcome.revision
         case let clip as RhwpClipboardResult:
             if let outcome = clip.outcome { lastRevision = outcome.revision }
+        case let replaced as RhwpReplaceAllResult:
+            if let outcome = replaced.outcome { lastRevision = outcome.revision }
         case let frame as RhwpFrame:
             lastRevision = frame.revision
             lastFontGeneration = frame.fontGeneration

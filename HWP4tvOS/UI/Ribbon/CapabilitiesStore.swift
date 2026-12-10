@@ -89,6 +89,13 @@ public final class CapabilitiesStore {
         capabilities?.rasterCacheControls ?? false
     }
 
+    /// 3단계(입력·되돌리기·클립보드)와 4단계 1차(찾기·바꾸기·글자 모양·정렬·저장)에서 구현한 기능.
+    static let implemented: Set<String> = [
+        "ED-06", "ED-07", "ED-08", "ED-09", "ED-10", "ED-11", "ED-12", "ED-13",
+        "CH-02", "CH-03", "CH-04", "CH-05", "CH-06", "CH-11",
+        "PA-01", "FL-03", "FL-04",
+    ]
+
     /// 기능키를 활성으로 그릴 것인가. **비활성이어도 숨기지 않는다**(설계 4.4절 2항).
     public func isEnabled(_ item: RibbonActionItem, context: RibbonContext) -> Bool {
         if item.isDeferredOrOutOfScope { return false }
@@ -99,6 +106,8 @@ public final class CapabilitiesStore {
         // 편집 요청은 beginEdit 뒤에만 된다(계약서 7.1절).
         if item.isMutating, !context.isEditing { return false }
         if item.isAppLocal { return true }
+        // 앱이 이미 구현한 것(3·4단계). 엔진 기능표에 없어도 켠다 — 포크 확장 요청으로 돈다.
+        if Self.implemented.contains(item.featureID) { return true }
         if hasFeatureTable { return featureIDs.contains(item.featureID) }
         return item.enabledInStage2Viewer
     }

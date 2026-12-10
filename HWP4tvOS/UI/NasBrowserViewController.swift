@@ -307,7 +307,7 @@ final class NasBrowserViewController: UITableViewController {
                 "cached=1",
             ]
             DiagLog.info(.storage, "nas download", traceId: traceId, detail: parts.joined(separator: " "))
-            presentViewer(fileURL: destURL)
+            presentViewer(fileURL: destURL, item: item, server: server)
             return
         }
 
@@ -343,7 +343,7 @@ final class NasBrowserViewController: UITableViewController {
                         "cached=0",
                     ]
                     DiagLog.info(.storage, "nas download", traceId: self.traceId, detail: parts.joined(separator: " "))
-                    self.presentViewer(fileURL: finalURL)
+                    self.presentViewer(fileURL: finalURL, item: item, server: server)
 
                 case .failure(let error):
                     let parts = ["path=\(DiagLog.safePath(item.path))"]
@@ -354,8 +354,10 @@ final class NasBrowserViewController: UITableViewController {
         )
     }
 
-    private func presentViewer(fileURL: URL) {
-        let viewer = DocumentViewerViewController(fileURL: fileURL)
+    private func presentViewer(fileURL: URL, item: WebDAVItem, server: WebDAVServer) {
+        // 저장한 사본을 같은 NAS 폴더에 올릴 수 있게 출처를 넘긴다(4단계 저장).
+        let viewer = DocumentViewerViewController(fileURL: fileURL,
+                                                  nasOrigin: NasOrigin(server: server, remotePath: item.path))
         present(viewer, animated: true)
     }
 

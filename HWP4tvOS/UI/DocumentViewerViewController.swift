@@ -49,9 +49,13 @@ public final class DocumentViewerViewController: GCEventViewController {
     private let liveLayer = LiveEditLayerView()
     private let decorations = DecorationOverlayView()
 
-    public init(fileURL: URL, password: String? = nil) {
+    private let nasOrigin: NasOrigin?
+    private var isSaving = false
+
+    public init(fileURL: URL, password: String? = nil, nasOrigin: NasOrigin? = nil) {
         self.fileURL = fileURL
         self.password = password
+        self.nasOrigin = nasOrigin
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
     }
@@ -236,7 +240,10 @@ public final class DocumentViewerViewController: GCEventViewController {
         lastCaret = state.caret
         lastSelectionRects = state.selectionRects
         drawDecorations()
-        if let selection = state.selection { editor?.selectionChanged(selection) }
+        if let selection = state.selection {
+            editor?.selectionChanged(selection)
+            offerKeyboardSetupIfNeeded()
+        }
         editNote = nil
         refreshRibbon(hasTextSelection: state.hasTextSelection)
         updateStatus()
@@ -258,10 +265,11 @@ public final class DocumentViewerViewController: GCEventViewController {
         }
         if let info = update.info { totalPages = max(1, info.pageCount) }
         guard let outcome = update.outcome else {
+            if let note = update.note { editNote = note; updateStatus() }
             refreshRibbon()
             return
         }
-        editNote = nil
+        editNote = update.note
         caretController?.adopt(selection: outcome.selection, page: update.caret?.page)
         lastCaret = update.caret
         lastSelectionRects = update.selectionRects
@@ -351,6 +359,19 @@ public final class DocumentViewerViewController: GCEventViewController {
                 self.toggle("VW-06", on: self.canvas.isNightMode)
             case "FL-10":
                 self.showDocumentInfo()
+            case "FL-03", "FL-04": self.saveDocument()
+            case "ED-12": self.presentFindDialog(replace: false)
+            case "ED-13": self.presentFindDialog(replace: true)
+            case "CH-02": self.presentFontSizeMenu()
+            case "CH-03": self.editor?.toggle(.bold)
+            case "CH-04": self.editor?.toggle(.italic)
+            case "CH-05": self.editor?.toggle(.underline)
+            case "CH-06": self.editor?.toggle(.strikethrough)
+            case "CH-11": self.presentColorMenu()
+            case "PA-01.left": self.editor?.align("left")
+            case "PA-01.center": self.editor?.align("center")
+            case "PA-01.right": self.editor?.align("right")
+            case "PA-01.justify": self.editor?.align("justify")
             case "ED-10": self.editor?.undo()
             case "ED-11": self.editor?.redo()
             case "ED-06": self.editor?.cut()
@@ -535,7 +556,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
 extension DocumentViewerViewController: KeyCommandTarget {
     func handleKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
-        let command = modifiers.contains(.command)
+        let command = KeyboardProfileStore.shared.isShortcut(modifiers)
         if ribbonMode {
             // 리본에서는 방향·Return 을 기본 탐색(FocusDriver)에 맡긴다. 나가는 키만 받는다.
             switch code {
@@ -568,6 +589,11 @@ extension DocumentViewerViewController: KeyCommandTarget {
             toggle("VW-06", on: canvas.isNightMode)
             refreshRibbon()
         case HIDKey.w where command:      dismiss(animated: true)
+        case HIDKey.s where command:      saveDocument()
+        case HIDKey.f where command:      presentFindDialog(replace: false)
+        case HIDKey.h where command:      presentFindDialog(replace: true)
+        case HIDKey.g where command, HIDKey.f3:
+            findNext(forward: !modifiers.contains(.shift))
         default:                          return false
         }
         return true
@@ -580,24 +606,35 @@ extension DocumentViewerViewController {
     /// 캐럿이 있을 때의 키. 처리했으면 true. 쪽 넘김(PgUp/PgDn)·리본(Tab)·확대(⌘=)는 아래 공통 처리로 넘긴다.
     fileprivate func handleEditKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
         guard let editor else { return false }
-        let command = modifiers.contains(.command)
+        let profile = KeyboardProfileStore.shared
+        // 단축키 수식키는 키보드 설정에서 기억한 것(윈도우 배열 Ctrl · 맥 배열 ⌘).
+        let command = profile.isShortcut(modifiers)
         let control = modifiers.contains(.control)
         let option = modifiers.contains(.alternate)
         let shift = modifiers.contains(.shift)
 
-        // 한/영: 한/영 키(LANG1), Caps Lock, ⌃Space, 오른쪽 Alt 홀로(AppKeyboard 가 LANG1 로 바꿔 준다).
-        if code == HIDKey.lang1 || code == HIDKey.capsLock || (code == HIDKey.space && control) {
+        // 한/영: 설정에서 기억한 한/영 키(+LANG1), ⌃Space. 수식키로 오는 한/영은 AppKeyboard 가 LANG1 로 준다.
+        if profile.isHangulToggle(code) || (code == HIDKey.space && control && !command) {
             editor.toggleKorean()
             return true
         }
         if command {
             switch LatinKeyMap.latin(code: code, shift: false) ?? "" {
+            case "l" where shift: editor.align("left"); return true
+            case "c" where shift: editor.align("center"); return true
+            case "r" where shift: editor.align("right"); return true
+            case "j" where shift: editor.align("justify"); return true
             case "z": shift ? editor.redo() : editor.undo(); return true
             case "y": editor.redo(); return true
             case "a": editor.selectAll(); return true
             case "c": editor.copy(); return true
             case "x": editor.cut(); return true
             case "v": editor.paste(); return true
+            case "b": editor.toggle(.bold); return true
+            case "i": editor.toggle(.italic); return true
+            case "u": editor.toggle(.underline); return true
+            case "]": editor.stepFontSize(1); return true
+            case "[": editor.stepFontSize(-1); return true
             default: break
             }
         }
@@ -627,6 +664,107 @@ extension DocumentViewerViewController {
         return false
     }
 
+    // MARK: 4단계 — 저장·찾기·모양
+
+    /// ⌘S · 리본 저장 — 사본 `이름 (편집).hwpx` 로 저장하고, NAS 에서 연 문서면 같은 폴더에 올린다.
+    fileprivate func saveDocument() {
+        guard let session, !documentFormat.isPermanentlyReadOnly, !isSaving else { return }
+        isSaving = true
+        editor?.finishComposition()
+        editNote = "저장 중…"
+        updateStatus()
+        DocumentSaver(session: session, sourceURL: fileURL, nasOrigin: nasOrigin).save { [weak self] result in
+            guard let self else { return }
+            self.isSaving = false
+            switch result {
+            case .success(let report):
+                var text = "저장됨 \(report.localURL.lastPathComponent) · \(report.bytes / 1024)KB · \(report.ms)ms"
+                if report.uploadedPath != nil { text += " · NAS 올림" }
+                if report.uploadError != nil { text += " · NAS 올리기 실패" }
+                self.editNote = text
+            case .failure(let error):
+                self.editNote = "저장 실패: \(error.localizedDescription)"
+            }
+            self.updateStatus()
+        }
+    }
+
+    /// 찾기(·바꾸기) 창. 글은 시스템 입력 창으로 받는다(한글 입력이 되는 곳).
+    fileprivate func presentFindDialog(replace: Bool) {
+        guard let editor else { return }
+        editor.finishComposition()
+        let alert = UIAlertController(title: replace ? "찾아 바꾸기" : "찾기", message: nil, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = "찾을 글"
+            field.text = editor.lastQuery
+        }
+        if replace { alert.addTextField { $0.placeholder = "바꿀 글" } }
+        let query = { alert.textFields?.first?.text ?? "" }
+        let replacement = { alert.textFields?.dropFirst().first?.text ?? "" }
+        alert.addAction(UIAlertAction(title: "다음 찾기", style: .default) { _ in editor.find(query()) })
+        alert.addAction(UIAlertAction(title: "이전 찾기", style: .default) { _ in editor.find(query(), forward: false) })
+        if replace {
+            alert.addAction(UIAlertAction(title: "바꾸기", style: .default) { _ in
+                editor.replaceNext(query(), with: replacement())
+            })
+            alert.addAction(UIAlertAction(title: "모두 바꾸기", style: .destructive) { _ in
+                editor.replaceAll(query(), with: replacement())
+            })
+        }
+        alert.addAction(UIAlertAction(title: "취소", style: .cancel))
+        DiagLog.info(.ui, "find dialog", detail: "replace=\(replace ? 1 : 0)")
+        present(alert, animated: true)
+    }
+
+    /// ⌘G · F3 — 마지막 찾은 글로 다시 찾는다.
+    fileprivate func findNext(forward: Bool) {
+        guard let editor else { return }
+        guard let query = editor.lastQuery else { presentFindDialog(replace: false); return }
+        editor.find(query, forward: forward)
+    }
+
+    fileprivate func presentFontSizeMenu() {
+        guard let editor else { return }
+        let sheet = UIAlertController(title: "글자 크기", message: "선택한 글에 적용합니다", preferredStyle: .actionSheet)
+        for (title, delta) in [("+1pt  (⌘])", 1), ("+2pt", 2), ("−1pt  (⌘[)", -1), ("−2pt", -2)] {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { _ in editor.stepFontSize(delta) })
+        }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    fileprivate func presentColorMenu() {
+        guard let editor else { return }
+        let sheet = UIAlertController(title: "글자 색", message: "선택한 글에 적용합니다", preferredStyle: .actionSheet)
+        let colors: [(String, String)] = [("검정", "#000000"), ("빨강", "#C00000"), ("파랑", "#0070C0"),
+                                          ("초록", "#00B050"), ("주황", "#ED7D31"), ("회색", "#7F7F7F")]
+        for (title, hex) in colors {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { _ in editor.setTextColor(hex) })
+        }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    /// 처음 편집을 시작할 때 키보드 설정이 없으면 한 번 권한다(Rob 2026-12-11).
+    fileprivate func offerKeyboardSetupIfNeeded() {
+        let key = "keyboard.setupOffered"
+        guard KeyboardProfileStore.shared.profile == nil,
+              !UserDefaults.standard.bool(forKey: key),
+              presentedViewController == nil else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        let alert = UIAlertController(title: "키보드 설정",
+                                      message: "단축키(Ctrl·⌘)와 한/영 키를 이 키보드에 맞추려면 키 몇 개를 눌러 보면 됩니다. 지금 하시겠습니까?\n(나중에 첫 화면 '키보드 설정'에서도 됩니다)",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "지금 설정", style: .default) { [weak self] _ in
+            let setup = KeyboardSetupViewController()
+            setup.modalPresentationStyle = .fullScreen
+            setup.onFinish = { [weak self] in self?.updateStatus() }
+            self?.present(setup, animated: true)
+        })
+        alert.addAction(UIAlertAction(title: "나중에", style: .cancel))
+        present(alert, animated: true)
+    }
+
     /// 문서 위 오른쪽 클릭 메뉴(Rob 2026-12-11: 윈도우 방식). 마우스·키보드·리모컨으로 고른다.
     fileprivate func presentContextMenu() {
         guard let editor else {
@@ -650,6 +788,11 @@ extension DocumentViewerViewController {
         add("복사", enabled: hasSelection) { editor.copy() }
         add("붙이기", enabled: editor.hasClipboard) { editor.paste() }
         add("모두 선택") { editor.selectAll() }
+        add("굵게", enabled: hasSelection) { editor.toggle(.bold) }
+        add("기울임", enabled: hasSelection) { editor.toggle(.italic) }
+        add("밑줄", enabled: hasSelection) { editor.toggle(.underline) }
+        add("찾기·바꾸기") { [weak self] in self?.presentFindDialog(replace: true) }
+        add("저장 (사본 .hwpx)") { [weak self] in self?.saveDocument() }
         add(editor.koreanMode ? "영문 입력으로" : "한글 입력으로") { editor.toggleKorean() }
         add("편집 끝내기") { [weak self] in self?.endTextEditing() }
         sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
