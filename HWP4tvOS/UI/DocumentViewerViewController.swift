@@ -312,13 +312,22 @@ public final class DocumentViewerViewController: GCEventViewController {
             default:                   passToSystem.insert(press)
             }
         }
+        passedPresses.formUnion(passToSystem.map { ObjectIdentifier($0) })
         if !passToSystem.isEmpty { super.pressesBegan(passToSystem, with: event) }
     }
 
+    /// began 을 시스템에 넘긴 누름만 ended·cancelled 도 넘긴다. 모드를 바꾼 누름(문서에서 선택 → 리본)의
+    /// ended 만 시스템에 가면 포커스된 리본 단추가 **같은 누름으로** 눌린다 — 그래서 짝을 기억한다.
+    private var passedPresses: Set<ObjectIdentifier> = []
+
     public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        // 리본 모드의 방향·선택만 시스템에 넘긴 짝을 맞춘다.
-        let pass = presses.filter { $0.key == nil && ribbonMode && $0.type != .menu && $0.type != .playPause }
+        let pass = presses.filter { passedPresses.remove(ObjectIdentifier($0)) != nil }
         if !pass.isEmpty { super.pressesEnded(pass, with: event) }
+    }
+
+    public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let pass = presses.filter { passedPresses.remove(ObjectIdentifier($0)) != nil }
+        if !pass.isEmpty { super.pressesCancelled(pass, with: event) }
     }
 
     private func setRibbonMode(_ on: Bool) {
