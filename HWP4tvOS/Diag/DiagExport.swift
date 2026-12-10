@@ -36,21 +36,26 @@ enum DiagExport {
             var okCount = 0
             var failCount = 0
             var totalBytes = 0
+            var firstErrorDesc: String?
 
             func uploadNext(at index: Int) {
                 guard index < urls.count else {
-                    let parts = [
+                    var parts = [
                         "files=\(urls.count)",
                         "ok=\(okCount)",
                         "fail=\(failCount)",
                         "bytes=\(totalBytes)",
                         "host=\(host)",
                     ]
+                    if let firstErrorDesc {
+                        parts.append("err=\(firstErrorDesc)")
+                    }
                     DiagLog.info(.storage, "export webdav", traceId: trace, detail: parts.joined(separator: " "))
                     if failCount == 0 {
                         done(.ok("\(okCount)개 올렸습니다 (\(totalBytes / 1024)KB)"))
                     } else {
-                        done(.fail("\(okCount)개 성공, \(failCount)개 실패"))
+                        let reason = firstErrorDesc.map { " (\($0))" } ?? ""
+                        done(.fail("\(okCount)개 성공, \(failCount)개 실패\(reason)"))
                     }
                     return
                 }
@@ -64,8 +69,11 @@ enum DiagExport {
                     case .success:
                         okCount += 1
                         totalBytes += fileSize
-                    case .failure:
+                    case .failure(let e):
                         failCount += 1
+                        if firstErrorDesc == nil {
+                            firstErrorDesc = e.localizedDescription
+                        }
                     }
                     uploadNext(at: index + 1)
                 }

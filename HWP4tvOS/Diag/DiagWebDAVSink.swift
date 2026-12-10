@@ -22,6 +22,18 @@ final class DiagWebDAVSink {
     private var inFlight = false
     private var directoriesEnsured = false
     private var lastUploadedBytes: [String: Int] = [:]
+    /// URLSession 이 delegate(=클라이언트)를 붙잡아 클라이언트가 풀리지 않는다. 60초마다 새로 만들면 세션이 쌓인다 → 설정이 같으면 재사용.
+    private var cachedClient: WebDAVClient?
+    private var cachedClientKey = ""
+
+    private func client(for server: WebDAVServer) -> WebDAVClient {
+        let key = [server.urlString, server.username, server.password, server.allowInsecureTLS ? "1" : "0"].joined(separator: "\u{1}")
+        if let c = cachedClient, cachedClientKey == key { return c }
+        let c = WebDAVClient(server: server)
+        cachedClient = c
+        cachedClientKey = key
+        return c
+    }
 
     private var uploads = 0
     private var failures = 0
@@ -132,7 +144,7 @@ final class DiagWebDAVSink {
             }
 
             self.inFlight = true
-            let client = WebDAVClient(server: server)
+            let client = self.client(for: server)
             let appDir = WebDAVClient.child(server.rootPath, "HWP4tvOS")
             let devDir = WebDAVClient.child(appDir, Self.sanitizedDeviceName())
 

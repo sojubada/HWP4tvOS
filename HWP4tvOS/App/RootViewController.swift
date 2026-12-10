@@ -1,7 +1,6 @@
 import UIKit
 
-/// 1단계 첫 화면. 문서 기능은 아직 없다.
-/// 2단계에서 이 화면이 문서 목록 + 리본으로 바뀐다.
+/// 2단계 첫 화면 — NAS 문서 열기 및 진단·입력 도구 진입점.
 final class RootViewController: UIViewController {
 
     override func viewDidLoad() {
@@ -11,13 +10,13 @@ final class RootViewController: UIViewController {
 
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let head = UILabel()
-        head.text = "HWP4tvOS \(version) — 1단계(로그·입력 확인)"
+        head.text = "HWP4tvOS \(version) — 2단계(문서 보기)"
         head.font = .systemFont(ofSize: 44, weight: .bold)
         head.textColor = .white
 
         let note = UILabel()
         note.numberOfLines = 0
-        note.text = "문서 편집 기능은 2단계부터 들어옵니다.\n이 빌드는 로그가 제대로 쌓이는지, 키보드·마우스 입력이 들어오는지 확인하는 용도입니다."
+        note.text = "NAS 에서 hwp·hwpx 문서를 골라 엽니다. 문제가 생기면 진단 화면에서 로그를 NAS 로 올려 주십시오."
         note.font = .systemFont(ofSize: 26, weight: .regular)
         note.textColor = UIColor(white: 0.82, alpha: 1)
 
@@ -25,6 +24,7 @@ final class RootViewController: UIViewController {
         menu.axis = .vertical
         menu.spacing = 20
         for (t, a) in [
+            ("문서 열기 (NAS)", { self.openNasBrowser() }),
             ("진단", { self.push(DiagScreenViewController()) }),
             ("입력 탐침", { self.push(KeyProbeViewController()) }),
             ("마우스 설정", { self.showMouseSettings() }),
@@ -51,6 +51,22 @@ final class RootViewController: UIViewController {
         DiagLog.info(.ui, "screen enter", detail: "screen=root")
     }
 
+    private func openNasBrowser() {
+        let initialPath: String
+        if let server = DiagConfig.shared.webdav, server.isValid {
+            if let saved = UserDefaults.standard.string(forKey: "nas.lastFolder"),
+               !saved.isEmpty,
+               saved.hasPrefix(server.rootPath) {
+                initialPath = saved
+            } else {
+                initialPath = server.rootPath
+            }
+        } else {
+            initialPath = "/"
+        }
+        push(NasBrowserViewController(path: initialPath))
+    }
+
     private func push(_ vc: UIViewController) {
         navigationController?.pushViewController(vc, animated: true)
     }
@@ -66,3 +82,4 @@ final class RootViewController: UIViewController {
         present(ac, animated: true)
     }
 }
+
