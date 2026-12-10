@@ -7,12 +7,16 @@
 쓰지 않는 기능이므로, 선택 feature(`webfonts`)로 돌려 기본 그래프에서 끊는다.
 결과: 의존성 227 → 210, `ring`·`rustls`·`webpki` 소거.
 
-고치는 곳은 **세 파일**이다.
+고치는 곳(단계 8개, main() 의 steps 순서):
   1. `Cargo.toml` — ureq·wuff 를 선택 feature(`webfonts`)로 돌려 `ring` 을 끊는다.
   2. `src/renderer/mod.rs` — `native_webfonts` 에 그 feature 를 건다.
   3. `bindings/Native/Cargo.toml` — crate-type 을 **staticlib 하나로** 줄인다.
      상류는 `["cdylib","staticlib"]` 인데, tvOS 에서 쓰지도 않는 cdylib 을 링크하다 깨질 수 있다.
-  4. `rust-toolchain.toml` — nightly + rust-src. tvOS 는 Tier 3 이라 `-Z build-std` 가 필요하다.
+  4. `bindings/Native/Cargo.toml` — svg2pdf(= rhwp-svg2pdf, 상류와 같은 버전·경로) 의존성.
+  5. `bindings/Native/src/hwp4tvos_ext.rs` 생성 + `lib.rs` 에 `mod hwp4tvos_ext;` — 쪽 PDF 렌더 확장.
+  6. `bindings/Native/src/session.rs` — `Request::RenderPagePdf` 변종과 디스패치 arm.
+  7. `rust-toolchain.toml` — nightly + rust-src. tvOS 는 Tier 3 이라 `-Z build-std` 가 필요하다.
+  (5·6 은 "이미 있음"이면 건너뛴다 — 그래서 vendor-rhwp.sh 가 패치 전에 트리를 되돌린다.)
 그 밖의 상류 파일은 건드리지 않는다(설계 4.3.1 격리 원칙).
 `src/lib.rs` 는 고치지 않고 **전제만 검사**한다.
 

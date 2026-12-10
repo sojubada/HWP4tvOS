@@ -320,3 +320,47 @@ public struct RhwpCommandResult: Decodable, Sendable {
     public var outcome: RhwpEditOutcome
     public var preferredX: Double?
 }
+
+// MARK: - 쪽 번호: 엔진(0부터) ↔ Swift(1부터). 요청 쪽은 RhwpRequest.wirePage.
+// 확장(extension)에 두어 멤버별 생성자(RhwpSelectionRect(page:bounds:))를 살린다.
+
+extension RhwpCaretRect {
+    private enum CodingKeys: String, CodingKey { case page, x, y, height, cellBounds, cellOverflowed }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let wire = try c.decode(UInt32.self, forKey: .page)
+        self.init(page: wire + 1,
+                  x: try c.decode(Double.self, forKey: .x),
+                  y: try c.decode(Double.self, forKey: .y),
+                  height: try c.decode(Double.self, forKey: .height),
+                  cellBounds: try c.decodeIfPresent(RhwpBounds.self, forKey: .cellBounds),
+                  cellOverflowed: try c.decode(Bool.self, forKey: .cellOverflowed))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(try RhwpRequest.wirePage(page), forKey: .page)
+        try c.encode(x, forKey: .x)
+        try c.encode(y, forKey: .y)
+        try c.encode(height, forKey: .height)
+        try c.encodeIfPresent(cellBounds, forKey: .cellBounds)
+        try c.encode(cellOverflowed, forKey: .cellOverflowed)
+    }
+}
+
+extension RhwpSelectionRect {
+    private enum CodingKeys: String, CodingKey { case page, bounds }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(page: try c.decode(UInt32.self, forKey: .page) + 1,
+                  bounds: try c.decode(RhwpBounds.self, forKey: .bounds))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(try RhwpRequest.wirePage(page), forKey: .page)
+        try c.encode(bounds, forKey: .bounds)
+    }
+}
