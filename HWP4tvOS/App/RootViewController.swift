@@ -25,6 +25,7 @@ final class RootViewController: UIViewController {
         menu.spacing = 20
         for (t, a) in [
             ("문서 열기 (NAS)", { self.openNasBrowser() }),
+            ("문서 열기 (기기 안)", { self.push(LocalDocsViewController()) }),
             ("진단", { self.push(DiagScreenViewController()) }),
             ("입력 탐침", { self.push(KeyProbeViewController()) }),
             ("마우스 설정", { self.showMouseSettings() }),

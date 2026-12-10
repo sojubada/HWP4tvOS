@@ -152,7 +152,10 @@ public final class RhwpSession {
         }
 
         let elapsed = Self.ms(since: started)
-        if elapsed >= 50 {
+        // 쪽 그리기는 쪽마다 40~320ms 가 정상이다(2026-12-11 기기, 114쪽 문서) — 그 기준으로 50ms 면
+        // 경고가 쪽마다 떠 진짜 느린 요청이 묻힌다. 쪽 그리기만 500ms, 나머지(편집 요청)는 50ms.
+        let slowMs = req.op == "renderPagePdf" ? 500 : 50
+        if elapsed >= slowMs {
             DiagLog.warn(.edit, "느린 요청", traceId: traceId,
                           detail: "op=\(req.op) ms=\(elapsed) bytes=\(body.count)")
         }

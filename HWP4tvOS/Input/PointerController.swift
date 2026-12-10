@@ -11,6 +11,12 @@ protocol PointerContentTarget: AnyObject {
     func pointerWheel(_ notches: Int, at windowPoint: CGPoint)
     /// 오른쪽 클릭. false 면 기본 동작(취소·뒤로).
     func pointerSecondary(at windowPoint: CGPoint) -> Bool
+    /// 내용 영역 **밖**(리본 등)의 오른쪽 클릭을 왼쪽 클릭과 같게 볼까. 기본 false(= 뒤로).
+    var pointerSecondaryOutsideClicks: Bool { get }
+}
+
+extension PointerContentTarget {
+    var pointerSecondaryOutsideClicks: Bool { false }
 }
 
 /// 앱 전체 마우스. 커서를 그리고, 이동·버튼·휠을 화면(또는 포커스 엔진)에 나눠 준다.
@@ -52,7 +58,13 @@ final class PointerController {
         x1.onButtons = { [weak self] b in self?.buttonsChanged(b) }
         x1.onWheel = { [weak self] n in self?.wheel(n) }
         x1.onAvailable = { [weak self] ok in
-            self?.cursorView.isHidden = !ok
+            guard let self else { return }
+            self.cursorView.isHidden = !ok
+            if !ok {
+                // 누른 채 끊기면 끌기가 풀리지 않고, 다음 연결의 첫 누름이 무시된다 — 여기서 정리한다.
+                self.endDrag(reason: "disconnect")
+                self.buttons = []
+            }
             DiagLog.info(.input, "pointer", detail: "available=\(ok ? 1 : 0)")
         }
         x1.start()
@@ -77,15 +89,27 @@ final class PointerController {
         moves += 1
         drawCursor(in: window)
 
+        if FocusDriver.shared.isTransitioning {
+            endDrag(reason: "transition")              // 전환 중에는 끌기를 보내지 않고 끝낸다
+            return
+        }
         if let target = dragTarget {
             target.pointerDrag(to: position)
             return
         }
-        guard !FocusDriver.shared.isTransitioning, let controller = FocusDriver.shared.topController else { return }
+        guard let controller = FocusDriver.shared.topController else { return }
         if let content = controller as? PointerContentTarget, content.pointerContentContains(position) {
             return      // 내용 영역 위에서는 포커스를 건드리지 않는다
         }
         focusUnderPointer(in: controller)
+    }
+
+    /// 끌기 대상에 뗌을 보내고 놓는다. 대상이 없으면 아무 일도 없다.
+    private func endDrag(reason: String) {
+        guard let target = dragTarget else { return }
+        dragTarget = nil
+        target.pointerUp(at: position)
+        DiagLog.info(.input, "pointer drag ended", detail: "reason=\(reason)")
     }
 
     private func drawCursor(in window: UIWindow) {
@@ -118,7 +142,7 @@ final class PointerController {
         if FocusDriver.shared.isTransitioning {
             dropped += 1
             DiagLog.info(.input, "pointer dropped", detail: "reason=transition n=\(dropped)")
-            dragTarget = nil
+            endDrag(reason: "transition")
             return
         }
         guard let controller = FocusDriver.shared.topController else { return }
@@ -137,22 +161,17 @@ final class PointerController {
                 dragTarget = nil
                 target.pointerUp(at: position)
             } else if !overContent {
-                // 떼는 순간 실행한다. 포인터 아래 것을 먼저 포커스로 확정한다.
-                focusClicks += 1
-                lastRequested = nil
-                if let t = FocusDriver.shared.focusableView(at: position, in: controller),
-                   t !== FocusDriver.shared.focusedView {
-                    FocusDriver.shared.requestFocus(on: t, in: controller)
-                }
-                if FocusDriver.shared.focusableView(at: position, in: controller) != nil {
-                    FocusDriver.shared.activateFocused()
-                } else {
-                    DiagLog.info(.input, "pointer click", detail: "nothing under pointer in=\(type(of: controller))")
-                }
+                clickUnderPointer(in: controller)       // 떼는 순간 실행한다
             }
         }
         if pressed.contains(.right) {
-            if !(overContent && (content?.pointerSecondary(at: position) ?? false)) {
+            // 윈도우 방식(Rob 2026-12-11): 문서 위 = 화면이 처리(기능 메뉴 자리), 리본 등 = 왼쪽 클릭과 같게,
+            // 그 밖의 화면 = 뒤로.
+            if overContent, let content, content.pointerSecondary(at: position) {
+                // 화면이 처리했다
+            } else if !overContent, let content, content.pointerSecondaryOutsideClicks {
+                clickUnderPointer(in: controller)
+            } else {
                 FocusDriver.shared.cancelOrBack()
             }
         }
@@ -161,6 +180,24 @@ final class PointerController {
                          "dropped=\(dropped)", "in=\(type(of: controller))"]
             DiagLog.info(.input, "pointer stats", detail: parts.joined(separator: " "))
         }
+    }
+
+    /// 포인터 아래 것을 포커스로 확정하고 실행한다. 포커스가 거기로 **옮겨졌을 때만** 실행한다 —
+    /// 옮기기가 거부됐는데 실행하면 전에 포커스돼 있던 다른 단추가 눌린다.
+    private func clickUnderPointer(in controller: UIViewController) {
+        focusClicks += 1
+        lastRequested = nil
+        let driver = FocusDriver.shared
+        guard let t = driver.focusableView(at: position, in: controller) else {
+            DiagLog.info(.input, "pointer click", detail: "nothing under pointer in=\(type(of: controller))")
+            return
+        }
+        let already = driver.focusedView === t || (driver.focusedView?.isDescendant(of: t) ?? false)
+        guard already || driver.requestFocus(on: t, in: controller) else {
+            DiagLog.warn(.input, "pointer click", detail: "focus refused target=\(type(of: t)) in=\(type(of: controller))")
+            return
+        }
+        driver.activateFocused()
     }
 
     // MARK: 휠

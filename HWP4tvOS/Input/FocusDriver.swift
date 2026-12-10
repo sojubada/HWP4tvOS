@@ -78,14 +78,27 @@ final class FocusDriver {
         return view.window != nil
     }
 
+    /// 창 좌표로 본 "실제로 보이는" 사각형 — 잘라 내는 조상(스크롤 뷰 등)의 영역과 겹친 부분만.
+    /// 스크롤로 밀려 잘린 단추가 다른 자리에서 클릭되지 않게 한다.
+    func visibleFrame(of view: UIView, in window: UIWindow) -> CGRect {
+        var rect = view.convert(view.bounds, to: window)
+        var cur = view.superview
+        while let s = cur, s !== window {
+            if s.clipsToBounds { rect = rect.intersection(s.convert(s.bounds, to: window)) }
+            if rect.isNull || rect.isEmpty { return .null }
+            cur = s.superview
+        }
+        return rect.intersection(window.bounds)
+    }
+
     /// 창 좌표 point 아래에서 가장 작은 포커스 가능 뷰.
     func focusableView(at windowPoint: CGPoint, in controller: UIViewController) -> UIView? {
         guard let window = controller.view.window else { return nil }
         var best: UIView?
         var bestArea = CGFloat.greatestFiniteMagnitude
         for v in focusableViews(in: controller) {
-            let f = v.convert(v.bounds, to: window)
-            guard f.contains(windowPoint) else { continue }
+            let f = visibleFrame(of: v, in: window)
+            guard !f.isNull, f.contains(windowPoint) else { continue }
             let area = f.width * f.height
             if area < bestArea { best = v; bestArea = area }
         }
@@ -223,8 +236,13 @@ final class FocusDriver {
         var v: UIView? = focused
         while let cur = v, cur !== controller.view.superview {
             if let control = cur as? UIControl, control.isEnabled {
-                DiagLog.info(.input, "activate", detail: "control=\(type(of: control))")
-                control.sendActions(for: [.primaryActionTriggered, .touchUpInside])
+                // 한 가지 사건만 보낸다. UIButton 은 touchUpInside 를 받으면 primaryActionTriggered 도
+                // 스스로 내므로, 둘을 같이 보내면 UIAction 이 두 번 돈다
+                // (2026-12-11 로그: activate 한 번에 진단·입력 탐침 화면이 두 번 열림).
+                let event: UIControl.Event = control.allControlEvents.contains(.primaryActionTriggered)
+                    ? .primaryActionTriggered : .touchUpInside
+                DiagLog.info(.input, "activate", detail: "control=\(type(of: control)) event=\(event == .primaryActionTriggered ? "primary" : "touchUp")")
+                control.sendActions(for: event)
                 return true
             }
             if let cell = cur as? UITableViewCell, let table = cell.enclosing(UITableView.self),
@@ -271,7 +289,13 @@ final class FocusDriver {
         DiagLog.info(.input, "alert action", detail: "title=\(action.title ?? "-") enabled=\(action.isEnabled ? 1 : 0)")
         guard action.isEnabled else { return }
         // UIKit 이 부르는 바로 그 handler. 창이 닫힌 뒤 부르는 것이 시스템 순서와 같다.
-        let handler = HWPSafeValueForKey(action, "handler")
+        // 비공개 키라 블록이 아닌 것이 오면 부르지 않는다(부르면 바로 죽는다).
+        var handler: Any? = HWPSafeValueForKey(action, "handler")
+        if let h = handler, let blockClass = NSClassFromString("NSBlock"),
+           !(h as AnyObject).isKind(of: blockClass) {
+            DiagLog.warn(.input, "alert action", detail: "handler not a block type=\(type(of: h))")
+            handler = nil
+        }
         alert.dismiss(animated: true) {
             guard let handler else { return }
             typealias Handler = @convention(block) (UIAlertAction) -> Void

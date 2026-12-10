@@ -293,6 +293,9 @@ public final class DocumentViewerViewController: GCEventViewController {
         ribbonMode || FocusDriver.shared.isRequesting
     }
 
+    /// 리본 모드의 리모컨 누름만 여기로 온다. 문서 모드의 누름은 AppApplication 이 포커스 엔진보다
+    /// 먼저 가로채 remotePressBegan 으로 준다(RemotePressTarget) — 그래야 포커스된 리본 단추가
+    /// 선택 누름을 먼저 먹지 않는다.
     public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var passToSystem: Set<UIPress> = []
         for press in presses where press.key == nil {
@@ -301,15 +304,10 @@ public final class DocumentViewerViewController: GCEventViewController {
                 setRibbonMode(!ribbonMode)
             case (true, .menu):
                 setRibbonMode(false)
-            case (true, _):
+            case (false, _):
+                remotePressBegan(press.type)             // 가로채기가 빠졌을 때의 안전망
+            default:
                 passToSystem.insert(press)               // 리본: 방향·선택은 포커스 엔진의 몫
-            case (false, .leftArrow):  goToPage(page == 1 ? 1 : page - 1)
-            case (false, .rightArrow): goToPage(page + 1)
-            case (false, .upArrow):    canvas.scrollBy(dx: 0, dy: -160)
-            case (false, .downArrow):  canvas.scrollBy(dx: 0, dy: 160)
-            case (false, .menu):       dismiss(animated: true)
-            case (false, .select):     setRibbonMode(true)   // 문서에서 누르면 리본으로
-            default:                   passToSystem.insert(press)
             }
         }
         passedPresses.formUnion(passToSystem.map { ObjectIdentifier($0) })
@@ -328,6 +326,18 @@ public final class DocumentViewerViewController: GCEventViewController {
     public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let pass = presses.filter { passedPresses.remove(ObjectIdentifier($0)) != nil }
         if !pass.isEmpty { super.pressesCancelled(pass, with: event) }
+    }
+
+    private func documentModePress(_ type: UIPress.PressType) {
+        switch type {
+        case .leftArrow:  goToPage(page == 1 ? 1 : page - 1)
+        case .rightArrow: goToPage(page + 1)
+        case .upArrow:    canvas.scrollBy(dx: 0, dy: -160)
+        case .downArrow:  canvas.scrollBy(dx: 0, dy: 160)
+        case .menu:       dismiss(animated: true)
+        case .select, .playPause: setRibbonMode(true)   // 문서에서 누르면 리본으로
+        default: break
+        }
     }
 
     private func setRibbonMode(_ on: Bool) {
@@ -410,21 +420,24 @@ extension DocumentViewerViewController: KeyCommandTarget {
         if ribbonMode {
             // 리본에서는 방향·Return 을 기본 탐색(FocusDriver)에 맡긴다. 나가는 키만 받는다.
             switch code {
+            // Tab 은 문서↔리본 전환 키(문서 모드의 Tab = 리본으로)와 짝이다. 리본 안 이동은 방향키.
             case HIDKey.escape: setRibbonMode(false); return true
             case HIDKey.tab where modifiers.isEmpty: setRibbonMode(false); return true
             default: return false
             }
         }
+        // 쪽·스크롤 키는 수식키 없이 눌렀을 때만(⌘Space·⌥← 등 다른 조합을 쪽 넘김으로 먹지 않는다).
+        let plain = modifiers.isEmpty
         switch code {
-        case HIDKey.left where !command:  goToPage(page == 1 ? 1 : page - 1)
-        case HIDKey.right where !command: goToPage(page + 1)
-        case HIDKey.up:                   canvas.scrollBy(dx: 0, dy: -160)
-        case HIDKey.down:                 canvas.scrollBy(dx: 0, dy: 160)
-        case HIDKey.pageUp:               goToPage(page == 1 ? 1 : page - 1)
-        case HIDKey.pageDown, HIDKey.space: goToPage(page + 1)
-        case HIDKey.home:                 goToPage(1)
-        case HIDKey.end:                  goToPage(totalPages)
-        case HIDKey.tab:                  setRibbonMode(true)
+        case HIDKey.left where plain:     goToPage(page == 1 ? 1 : page - 1)
+        case HIDKey.right where plain:    goToPage(page + 1)
+        case HIDKey.up where plain:       canvas.scrollBy(dx: 0, dy: -160)
+        case HIDKey.down where plain:     canvas.scrollBy(dx: 0, dy: 160)
+        case HIDKey.pageUp where plain:   goToPage(page == 1 ? 1 : page - 1)
+        case HIDKey.pageDown where plain, HIDKey.space where plain: goToPage(page + 1)
+        case HIDKey.home where plain:     goToPage(1)
+        case HIDKey.end where plain:      goToPage(totalPages)
+        case HIDKey.tab where plain:      setRibbonMode(true)
         case HIDKey.escape:               dismiss(animated: true)
         case HIDKey.equal where command:  canvas.stepZoom(delta: 0.25)
         case HIDKey.minus where command:  canvas.stepZoom(delta: -0.25)
@@ -470,7 +483,23 @@ extension DocumentViewerViewController: PointerContentTarget {
         canvas.scrollBy(dx: 0, dy: CGFloat(-notches) * 120)
     }
 
+    /// 문서 위 오른쪽 클릭 = 기능 메뉴(Rob 2026-12-11, 3단계에서 편집 기능과 같이 넣는다).
+    /// 그때까지는 아무것도 하지 않는다 — 기본(뒤로)으로 두면 문서가 닫힌다.
     func pointerSecondary(at windowPoint: CGPoint) -> Bool {
-        false                            // 오른쪽 클릭 = 기본(뒤로 = 문서 닫기)
+        DiagLog.info(.input, "context menu", detail: "pending=stage3 page=\(page)")
+        return true
+    }
+
+    /// 리본 위 오른쪽 클릭 = 왼쪽 클릭(Rob 2026-12-11).
+    var pointerSecondaryOutsideClicks: Bool { true }
+}
+
+// MARK: - 리모컨 (AppApplication 이 포커스 엔진보다 먼저 준다)
+
+extension DocumentViewerViewController: RemotePressTarget {
+    var interceptsRemotePresses: Bool { !ribbonMode }
+
+    func remotePressBegan(_ type: UIPress.PressType) {
+        documentModePress(type)
     }
 }

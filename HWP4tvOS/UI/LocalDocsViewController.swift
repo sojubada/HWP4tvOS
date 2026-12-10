@@ -1,0 +1,151 @@
+import UIKit
+
+/// 앱 안에 이미 있는 hwp·hwpx 를 골라 연다 — NAS 에 붙지 않아도 된다.
+///
+/// 찾는 곳(모두 앱 자신의 컨테이너 안 — `/var/mobile/Media/` 아래는 쓰지도 읽지도 않는다)
+///  - `Library/Caches/NasDocs` : NAS 에서 내려받은 문서(시스템이 공간이 모자라면 비울 수 있다)
+///  - `tmp`                    : 임시 폴더
+///  - `Documents`              : 다른 경로로 들어온 문서가 있으면
+/// 한 단계 아래 폴더까지만 본다.
+final class LocalDocsViewController: UITableViewController {
+
+    private struct Item {
+        let url: URL
+        let bytes: Int64
+        let modified: Date
+        let source: String
+    }
+
+    private static let allowed: Set<String> = ["hwp", "hwpx"]
+    private var items: [Item] = []
+    private let traceId = DiagLog.newTrace()
+    private let emptyLabel = UILabel()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "기기 안 문서"
+        view.backgroundColor = UIColor(red: 0.078, green: 0.078, blue: 0.094, alpha: 1)
+        tableView.backgroundColor = .clear
+        tableView.rowHeight = 88
+        tableView.cellLayoutMarginsFollowReadableWidth = false
+
+        emptyLabel.text = "앱 안에 hwp·hwpx 문서가 없습니다.\nNAS 에서 한 번 연 문서가 여기 남습니다."
+        emptyLabel.numberOfLines = 0
+        emptyLabel.textAlignment = .center
+        emptyLabel.font = .systemFont(ofSize: 32, weight: .regular)
+        emptyLabel.textColor = UIColor(white: 0.72, alpha: 1)
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        reload()        // 문서를 닫고 돌아올 때도 다시 센다
+    }
+
+    private func reload() {
+        let started = Date()
+        let fm = FileManager.default
+        var roots: [(URL, String)] = []
+        if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            roots.append((caches.appendingPathComponent("NasDocs", isDirectory: true), "NAS 내려받음"))
+        }
+        roots.append((URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true), "임시"))
+        if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            roots.append((docs, "Documents"))
+        }
+
+        var found: [Item] = []
+        var seen: Set<String> = []
+        var unreadable = 0
+        for (root, source) in roots {
+            guard fm.fileExists(atPath: root.path) else { continue }
+            let level1: [URL]
+            do {
+                level1 = try fm.contentsOfDirectory(at: root,
+                                                    includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
+                                                    options: [.skipsHiddenFiles])
+            } catch {
+                unreadable += 1
+                DiagLog.warn(.storage, "local list", traceId: traceId,
+                             detail: "root=\(source) err=\(error.localizedDescription)")
+                continue
+            }
+            var candidates: [URL] = []
+            for u in level1 {
+                if (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    let sub = (try? fm.contentsOfDirectory(at: u,
+                                                           includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+                                                           options: [.skipsHiddenFiles])) ?? []
+                    candidates.append(contentsOf: sub)
+                } else {
+                    candidates.append(u)
+                }
+            }
+            for u in candidates where Self.allowed.contains(u.pathExtension.lowercased()) {
+                let path = u.standardizedFileURL.path
+                guard seen.insert(path).inserted else { continue }
+                let v = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                let bytes = Int64(v?.fileSize ?? 0)
+                guard bytes > 0 else { continue }       // 받다 만 빈 파일은 보이지 않는다
+                found.append(Item(url: u, bytes: bytes,
+                                  modified: v?.contentModificationDate ?? .distantPast, source: source))
+            }
+        }
+        items = found.sorted { $0.modified > $1.modified }
+        tableView.backgroundView = items.isEmpty ? emptyLabel : nil
+        tableView.reloadData()
+
+        let ms = Int(Date().timeIntervalSince(started) * 1000)
+        DiagLog.info(.storage, "local list", traceId: traceId,
+                     detail: "docs=\(items.count) roots=\(roots.count) unreadable=\(unreadable) ms=\(ms)")
+    }
+
+    // MARK: - 표
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        items.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "LocalDoc")
+            ?? UITableViewCell(style: .value1, reuseIdentifier: "LocalDoc")
+        let item = items[indexPath.row]
+        cell.textLabel?.text = item.url.lastPathComponent
+        cell.textLabel?.font = .systemFont(ofSize: 34, weight: .semibold)
+        cell.textLabel?.textColor = .white
+        cell.detailTextLabel?.text = "\(Self.size(item.bytes)) · \(Self.date(item.modified)) · \(item.source)"
+        cell.detailTextLabel?.font = .monospacedDigitSystemFont(ofSize: 28, weight: .regular)
+        cell.detailTextLabel?.textColor = UIColor(white: 0.72, alpha: 1)
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let item = items[indexPath.row]
+        guard FileManager.default.fileExists(atPath: item.url.path) else {
+            // 캐시는 시스템이 비울 수 있다 — 목록을 다시 센다.
+            DiagLog.warn(.storage, "local open", traceId: traceId, detail: "missing file=\(item.url.lastPathComponent)")
+            reload()
+            return
+        }
+        DiagLog.info(.storage, "local open", traceId: traceId,
+                     detail: "file=\(item.url.lastPathComponent) bytes=\(item.bytes) source=\(item.source)")
+        present(DocumentViewerViewController(fileURL: item.url), animated: true)
+    }
+
+    // MARK: - 표시
+
+    private static func size(_ b: Int64) -> String {
+        if b < 1024 { return "\(b)B" }
+        if b < 1024 * 1024 { return String(format: "%.0fKB", Double(b) / 1024) }
+        return String(format: "%.1fMB", Double(b) / 1024 / 1024)
+    }
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ko_KR")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
+    private static func date(_ d: Date) -> String { dateFormatter.string(from: d) }
+}

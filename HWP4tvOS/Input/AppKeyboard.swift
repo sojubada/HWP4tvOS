@@ -6,6 +6,16 @@ protocol KeyCommandTarget: AnyObject {
     func handleKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool
 }
 
+/// 리모컨 누름을 포커스 엔진보다 **먼저** 받고 싶은 화면.
+/// UIKit 은 누름을 포커스된 뷰부터 돌린다 — 포커스된 단추가 선택 누름을 먼저 먹으므로,
+/// 컨트롤러의 pressesBegan 에서는 막을 수 없다(Gemini 검증 Q6, 원문 확인).
+protocol RemotePressTarget: AnyObject {
+    /// 지금 리모컨 누름을 가로채는가(문서 보기의 문서 모드).
+    var interceptsRemotePresses: Bool { get }
+    /// 가로챈 누름의 began. ended·cancelled 는 AppApplication 이 짝을 맞춰 삼킨다.
+    func remotePressBegan(_ type: UIPress.PressType)
+}
+
 /// HID 키 번호. 글자 대신 키 자리로 판정한다(한글 입력 상태에서도 같게).
 enum HIDKey {
     static let returnKey = 40, escape = 41, backspace = 42, tab = 43, space = 44
@@ -65,12 +75,16 @@ enum AppKeyboard {
 /// (TV-safari hardware-keyboard-input.md 4.1절에서 확인된 문제). 그래서 키보드 누름(press.key != nil)은
 /// 모두 KeyRouter 로 보내고 UIKit 에는 넘기지 않는다. 리모컨 누름(press.key == nil)은 손대지 않는다.
 final class AppApplication: UIApplication {
+    /// began 을 가로챈 리모컨 누름. ended·cancelled 도 같이 삼켜야 포커스된 단추가 뗌으로 눌리지 않는다.
+    private var interceptedRemote: Set<ObjectIdentifier> = []
+
     override func sendEvent(_ event: UIEvent) {
         guard let pressesEvent = event as? UIPressesEvent else {
             super.sendEvent(event)
             return
         }
         let presses = pressesEvent.allPresses
+        if interceptRemote(presses) { return }
         let keyPresses = presses.filter { $0.key != nil }
         // 글 입력 칸이 열려 있으면 키보드 누름은 시스템 키보드 화면의 몫이다.
         guard !keyPresses.isEmpty, !UIResponder.isTextInputActive else {
@@ -87,6 +101,28 @@ final class AppApplication: UIApplication {
         // 리모컨 누름이 같이 실려 왔으면(드물다) 그것을 위해서만 UIKit 으로 넘긴다.
         if keyPresses.count < presses.count { super.sendEvent(event) }
     }
+
+    /// 사건의 누름이 모두 리모컨 누름이고 가로챌 대상이면 처리하고 true.
+    private func interceptRemote(_ presses: Set<UIPress>) -> Bool {
+        guard !presses.isEmpty, presses.allSatisfy({ $0.key == nil }) else { return false }
+        let ids = presses.map { ObjectIdentifier($0) }
+        // 앞서 began 을 가로챈 누름의 뒤 단계 — 모드가 바뀌었어도 끝까지 삼킨다.
+        if ids.allSatisfy({ interceptedRemote.contains($0) }) {
+            for p in presses where p.phase == .ended || p.phase == .cancelled {
+                interceptedRemote.remove(ObjectIdentifier(p))
+            }
+            return true
+        }
+        guard presses.allSatisfy({ $0.phase == .began }),
+              !FocusDriver.shared.isTransitioning,
+              let target = FocusDriver.shared.topController as? RemotePressTarget,
+              target.interceptsRemotePresses else { return false }
+        for p in presses {
+            interceptedRemote.insert(ObjectIdentifier(p))
+            target.remotePressBegan(p.type)
+        }
+        return true
+    }
 }
 
 extension UIResponder {
@@ -100,7 +136,14 @@ extension UIResponder {
     }
 
     /// 글 입력 칸이 입력을 받는 중인가.
-    static var isTextInputActive: Bool { currentFirst is UITextInput }
+    /// 첫 응답자가 글 입력이 아니어도, 맨 위 화면이 시스템 입력 화면(전체 화면 키보드)이면 그렇다고 본다 —
+    /// 키보드 안의 완료·취소로 포커스가 옮겨 간 동안 키를 삼키지 않기 위해서다(Gemini 검증 Q3, 추측 지적을 싸게 막음).
+    static var isTextInputActive: Bool {
+        if currentFirst is UITextInput { return true }
+        guard let top = FocusDriver.shared.topController else { return false }
+        let name = NSStringFromClass(type(of: top))
+        return name.contains("SystemInput") || name.contains("Keyboard")
+    }
 
     @objc private func hwp_captureFirstResponder() { UIResponder.found = self }
 }

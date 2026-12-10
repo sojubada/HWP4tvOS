@@ -66,7 +66,8 @@ final class X1MouseController: NSObject {
     var onAvailable: ((Bool) -> Void)?
 
     private(set) var stateText = "미연결"
-    var isConnected: Bool { peer?.state == .connected && xyChar != nil }
+    /// 메인 큐 전용 — notify(available:) 가 메인에서 바꾼다(블루투스 큐의 peer 를 메인에서 읽지 않는다).
+    private(set) var isConnected = false
 
     // MARK: 내부
 
@@ -83,6 +84,10 @@ final class X1MouseController: NSObject {
 
     private var lastButtons: X1Buttons = []
     private var wantScan = false
+    /// 블루투스 큐 전용. 백그라운드에서 false — 끊김 콜백이 연결을 다시 걸지 않게 한다(규칙 5).
+    /// 앞 판은 releaseLink 뒤 didDisconnect 가 곧바로 connect 를 다시 걸어, 백그라운드에서도
+    /// 중계기의 하나뿐인 슬롯을 잡고 있었고 복귀 때 연결이 두 번 잡혔다(2026-12-11 로그: connect·services·report ref 가 두 번씩).
+    private var linkHeld = true
     private var loggedFirstReport = false
     private var observers: [NSObjectProtocol] = []
 
@@ -114,7 +119,9 @@ final class X1MouseController: NSObject {
             self?.reacquire()
         })
         statsTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            self?.logStats()
+            guard let self else { return }
+            let state = self.stateText                 // 메인에서 읽고
+            self.btq.async { self.logStats(state: state) }   // 숫자는 그것을 쓰는 블루투스 큐에서 읽는다
         }
         DiagLog.info(.input, "x1 start", detail: "speed=\(speed)")
     }
@@ -126,6 +133,7 @@ final class X1MouseController: NSObject {
     private func releaseLink() {
         btq.async {
             guard let central = self.central else { return }
+            self.linkHeld = false
             if central.isScanning { central.stopScan() }
             if let p = self.peer { central.cancelPeripheralConnection(p) }
             self.setState("백그라운드")
@@ -136,7 +144,12 @@ final class X1MouseController: NSObject {
     private func reacquire() {
         guard wantScan else { return }
         btq.async {
-            if let p = self.peer, let central = self.central {
+            self.linkHeld = true
+            // 꺼져 있으면 여기서 걸지 않는다 — 켜질 때 centralManagerDidUpdateState 가 잇는다.
+            guard let central = self.central, central.state == .poweredOn else { return }
+            if let p = self.peer {
+                guard p.state == .disconnected else { return }        // 이미 붙었거나 붙는 중이면 두 번 걸지 않는다
+                p.delegate = self
                 central.connect(p, options: nil)                       // 규칙 6
                 DiagLog.info(.input, "x1 reconnect", detail: "reason=active name=\(p.name ?? "-")")
             } else {
@@ -200,7 +213,10 @@ final class X1MouseController: NSObject {
     }
 
     private func notify(available: Bool) {
-        DispatchQueue.main.async { [weak self] in self?.onAvailable?(available) }
+        DispatchQueue.main.async { [weak self] in
+            self?.isConnected = available
+            self?.onAvailable?(available)
+        }
     }
 
     /// 12비트 부호 확장.
@@ -209,10 +225,11 @@ final class X1MouseController: NSObject {
         return (m & 0x0800) != 0 ? Int16(bitPattern: m | 0xF000) : Int16(m)
     }
 
-    private func logStats() {
+    /// 블루투스 큐 전용(통계 숫자를 쓰는 큐와 같은 큐).
+    private func logStats(state: String) {
         // merged 가 0 에 가까우면 메인이 여유 있고, 크면 메인이 밀린다 — 숫자로 판정한다.
         let parts = ["xy=\(xyN)", "merged=\(mergedN)", "buttons=\(btnN)", "clicks=\(clicksN)",
-                     "wheel=\(wheelN)", "dist=\(Int(distance))", "speed=\(speed)", "state=\(stateText)"]
+                     "wheel=\(wheelN)", "dist=\(Int(distance))", "speed=\(speed)", "state=\(state)"]
         DiagLog.info(.input, "x1 stats", detail: parts.joined(separator: " "))
     }
 }
@@ -224,7 +241,12 @@ extension X1MouseController: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         DiagLog.info(.input, "x1 state", detail: "state=\(c.state.rawValue)")
         if c.state == .poweredOn {
-            scanIfPossible()
+            if let p = peer, linkHeld, p.state == .disconnected {
+                p.delegate = self
+                c.connect(p, options: nil)                 // 블루투스를 다시 켰을 때 — 재스캔 대신 같은 기기
+            } else {
+                scanIfPossible()
+            }
         } else {
             setState("블루투스 꺼짐")
             notify(available: false)
@@ -257,12 +279,18 @@ extension X1MouseController: CBCentralManagerDelegate {
         DiagLog.warn(.input, "x1 disconnected",
                      detail: "xy=\(xyN) buttons=\(btnN) err=\(error?.localizedDescription ?? "-")")
         xyChar = nil; btnChar = nil
+        // 누른 채 끊기면 다음 연결의 첫 누름이 "변화 없음"으로 버려진다 — 상태를 비운다.
+        // 화면 쪽(끌기 중인 대상의 뗌)은 PointerController 가 available=0 에서 정리한다.
+        lastButtons = []
         notify(available: false)
-        if wantScan {
+        if wantScan && linkHeld {
             peer = p                                   // 규칙 6 — 재스캔 대신 걸어 둔다
             p.delegate = self
             c.connect(p, options: nil)
             setState("끊김(대기 연결)")
+        } else if wantScan {
+            peer = p                                   // 백그라운드: 기기만 기억하고 걸지 않는다 — 복귀 때 reacquire
+            setState("백그라운드")
         } else {
             peer = nil
             setState("미연결")
