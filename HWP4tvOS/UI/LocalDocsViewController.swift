@@ -5,7 +5,6 @@ import UIKit
 /// 찾는 곳(모두 앱 자신의 컨테이너 안 — `/var/mobile/Media/` 아래는 쓰지도 읽지도 않는다)
 ///  - `Library/Caches/NasDocs` : NAS 에서 내려받은 문서(시스템이 공간이 모자라면 비울 수 있다)
 ///  - `tmp`                    : 임시 폴더
-///  - `Documents`              : 다른 경로로 들어온 문서가 있으면
 /// 한 단계 아래 폴더까지만 본다.
 final class LocalDocsViewController: UITableViewController {
 
@@ -49,9 +48,7 @@ final class LocalDocsViewController: UITableViewController {
             roots.append((caches.appendingPathComponent("NasDocs", isDirectory: true), "NAS 내려받음"))
         }
         roots.append((URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true), "임시"))
-        if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
-            roots.append((docs, "Documents"))
-        }
+        // Documents 는 읽기도 거부된다(2026-12-11 기기: "don't have permission to view it") — 찾지 않는다.
 
         var found: [Item] = []
         var seen: Set<String> = []

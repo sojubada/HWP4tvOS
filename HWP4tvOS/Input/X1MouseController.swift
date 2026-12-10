@@ -369,6 +369,17 @@ extension X1MouseController: CBPeripheralDelegate {
         }
     }
 
+    /// 구독 결과. 중계기 쪽 "연결은 됐는데 리포트가 0" 을 가르려면 이 줄이 필요하다
+    /// (2026-12-11 기기: connect·report ref 는 정상인데 xy=0 buttons=0).
+    func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
+        let which = c === xyChar ? "xy" : (c === btnChar ? "btn" : "?")
+        if let error {
+            DiagLog.error(.input, "x1 notify", error: error, detail: "ch=\(which)")
+        } else {
+            DiagLog.info(.input, "x1 notify", detail: "ch=\(which) on=\(c.isNotifying ? 1 : 0)")
+        }
+    }
+
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
         guard error == nil, let data = c.value, !data.isEmpty else { return }
         let b = Array(data)
