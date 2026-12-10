@@ -189,6 +189,10 @@ jobs:
           N=$(find Payload/HWP4tvOS.app/Fonts -maxdepth 1 \( -name '*.otf' -o -name '*.ttf' \) 2>/dev/null | wc -l | tr -d ' ')
           echo "번들 글꼴 ${N}개"; ls -l Payload/HWP4tvOS.app/Fonts || true
           [ "$N" -ge 4 ] || { echo "::error::번들 글꼴 없음 — project.yml Fonts 폴더 참조 확인"; exit 1; }
+          # 앱 아이콘이 컴파일돼 들어갔는가(Assets.car + Info.plist 의 CFBundleIcons)
+          ls -l Payload/HWP4tvOS.app/Assets.car || { echo "::error::Assets.car 없음 — 앱 아이콘 누락"; exit 1; }
+          plutil -extract CFBundleIcons xml1 -o - Payload/HWP4tvOS.app/Info.plist | head -20 \
+            || { echo "::error::CFBundleIcons 없음 — ASSETCATALOG_COMPILER_APPICON_NAME 확인"; exit 1; }
           zip -qry HWP4tvOS.tipa Payload
           ls -lh HWP4tvOS.tipa
 
