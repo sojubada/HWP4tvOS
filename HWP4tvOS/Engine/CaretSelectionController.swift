@@ -213,6 +213,30 @@ public final class CaretSelectionController {
         })
     }
 
+    // MARK: - 편집기와 맞추기
+
+    public var currentSelection: RhwpTextSelection? { selection }
+    public var hasCaret: Bool { position != nil }
+
+    /// 편집기(DocumentEditor)가 바꾼 선택을 받아 둔다. **onChange 를 부르지 않는다** —
+    /// 부르면 화면이 그것을 다시 편집기로 보내 되돌이가 생긴다.
+    public func adopt(selection: RhwpTextSelection, page: UInt32?) {
+        assert(Thread.isMainThread)
+        self.selection = selection
+        self.position = selection.focus
+        self.anchor = selection.anchor
+        if let page { self.page = page }
+        self.preferredX = nil
+    }
+
+    /// 편집 끝내기(Esc). 캐럿을 지운다.
+    public func clear() {
+        assert(Thread.isMainThread)
+        position = nil; anchor = nil; selection = nil; preferredX = nil
+        pendingDrag = nil
+        emit(caret: nil, selectionRects: [])
+    }
+
     private func emit(caret: RhwpCaretRect?, selectionRects: [RhwpSelectionRect]) {
         onChange?(CaretState(page: page, position: position, selection: selection,
                              caret: caret, selectionRects: selectionRects))

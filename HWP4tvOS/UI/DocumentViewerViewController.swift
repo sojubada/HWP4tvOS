@@ -13,6 +13,15 @@ public final class DocumentViewerViewController: GCEventViewController {
     private var session: RhwpSession?
     private var pipeline: PageRenderPipeline?
     private var caretController: CaretSelectionController?
+    /// 3단계 편집 코어. 읽기 전용 문서(HWP 3.0)에서는 만들지 않는다.
+    private var editor: DocumentEditor?
+    /// 편집 뒤 다시 그리기 — 한 번에 하나만 돌리고, 도는 동안 들어온 편집은 끝나고 한 번 더 그린다.
+    private var rerenderInFlight = false
+    private var rerenderDirty = false
+    /// 마지막 편집 결과의 캐럿·선택(쪽이 바뀌어 다시 그릴 때 다시 얹는다).
+    private var lastCaret: RhwpCaretRect?
+    private var lastSelectionRects: [RhwpSelectionRect] = []
+    private var editNote: String?
     private var benchmark: ForegroundBenchmarkHarness?
 
     private var totalPages: UInt32 = 1
@@ -67,6 +76,11 @@ public final class DocumentViewerViewController: GCEventViewController {
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         guard isBeingDismissed else { return }
+        // 조합 중인 글자를 굳힌 뒤 닫는다(엔진 스레드는 들어온 순서대로 돈다). 저장은 4단계.
+        editor?.finishComposition()
+        if editor?.hasBegunEditing == true {
+            DiagLog.info(.edit, "close with edits", detail: "saved=0 note=저장은 4단계")
+        }
         session?.close()      // 안에서 엔진 스레드로 보낸다
         session = nil
     }
@@ -178,6 +192,13 @@ public final class DocumentViewerViewController: GCEventViewController {
                 caret.onChange = { [weak self] state in self?.apply(state) }
                 self.caretController = caret
 
+                if !self.documentFormat.isPermanentlyReadOnly {
+                    let editor = DocumentEditor(session: opened)
+                    editor.onUpdate = { [weak self] update in self?.apply(update) }
+                    editor.onModeChange = { [weak self] in self?.updateStatus() }
+                    self.editor = editor
+                }
+
                 self.refreshRibbon()
                 self.updateStatus()
                 self.load(page: 1)
@@ -198,6 +219,7 @@ public final class DocumentViewerViewController: GCEventViewController {
             switch result {
             case .success(let rendered):
                 self.canvas.show(rendered)
+                self.drawDecorations()          // 캐럿이 이 쪽에 있으면 다시 얹는다
                 self.updateStatus()
                 // 다음 쪽을 미리 받아 둔다. 엔진 스레드가 하나라 넘김 체감이 여기서 갈린다.
                 if self.page < self.totalPages {
@@ -209,11 +231,96 @@ public final class DocumentViewerViewController: GCEventViewController {
         }
     }
 
+    /// 마우스(클릭·끌기)로 캐럿·선택이 바뀌었다.
     private func apply(_ state: CaretState) {
-        decorations.updateCaret(viewRect: state.caret.flatMap { canvas.viewRect(forCaret: $0) })
-        decorations.updateSelection(
-            viewRects: state.selectionRects.compactMap { canvas.viewRect(forSelection: $0) })
+        lastCaret = state.caret
+        lastSelectionRects = state.selectionRects
+        drawDecorations()
+        if let selection = state.selection { editor?.selectionChanged(selection) }
+        editNote = nil
         refreshRibbon(hasTextSelection: state.hasTextSelection)
+        updateStatus()
+    }
+
+    /// 편집기 결과. 캐럿·선택을 얹고, 문서가 바뀌었으면 쪽을 다시 그린다.
+    private func apply(_ update: DocumentEditor.Update) {
+        if let error = update.error {
+            let text = (error as? RhwpError).map { e -> String in
+                if case .engine(let code, let message, _) = e {
+                    return code == RhwpErrorCode.unsupported.rawValue
+                        ? "편집 불가(표·개체·조판 부호가 있는 문단은 4단계)" : message
+                }
+                return e.localizedDescription
+            } ?? error.localizedDescription
+            editNote = text
+            updateStatus()
+            return
+        }
+        if let info = update.info { totalPages = max(1, info.pageCount) }
+        guard let outcome = update.outcome else {
+            refreshRibbon()
+            return
+        }
+        editNote = nil
+        caretController?.adopt(selection: outcome.selection, page: update.caret?.page)
+        lastCaret = update.caret
+        lastSelectionRects = update.selectionRects
+        let targetPage = update.caret?.page ?? update.selectionRects.last?.page
+        if let target = targetPage, target != page, target >= 1 {
+            page = min(target, totalPages)        // 글이 다음 쪽으로 넘어갔다 — 따라간다
+            rerenderCurrentPage(force: true)
+        } else if outcome.documentChanged {
+            rerenderCurrentPage(force: false)
+        } else {
+            drawDecorations()
+        }
+        refreshRibbon(hasTextSelection: !outcome.selection.isCaret)
+        updateStatus()
+    }
+
+    /// 지금 쪽의 캐럿·선택만 그린다(다른 쪽 것은 숨긴다).
+    private func drawDecorations() {
+        let caret = lastCaret.flatMap { $0.page == page ? canvas.viewRect(forCaret: $0) : nil }
+        decorations.updateCaret(viewRect: caret)
+        decorations.updateSelection(
+            viewRects: lastSelectionRects.filter { $0.page == page }
+                .compactMap { canvas.viewRect(forSelection: $0) })
+    }
+
+    /// 편집 뒤 지금 쪽을 다시 그린다. 화면을 비우지 않고(깜박임 없이) 새 그림으로 바꾼다.
+    /// 캐시 키에 리비전이 들어 있어 옛 그림은 맞지 않는다.
+    private func rerenderCurrentPage(force: Bool) {
+        guard let pipeline else { return }
+        if rerenderInFlight { rerenderDirty = true; return }
+        rerenderInFlight = true
+        rerenderDirty = false
+        let wanted = page
+        pipeline.renderPage(page: wanted, scale: renderScale) { [weak self] result in
+            guard let self else { return }
+            self.rerenderInFlight = false
+            if case .success(let rendered) = result, rendered.page == self.page {
+                self.canvas.show(rendered)
+                self.drawDecorations()
+            }
+            if self.rerenderDirty || wanted != self.page {
+                self.rerenderCurrentPage(force: true)
+            }
+        }
+    }
+
+    /// 문서 위에 캐럿이 있어 키보드가 글을 고치는 상태인가.
+    private var isTextEditing: Bool {
+        editor != nil && (caretController?.hasCaret ?? false)
+    }
+
+    /// Esc — 편집을 끝낸다(조합을 굳히고 캐럿을 지운다). 문서는 닫지 않는다.
+    private func endTextEditing() {
+        editor?.finishComposition()
+        caretController?.clear()
+        lastCaret = nil
+        lastSelectionRects = []
+        drawDecorations()
+        updateStatus()
     }
 
     // MARK: - 리본
@@ -244,6 +351,11 @@ public final class DocumentViewerViewController: GCEventViewController {
                 self.toggle("VW-06", on: self.canvas.isNightMode)
             case "FL-10":
                 self.showDocumentInfo()
+            case "ED-10": self.editor?.undo()
+            case "ED-11": self.editor?.redo()
+            case "ED-06": self.editor?.cut()
+            case "ED-07": self.editor?.copy()
+            case "ED-08", "ED-09": self.editor?.paste()
             default:
                 DiagLog.info(.ui, "미구현 기능키", detail: "action=\(item.actionID)")
             }
@@ -259,7 +371,7 @@ public final class DocumentViewerViewController: GCEventViewController {
         ribbon.refresh(context: RibbonContext(
             isReadOnlyDocument: documentFormat.isPermanentlyReadOnly,
             hasTextSelection: hasTextSelection,
-            isEditing: isEngineEditing),
+            isEditing: isEngineEditing || isTextEditing),
                        activeToggleActionIDs: activeToggleActionIDs)
     }
 
@@ -278,7 +390,14 @@ public final class DocumentViewerViewController: GCEventViewController {
         var line = "\(fileURL.lastPathComponent) · 쪽 \(page)/\(totalPages)"
             + " · \(documentFormat.rawValue.uppercased()) · \(footprint)MB"
         if let note { line += " · \(note)" }
-        line += ribbonMode ? " · [리본] Menu·Esc=문서로" : " · [문서] ▶︎·Tab=리본"
+        if let editNote { line += " · ⚠︎ \(editNote)" }
+        if ribbonMode {
+            line += " · [리본] Menu·Esc=문서로"
+        } else if isTextEditing, let editor {
+            line += " · [편집 \(editor.koreanMode ? "한" : "영")] 한/영·CapsLock 전환 · Esc=편집 끝"
+        } else {
+            line += " · [문서] 클릭=편집 · ▶︎·Tab=리본"
+        }
         statusLabel.text = line
         readOnlyLabel.text = documentFormat.readOnlyBannerText
     }
@@ -426,6 +545,7 @@ extension DocumentViewerViewController: KeyCommandTarget {
             default: return false
             }
         }
+        if isTextEditing, handleEditKey(code: code, modifiers: modifiers) { return true }
         // 쪽·스크롤 키는 수식키 없이 눌렀을 때만(⌘Space·⌥← 등 다른 조합을 쪽 넘김으로 먹지 않는다).
         let plain = modifiers.isEmpty
         switch code {
@@ -451,6 +571,89 @@ extension DocumentViewerViewController: KeyCommandTarget {
         default:                          return false
         }
         return true
+    }
+}
+
+// MARK: - 글 고치기 키 (3단계)
+
+extension DocumentViewerViewController {
+    /// 캐럿이 있을 때의 키. 처리했으면 true. 쪽 넘김(PgUp/PgDn)·리본(Tab)·확대(⌘=)는 아래 공통 처리로 넘긴다.
+    fileprivate func handleEditKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
+        guard let editor else { return false }
+        let command = modifiers.contains(.command)
+        let control = modifiers.contains(.control)
+        let option = modifiers.contains(.alternate)
+        let shift = modifiers.contains(.shift)
+
+        // 한/영: 한/영 키(LANG1), Caps Lock, ⌃Space, 오른쪽 Alt 홀로(AppKeyboard 가 LANG1 로 바꿔 준다).
+        if code == HIDKey.lang1 || code == HIDKey.capsLock || (code == HIDKey.space && control) {
+            editor.toggleKorean()
+            return true
+        }
+        if command {
+            switch LatinKeyMap.latin(code: code, shift: false) ?? "" {
+            case "z": shift ? editor.redo() : editor.undo(); return true
+            case "y": editor.redo(); return true
+            case "a": editor.selectAll(); return true
+            case "c": editor.copy(); return true
+            case "x": editor.cut(); return true
+            case "v": editor.paste(); return true
+            default: break
+            }
+        }
+        switch code {
+        case HIDKey.escape:
+            endTextEditing(); return true
+        case HIDKey.returnKey, HIDKey.keypadEnter:
+            editor.splitParagraph(); return true
+        case HIDKey.backspace:
+            editor.backspace(); return true
+        case HIDKey.deleteForward:
+            editor.deleteForward(); return true
+        case HIDKey.left where !command && !option:  editor.move(.left, extend: shift); return true
+        case HIDKey.right where !command && !option: editor.move(.right, extend: shift); return true
+        case HIDKey.up where !command && !option:    editor.move(.up, extend: shift); return true
+        case HIDKey.down where !command && !option:  editor.move(.down, extend: shift); return true
+        case HIDKey.home where !command: editor.move(.home, extend: shift); return true
+        case HIDKey.end where !command:  editor.move(.end, extend: shift); return true
+        default: break
+        }
+        // 글자 — 키 자리에서 읽는다(시스템 입력 언어가 한국어여도 같게).
+        if !command, !control, !option, let text = LatinKeyMap.latin(code: code, shift: shift),
+           let ch = text.first {
+            if ch == " " { editor.insert(" ") } else { editor.typeKey(latin: ch) }
+            return true
+        }
+        return false
+    }
+
+    /// 문서 위 오른쪽 클릭 메뉴(Rob 2026-12-11: 윈도우 방식). 마우스·키보드·리모컨으로 고른다.
+    fileprivate func presentContextMenu() {
+        guard let editor else {
+            DiagLog.info(.input, "context menu", detail: "readonly=1")
+            return
+        }
+        editor.finishComposition()
+        let sheet = UIAlertController(title: "편집", message: nil, preferredStyle: .actionSheet)
+        func add(_ title: String, enabled: Bool = true, _ run: @escaping () -> Void) {
+            let action = UIAlertAction(title: title, style: .default) { _ in
+                DiagLog.info(.input, "context menu", detail: "action=\(title)")
+                run()
+            }
+            action.isEnabled = enabled
+            sheet.addAction(action)
+        }
+        let hasSelection = !(caretController?.currentSelection?.isCaret ?? true)
+        add("되돌리기", enabled: editor.canUndo) { editor.undo() }
+        add("다시 실행", enabled: editor.canRedo) { editor.redo() }
+        add("오려두기", enabled: hasSelection) { editor.cut() }
+        add("복사", enabled: hasSelection) { editor.copy() }
+        add("붙이기", enabled: editor.hasClipboard) { editor.paste() }
+        add("모두 선택") { editor.selectAll() }
+        add(editor.koreanMode ? "영문 입력으로" : "한글 입력으로") { editor.toggleKorean() }
+        add("편집 끝내기") { [weak self] in self?.endTextEditing() }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
     }
 }
 
@@ -483,10 +686,15 @@ extension DocumentViewerViewController: PointerContentTarget {
         canvas.scrollBy(dx: 0, dy: CGFloat(-notches) * 120)
     }
 
-    /// 문서 위 오른쪽 클릭 = 기능 메뉴(Rob 2026-12-11, 3단계에서 편집 기능과 같이 넣는다).
-    /// 그때까지는 아무것도 하지 않는다 — 기본(뒤로)으로 두면 문서가 닫힌다.
+    /// 문서 위 오른쪽 클릭 = 기능 메뉴(Rob 2026-12-11). 캐럿이 없으면 그 자리에 먼저 놓는다
+    /// (선택 안을 누른 경우는 선택을 그대로 둔다 — 윈도우 방식).
     func pointerSecondary(at windowPoint: CGPoint) -> Bool {
-        DiagLog.info(.input, "context menu", detail: "pending=stage3 page=\(page)")
+        ribbonMode = false
+        if !(caretController?.hasCaret ?? false),
+           let documentPoint = canvas.documentPoint(from: canvasPoint(windowPoint)) {
+            caretController?.placeCaret(page: page, documentPoint: documentPoint)
+        }
+        presentContextMenu()
         return true
     }
 

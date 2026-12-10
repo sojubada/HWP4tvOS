@@ -22,6 +22,7 @@ enum HIDKey {
     static let home = 74, pageUp = 75, deleteForward = 76, end = 77, pageDown = 78
     static let right = 79, left = 80, down = 81, up = 82
     static let keypadEnter = 88
+    static let capsLock = 57, lang1 = 144, rightAlt = 230, leftAlt = 226
     static let a = 4, d = 7, w = 26, zero = 39, nine = 38, minus = 45, equal = 46
 }
 
@@ -33,14 +34,51 @@ enum HIDKey {
 ///  2) 안 받으면 기본 탐색 — 방향키 = 포커스 이동, Return·Enter·Space = 실행, Esc = 취소·뒤로, Tab = 다음.
 enum AppKeyboard {
 
+    /// 오른쪽 Alt 를 홀로 눌렀다 뗐는가 — 한국어 배열 키보드의 한/영 키가 이것으로 오는 경우가 많다.
+    private static var lonelyAlt: Int?
+    /// 누르고 있으면 되풀이하는 키(지우기·방향·Delete). 블루투스 키보드는 스스로 되풀이를 보내지 않는다.
+    private static let repeatable: Set<Int> = [HIDKey.backspace, HIDKey.deleteForward,
+                                               HIDKey.left, HIDKey.right, HIDKey.up, HIDKey.down]
+    private static var repeatTimer: Timer?
+    private static var repeatCode: Int?
+
     static func install() {
         KeyRouter.shared.sink = { _, code, mods, down in
             // 글 입력 칸(시스템 키보드 화면)이 열려 있으면 시스템에 맡긴다 — NAS 주소·비밀번호 입력.
             if UIResponder.isTextInputActive { return false }
-            guard down else { return true }        // 뗌은 삼킨다(처리는 누름에서)
-            return route(code: code, modifiers: mods)
+            guard down else {
+                if code == repeatCode { stopRepeat() }
+                if (code == HIDKey.rightAlt || code == HIDKey.leftAlt), lonelyAlt == code {
+                    lonelyAlt = nil
+                    route(code: HIDKey.lang1, modifiers: [])     // 한/영 전환으로 넘긴다
+                }
+                return true                                       // 뗌은 삼킨다(처리는 누름에서)
+            }
+            lonelyAlt = (code == HIDKey.rightAlt) ? code : nil
+            stopRepeat()                                          // 다른 키를 누르면 되풀이를 멈춘다
+            let handled = route(code: code, modifiers: mods)
+            if handled, repeatable.contains(code) { startRepeat(code: code, modifiers: mods) }
+            return handled
         }
         DiagLog.info(.input, "app keyboard", detail: "installed=1")
+    }
+
+    private static func startRepeat(code: Int, modifiers: UIKeyModifierFlags) {
+        stopRepeat()
+        repeatCode = code
+        repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.42, repeats: false) { _ in
+            guard repeatCode == code else { return }
+            repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { t in
+                guard repeatCode == code else { t.invalidate(); return }
+                route(code: code, modifiers: modifiers)
+            }
+        }
+    }
+
+    private static func stopRepeat() {
+        repeatTimer?.invalidate()
+        repeatTimer = nil
+        repeatCode = nil
     }
 
     @discardableResult

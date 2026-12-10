@@ -308,6 +308,18 @@ public struct RhwpCapabilities: Decodable, Sendable {
 ///
 /// `preferredX` 는 세로 이동에서 "원래 열"을 이어 가는 값이고, 세로 이동이 아닌 명령은 null 이다.
 /// `outcome` 만 꺼내면 이 값을 잃어 ↑↓ 이동이 들쭉날쭉해진다.
+/// `copySelection`·`cutSelection` 응답. 봉투에 `kind`·`payload`·`outcome` 이 나란히 실린다
+/// (session.rs:891-894). 복사는 `outcome` 이 null 이다.
+public struct RhwpClipboardPayload: Decodable, Sendable {
+    public var plainText: String
+    public var html: String?
+}
+
+public struct RhwpClipboardResult: Decodable, Sendable {
+    public var payload: RhwpClipboardPayload
+    public var outcome: RhwpEditOutcome?
+}
+
 public struct RhwpCommandResult: Decodable, Sendable {
     public var outcome: RhwpEditOutcome
     public var preferredX: Double?

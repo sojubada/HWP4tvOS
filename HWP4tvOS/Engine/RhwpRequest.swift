@@ -141,8 +141,11 @@ public enum RhwpRequest: Encodable {
         case .executeCommand:
             // outcome 과 preferredX 가 나란히 실린다 → 봉투째 읽는다(RhwpCommandResult)
             return nil
+        case .copySelection, .cutSelection:
+            // payload 와 outcome(복사는 null)이 나란히 실린다 → 봉투째(RhwpClipboardResult)
+            return nil
         case .beginEdit, .setSelection, .replaceSelection,
-             .pasteText, .pasteHtml, .copySelection, .cutSelection,
+             .pasteText, .pasteHtml,
              .beginComposition, .updateComposition, .commitComposition,
              .cancelComposition, .focusLost, .undo, .redo, .clearHistory:
             return "outcome"
