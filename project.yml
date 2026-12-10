@@ -36,6 +36,11 @@ targets:
         UIRequiredDeviceCapabilities: [arm64]
         NSBluetoothAlwaysUsageDescription: 마우스 중계기와 연결합니다
         NSLocalNetworkUsageDescription: 진단 로그를 집 안의 NAS로 보냅니다
+        # NAS WebDAV 가 http://cooltall.iptime.org:7707 (평문 HTTP, DDNS 이름)이다. ATS 가 막아 업로드가 실패했다.
+        # NSAllowsArbitraryLoads 는 **혼자** 둬야 한다 — NSAllowsLocalNetworking 같은 키가 함께 있으면 tvOS 가
+        # 이 키를 무시해 .local·사설 IP 만 열리고 DDNS 이름은 여전히 막힌다(Argo Spartan/Info.plist 에서 확인된 사실).
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         GCSupportsControllerUserInteraction: true
         UIApplicationSupportsMultipleScenes: false
     settings:
