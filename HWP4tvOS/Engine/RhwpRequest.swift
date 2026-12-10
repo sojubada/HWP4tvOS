@@ -174,6 +174,17 @@ public enum RhwpRequest: Encodable {
         case paths, environment, format, token
     }
 
+    /// 쪽 번호 규약: **Swift(화면·파이프라인·캐시)는 1부터, 엔진 요청은 0부터**(코어 check_page 가 0-based).
+    /// 바꾸는 곳을 여기 한 곳으로 모은다. 응답의 page(RhwpCaretRect·RhwpSelectionRect)는 디코딩 때 +1 한다(RhwpContract).
+    static func wirePage(_ page: UInt32) throws -> UInt32 {
+        guard page >= 1 else {
+            throw EncodingError.invalidValue(page, .init(codingPath: [],
+                debugDescription: "page 는 1부터다(화면 규약). 0 은 받지 않는다"))
+        }
+        return page - 1
+    }
+
+
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(op, forKey: .op)
@@ -183,7 +194,7 @@ public enum RhwpRequest: Encodable {
             break
 
         case let .hitTest(page, x, y):
-            try c.encode(page, forKey: .page)
+            try c.encode(Self.wirePage(page), forKey: .page)
             try c.encode(x, forKey: .x)
             try c.encode(y, forKey: .y)
 
@@ -242,20 +253,20 @@ public enum RhwpRequest: Encodable {
             try c.encode(rev, forKey: .expectedRevision)
 
         case let .pageSize(page):
-            try c.encode(page, forKey: .page)
+            try c.encode(Self.wirePage(page), forKey: .page)
 
         case let .render(page, scale):
-            try c.encode(page, forKey: .page)
+            try c.encode(Self.wirePage(page), forKey: .page)
             try c.encode(scale, forKey: .scale)
 
         case let .renderPagePdf(page, scale, fontPaths):
-            try c.encode(page, forKey: .page)
+            try c.encode(Self.wirePage(page), forKey: .page)
             try c.encode(scale, forKey: .scale)
             try c.encode(fontPaths, forKey: .fontPaths)
 
         case let .renderRegion(page, x, y, w, h, scale),
              let .renderTiledRegion(page, x, y, w, h, scale):
-            try c.encode(page, forKey: .page)
+            try c.encode(Self.wirePage(page), forKey: .page)
             try c.encode(x, forKey: .x)
             try c.encode(y, forKey: .y)
             try c.encode(w, forKey: .width)
