@@ -9,7 +9,7 @@ import UIKit
 ///  - 오른쪽 Ctrl: 진짜 Ctrl(228)인 키보드와 한자 키(LANG2 145)로 바뀐 키보드.
 /// 그래서 "왼쪽 Ctrl+A · 오른쪽 Ctrl+A · 복사 단축키 · 한/영 · 한자"를 눌러 보게 하고 그 HID 번호를 쓴다.
 struct KeyboardProfile: Codable, Equatable {
-    enum ShortcutModifier: String, Codable { case command, control }
+    enum ShortcutModifier: String, Codable { case command, control, either }
 
     var shortcutModifier: ShortcutModifier
     /// 한/영 전환으로 볼 키. 수식키 번호(224~231)면 "홀로 눌렀다 뗐을 때"만 전환한다.
@@ -23,7 +23,13 @@ struct KeyboardProfile: Codable, Equatable {
 
     var summary: String {
         let toggle = hangulToggleCodes.map(KeyboardProfile.name(of:)).joined(separator: "·")
-        return "단축키 \(shortcutModifier == .command ? "⌘" : "Ctrl") · 한/영 \(toggle)"
+        let shortcut: String
+        switch shortcutModifier {
+        case .command: shortcut = "⌘"
+        case .control: shortcut = "Ctrl"
+        case .either: shortcut = "⌘·Ctrl"
+        }
+        return "단축키 \(shortcut) · 한/영 \(toggle)"
             + " · 한자 \(hanjaCode.map(KeyboardProfile.name(of:)) ?? "없음")"
             + " · 오른쪽 Ctrl \(rightControlCode.map(KeyboardProfile.name(of:)) ?? "없음")"
     }
@@ -79,7 +85,7 @@ final class KeyboardProfileStore {
         switch profile?.shortcutModifier {
         case .command?: return modifiers.contains(.command)
         case .control?: return modifiers.contains(.control)
-        case nil: return modifiers.contains(.command) || modifiers.contains(.control)
+        case .either?, nil: return modifiers.contains(.command) || modifiers.contains(.control)
         }
     }
 
@@ -111,7 +117,7 @@ final class KeyboardSetupViewController: UIViewController, KeyCommandTarget {
             case .shortcut:     return "③ 평소 '복사' 할 때 누르는 단축키를 누르십시오\n(윈도우 배열 Ctrl+C · 맥 배열 ⌘+C)"
             case .hangul:       return "④ 한/영 키를 누르십시오\n(Caps Lock 으로 바꿔 쓰시면 Caps Lock)"
             case .hanja:        return "⑤ 한자 키를 누르십시오 (없으면 Esc)"
-            case .done:         return "다 됐습니다. Return = 저장 · Esc = 다시"
+            case .done:         return "다 됐습니다. Return = 저장 · Esc = 다시 · 리모컨 Menu = 저장 않고 나가기"
             }
         }
     }
@@ -120,9 +126,13 @@ final class KeyboardSetupViewController: UIViewController, KeyCommandTarget {
 
     private var step: Step = .leftControl
     private var lastModifier: Int?
-    private var draft = KeyboardProfile(shortcutModifier: .command, hangulToggleCodes: [],
-                                        hanjaCode: nil, leftControlCode: nil, rightControlCode: nil,
-                                        vendor: "-", createdAt: Date())
+    /// 건너뛴 단계는 "둘 다 받음"(either)으로 남는다 — 안내문과 같게(Gemini 보통).
+    private static func blankDraft() -> KeyboardProfile {
+        KeyboardProfile(shortcutModifier: .either, hangulToggleCodes: [],
+                        hanjaCode: nil, leftControlCode: nil, rightControlCode: nil,
+                        vendor: GCKeyboard.coalesced?.vendorName ?? "-", createdAt: Date())
+    }
+    private var draft = KeyboardSetupViewController.blankDraft()
     private let promptLabel = UILabel()
     private let logLabel = UILabel()
     private var lines: [String] = []
@@ -148,7 +158,6 @@ final class KeyboardSetupViewController: UIViewController, KeyCommandTarget {
             logLabel.leadingAnchor.constraint(equalTo: promptLabel.leadingAnchor),
             logLabel.trailingAnchor.constraint(equalTo: promptLabel.trailingAnchor),
         ])
-        draft.vendor = GCKeyboard.coalesced?.vendorName ?? "-"
         render()
         DiagLog.info(.ui, "screen enter", detail: "screen=keyboardSetup")
     }
@@ -192,9 +201,11 @@ final class KeyboardSetupViewController: UIViewController, KeyCommandTarget {
             }
         case .rightControl:
             if code == HIDKey.escape { note("오른쪽 Ctrl: 없음"); advance(); return true }
-            if modifiers.contains(.control), let m = lastModifier, m != draft.leftControlCode {
+            if modifiers.contains(.control), let m = lastModifier {
                 draft.rightControlCode = m
-                note("오른쪽 Ctrl = \(KeyboardProfile.name(of: m))")
+                // 좌우가 같은 번호를 보내는 키보드도 있다 — 멈추지 않고 그대로 적는다(Gemini 보통).
+                note(m == draft.leftControlCode ? "오른쪽 Ctrl = 왼쪽과 같은 번호(\(KeyboardProfile.name(of: m)))"
+                                                : "오른쪽 Ctrl = \(KeyboardProfile.name(of: m))")
                 advance()
             } else if !modifiers.contains(.control) {
                 // Ctrl 없이 다른 번호가 왔다 — 오른쪽 Ctrl 자리가 한자 등 다른 키다.
@@ -230,7 +241,9 @@ final class KeyboardSetupViewController: UIViewController, KeyCommandTarget {
                 finish()
             } else if code == HIDKey.escape {
                 lines = []
+                draft = KeyboardSetupViewController.blankDraft()     // 다시 할 때 앞 값을 남기지 않는다
                 step = .leftControl
+                lastModifier = nil
                 render()
             }
         }

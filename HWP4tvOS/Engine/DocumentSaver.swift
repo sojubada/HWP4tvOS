@@ -33,11 +33,14 @@ public final class DocumentSaver {
     private let session: RhwpSession
     private let sourceURL: URL
     private let nasOrigin: NasOrigin?
+    /// 원본을 연 암호 — 저장본이 암호를 지니면 검증용 다시 열기에 쓴다(Gemini 낮음).
+    private let password: String?
     private let engine = RhwpEngineThread.shared
 
-    public init(session: RhwpSession, sourceURL: URL, nasOrigin: NasOrigin?) {
+    public init(session: RhwpSession, sourceURL: URL, password: String? = nil, nasOrigin: NasOrigin?) {
         self.session = session
         self.sourceURL = sourceURL
+        self.password = password
         self.nasOrigin = nasOrigin
     }
 
@@ -62,52 +65,51 @@ public final class DocumentSaver {
 
     public func save(completion: @escaping (Result<Report, Error>) -> Void) {
         let session = self.session
+        let password = self.password
         let name = Self.copyName(for: sourceURL)
         let traceId = DiagLog.newTrace()
         let started = Date()
 
         engine.perform({ () throws -> Report in
+            var savedURL: URL?
             let prepared = try session.request(.prepareSave(format: .hwpx),
                                                as: RhwpPrepareSaveResult.self, traceId: traceId)
+            // prepareSave 가 성공한 뒤로는 어느 단계에서 실패해도 cancelSave 를 **한 번** 부른다(Gemini 높음 —
+            // 쪽 수 읽기·폴더 만들기 실패가 빠져 있었다). acknowledgeSave 가 끝나면 더는 부르지 않는다.
             let data: Data
+            let expected: UInt32
             do {
                 data = try session.takeBuffer(prepared.buffer, byteLength: prepared.byteLength)
-            } catch {
-                try? session.request(.cancelSave(token: prepared.token), traceId: traceId)
-                throw error
-            }
 
-            // 검증 1겹 — 다시 열어 쪽 수를 맞춘다.
-            let expected = try session.request(.info, as: RhwpInfoResult.self, traceId: traceId).pageCount
-            let reopenedPages: UInt32
-            do {
-                let probe = try RhwpSession(data: data, password: nil, traceId: traceId)
-                defer { probe.close() }
-                reopenedPages = try probe.request(.info, as: RhwpInfoResult.self, traceId: traceId).pageCount
-            } catch {
-                try? session.request(.cancelSave(token: prepared.token), traceId: traceId)
-                DiagLog.error(.storage, "save verify reopen failed", traceId: traceId, error: error,
-                              detail: "bytes=\(data.count)")
-                throw RhwpError.engine(code: "documentError",
-                                       message: "저장본을 다시 열지 못했습니다 — 파일을 쓰지 않았습니다", op: "save")
-            }
-            guard reopenedPages == expected else {
-                try? session.request(.cancelSave(token: prepared.token), traceId: traceId)
-                DiagLog.warn(.storage, "save verify mismatch", traceId: traceId,
-                             detail: "pages=\(expected) reopened=\(reopenedPages) bytes=\(data.count)")
-                throw RhwpError.engine(code: "documentError",
-                                       message: "저장본 쪽 수가 다릅니다(\(expected)→\(reopenedPages)) — 파일을 쓰지 않았습니다",
-                                       op: "save")
-            }
-
-            let url = try Self.savedDirectory().appendingPathComponent(name)
-            do {
+                // 검증 1겹 — 다시 열어 쪽 수를 맞춘다.
+                expected = try session.request(.info, as: RhwpInfoResult.self, traceId: traceId).pageCount
+                let reopenedPages: UInt32
+                do {
+                    let probe = try RhwpSession(data: data, password: password, traceId: traceId)
+                    defer { probe.close() }
+                    reopenedPages = try probe.request(.info, as: RhwpInfoResult.self, traceId: traceId).pageCount
+                } catch {
+                    DiagLog.error(.storage, "save verify reopen failed", traceId: traceId, error: error,
+                                  detail: "bytes=\(data.count)")
+                    throw RhwpError.engine(code: "documentError",
+                                           message: "저장본을 다시 열지 못했습니다 — 파일을 쓰지 않았습니다", op: "save")
+                }
+                guard reopenedPages == expected else {
+                    DiagLog.warn(.storage, "save verify mismatch", traceId: traceId,
+                                 detail: "pages=\(expected) reopened=\(reopenedPages) bytes=\(data.count)")
+                    throw RhwpError.engine(code: "documentError",
+                                           message: "저장본 쪽 수가 다릅니다(\(expected)→\(reopenedPages)) — 파일을 쓰지 않았습니다",
+                                           op: "save")
+                }
+                let url = try Self.savedDirectory().appendingPathComponent(name)
                 try data.write(to: url, options: .atomic)      // 임시 파일에 다 쓴 뒤 바꾼다
+                savedURL = url
             } catch {
                 try? session.request(.cancelSave(token: prepared.token), traceId: traceId)
                 throw error
             }
             try session.request(.acknowledgeSave(token: prepared.token), traceId: traceId)
+            let url = savedURL!
 
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             let parts: [String] = [

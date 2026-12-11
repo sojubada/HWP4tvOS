@@ -289,6 +289,8 @@ pub(crate) fn apply_char_format(
         if start == end {
             return Err(NativeHostError::InvalidArgument("select text first".into()));
         }
+        // 실제로 고친 문단이 없으면 거부한다 — 빈 되돌리기 기록을 남기지 않는다(문단 끝~다음 문단 처음 선택 등).
+        let mut changed = 0usize;
         for paragraph in start.paragraph..=end.paragraph {
             let from = if paragraph == start.paragraph { start.scalar_offset as usize } else { 0 };
             let to = if paragraph == end.paragraph {
@@ -298,7 +300,11 @@ pub(crate) fn apply_char_format(
             };
             if to > from {
                 core.apply_char_format_native(start.section as usize, paragraph as usize, from, to, props)?;
+                changed += 1;
             }
+        }
+        if changed == 0 {
+            return Err(NativeHostError::InvalidArgument("selection holds no text".into()));
         }
         Ok(selection.clone())
     })
@@ -353,7 +359,11 @@ pub(crate) fn find_text(
     parse_json(&raw, "search")
 }
 
-/// 모두 바꾸기 — 되돌리기 한 번으로 전부 되돌아간다. 바꾼 뒤 캐럿은 문서 처음.
+/// 모두 바꾸기 — 되돌리기 한 번으로 전부 되돌아간다.
+/// 바꾼 뒤 캐럿은 **지금 선택이 있던 문단의 처음** — 그 문단은 본문 글 문단임이 이미 확인됐고
+/// (edit_transaction 의 본문 검사) 모두 바꾸기는 문단 수를 바꾸지 않는다. 문서 처음 (0,0,0)은
+/// 첫 문단이 표·개체이면 validate_selection 에서 전체가 롤백된다(Gemini 높음).
+/// 찾기 확인은 표 안까지 본다 — 코어 replace_all_native 가 표 안도 바꾸므로 둘을 맞춘다.
 /// 바꿀 것이 없으면 기록을 남기지 않는다(outcome 없음, count 0).
 pub(crate) fn replace_all(
     editor: &mut NativeEditor,
@@ -362,15 +372,21 @@ pub(crate) fn replace_all(
     text: &str,
     case_sensitive: bool,
 ) -> Result<(Option<NativeEditOutcome>, u64), NativeHostError> {
-    let probe = editor.session().document().search_text_native(query, 0, 0, 0, true, case_sensitive, false)?;
+    let probe = editor.session().document().search_text_native(query, 0, 0, 0, true, case_sensitive, true)?;
     if !parse_json(&probe, "search")?.get("found").and_then(Value::as_bool).unwrap_or(false) {
         return Ok((None, 0));
     }
     let mut count = 0u64;
-    let outcome = editor.hwp4tvos_transaction(expected_revision, |core, _selection| {
+    let outcome = editor.hwp4tvos_transaction(expected_revision, |core, selection| {
         let raw = core.replace_all_native(query, text, case_sensitive)?;
         count = parse_json(&raw, "replaceAll")?.get("count").and_then(Value::as_u64).unwrap_or(0);
-        let start = NativeTextPosition { section: 0, paragraph: 0, scalar_offset: 0, cell_path: Vec::new() };
+        let (first, _) = ordered(selection);
+        let start = NativeTextPosition {
+            section: first.section,
+            paragraph: first.paragraph,
+            scalar_offset: 0,
+            cell_path: Vec::new(),
+        };
         Ok(NativeTextSelection { anchor: start.clone(), focus: start })
     })?;
     Ok((Some(outcome), count))

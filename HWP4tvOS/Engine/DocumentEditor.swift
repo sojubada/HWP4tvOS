@@ -484,19 +484,23 @@ public final class DocumentEditor {
             result.copied = r.payload.plainText
             return result
 
-        case .toggleChar, .fontSize, .charFormat, .paraFormat, .find, .replaceNext, .replaceAll:
-            // 찾기·바꾸기는 캐럿이 없어도 된다 — 문서 처음에서 시작한다.
-            if state.desired == nil, state.synced == nil {
-                switch intent {
-                case .find, .replaceNext, .replaceAll:
-                    state.desired = RhwpTextSelection(caretAt: RhwpTextPosition())
-                default: break
-                }
-            }
+        case .toggleChar, .fontSize, .charFormat, .paraFormat:
             try ensureEditing()
             _ = try commitComposition()
             state.preferredX = nil
-            return try runStage4(intent, session: session, state: state, traceId: traceId, adopt: adopt)
+            return try runStage4(intent, session: session, state: state, traceId: traceId,
+                                 ensureEditing: ensureEditing, adopt: adopt)
+
+        case .find, .replaceNext, .replaceAll:
+            // 캐럿이 없어도 된다 — 찾기는 보기 상태에서도 되므로 먼저 찾고, 찾은 자리로 편집에 들어간다.
+            // 문서 처음 (0,0,0)으로 beginEdit 하면 첫 문단이 표·개체인 문서에서 실패한다(Gemini 높음).
+            if state.desired != nil || state.synced != nil {
+                try ensureEditing()
+                _ = try commitComposition()
+            }
+            state.preferredX = nil
+            return try runStage4(intent, session: session, state: state, traceId: traceId,
+                                 ensureEditing: ensureEditing, adopt: adopt)
         }
     }
 
@@ -514,6 +518,7 @@ public final class DocumentEditor {
     /// 4단계 Intent. run 에서 넘어온다(편집 상태는 이미 맞춰져 있다).
     private static func runStage4(_ intent: Intent, session: RhwpSession, state: EngineState,
                                   traceId: String,
+                                  ensureEditing: () throws -> Void,
                                   adopt: (RhwpEditOutcome) -> EngineResult) throws -> EngineResult {
         func ed(_ make: (UInt64) -> RhwpRequest) throws -> RhwpEditOutcome {
             try DocumentEditor.sendEdit(session, traceId: traceId, make)
@@ -521,19 +526,49 @@ public final class DocumentEditor {
         func rq<T: Decodable>(_ type: T.Type, _ make: (UInt64) -> RhwpRequest) throws -> T {
             try DocumentEditor.sendRequest(session, type, traceId: traceId, make)
         }
-        guard let current = state.synced ?? state.desired else {
-            throw RhwpError.engine(code: RhwpErrorCode.invalidArgument.rawValue,
-                                   message: "캐럿이 없습니다", op: intent.name)
-        }
+        let docStart = RhwpTextPosition()
+        let current = state.synced ?? state.desired ?? RhwpTextSelection(caretAt: docStart)
+        let hasCaret = state.synced != nil || state.desired != nil
         let (start, end) = ordered(current)
 
+        // ── 찾기 도우미 ──
+        // 상류 search_text_native 는 앞으로 찾을 때 `offset > from`(엄격)이고, 못 찾으면 첫 결과로 돌아간다
+        // (search_query.rs 399-410, 원문 확인 — Gemini 치명). 그래서 "정확히 이 자리에서 시작하는 것"은
+        // **뒤로** 찾기(offset < from+1)로 가린다.
+        func search(_ query: String, from: RhwpTextPosition, forward: Bool) throws -> RhwpFindResult {
+            try session.request(.hwp4FindText(query: query, from: from, forward: forward, caseSensitive: false),
+                                as: RhwpFindResult.self, traceId: traceId)
+        }
+        /// p 에서 시작하는 찾은 글이 있으면 그 길이.
+        func matchLength(at p: RhwpTextPosition, _ query: String) throws -> UInt32? {
+            let probe = RhwpTextPosition(section: p.section, paragraph: p.paragraph, scalarOffset: p.scalarOffset + 1)
+            let r = try search(query, from: probe, forward: false)
+            guard r.found, r.sec == p.section, r.para == p.paragraph, r.charOffset == p.scalarOffset else { return nil }
+            return r.length
+        }
+        /// p 이상(같은 자리 포함)에서 처음 찾은 것.
+        func findFrom(_ p: RhwpTextPosition, _ query: String) throws -> RhwpFindResult {
+            if let length = try matchLength(at: p, query) {
+                var r = try search(query, from: p, forward: true)     // 개수(totalMatchCount)를 얻으려고
+                r.found = true; r.sec = p.section; r.para = p.paragraph
+                r.charOffset = p.scalarOffset; r.length = length
+                return r
+            }
+            return try search(query, from: p, forward: true)
+        }
+        /// 찾은 자리로 선택을 옮긴다. 아직 편집 전이면 그 자리로 beginEdit 한다.
         func selectHit(_ hit: RhwpFindResult) throws -> RhwpEditOutcome? {
             guard hit.found, let sec = hit.sec, let para = hit.para,
                   let offset = hit.charOffset, let length = hit.length else { return nil }
             let a = RhwpTextPosition(section: sec, paragraph: para, scalarOffset: offset)
             let b = RhwpTextPosition(section: sec, paragraph: para, scalarOffset: offset + length)
-            return try ed { .setSelection(selection: RhwpTextSelection(anchor: a, focus: b),
-                                                  expectedRevision: $0) }
+            let wanted = RhwpTextSelection(anchor: a, focus: b)
+            if !state.editBegun {
+                state.desired = wanted
+                try ensureEditing()
+                return try ed { .setSelection(selection: wanted, expectedRevision: $0) }
+            }
+            return try ed { .setSelection(selection: wanted, expectedRevision: $0) }
         }
 
         switch intent {
@@ -562,10 +597,10 @@ public final class DocumentEditor {
         case .paraFormat(let props):
             return adopt(try ed { .hwp4ApplyParaFormat(props: props, expectedRevision: $0) })
         case let .find(query, forward):
-            let from = forward ? end : start
-            let hit = try session.request(.hwp4FindText(query: query, from: from, forward: forward,
-                                                        caseSensitive: false),
-                                          as: RhwpFindResult.self, traceId: traceId)
+            // 앞으로: 선택 끝(같은 자리 포함 — "foofoo" 의 붙은 다음 것). 캐럿이 없으면 문서 처음부터.
+            // 뒤로: 선택 앞보다 앞(엄격).
+            let hit = forward ? try findFrom(hasCaret ? end : docStart, query)
+                              : try search(query, from: start, forward: false)
             guard let o = try selectHit(hit) else {
                 return EngineResult(outcome: nil, copied: nil, note: "‘\(query)’ 없음")
             }
@@ -573,35 +608,47 @@ public final class DocumentEditor {
             r.note = "찾음 · 모두 \(hit.totalMatchCount ?? 0)곳"
             return r
         case let .replaceNext(query, text):
-            // 지금 선택이 바로 그 찾은 자리인가 — 선택 앞에서 다시 찾아 같은 자리·같은 길이면 맞다.
-            let here = try session.request(.hwp4FindText(query: query, from: start, forward: true,
-                                                         caseSensitive: false),
-                                           as: RhwpFindResult.self, traceId: traceId)
-            var replaced = false
-            if here.found, here.sec == start.section, here.para == start.paragraph,
-               here.charOffset == start.scalarOffset, end.paragraph == start.paragraph,
-               let length = here.length, end.scalarOffset == start.scalarOffset + length {
-                _ = try ed { .replaceSelection(text: text, expectedRevision: $0) }
-                replaced = true
+            // 지금 선택이 바로 그 찾은 자리인가 — 선택 앞에서 시작하는 찾은 글이 선택과 길이가 같으면 맞다.
+            var replaced: RhwpEditOutcome?
+            if hasCaret, end.paragraph == start.paragraph,
+               let length = try matchLength(at: start, query),
+               end.scalarOffset == start.scalarOffset + length {
+                replaced = try ed { .replaceSelection(text: text, expectedRevision: $0) }
             }
-            let afterPosition = replaced
+            let afterPosition = replaced != nil
                 ? RhwpTextPosition(section: start.section, paragraph: start.paragraph,
                                    scalarOffset: start.scalarOffset + UInt32(text.unicodeScalars.count))
-                : end
-            let next = try session.request(.hwp4FindText(query: query, from: afterPosition, forward: true,
-                                                         caseSensitive: false),
-                                           as: RhwpFindResult.self, traceId: traceId)
+                : (hasCaret ? end : docStart)
+            let next = try findFrom(afterPosition, query)
+            /// 바꾼 결과(documentChanged·historyChanged)를 버리지 않는다 — 버리면 같은 쪽에서 바꾼 글이
+            /// 다시 그려지지 않는다(Gemini 높음).
+            func merged(_ o: RhwpEditOutcome) -> RhwpEditOutcome {
+                guard let replaced else { return o }
+                var m = o
+                m.documentChanged = m.documentChanged || replaced.documentChanged
+                m.historyChanged = m.historyChanged || replaced.historyChanged
+                return m
+            }
             if let o = try selectHit(next) {
-                var r = adopt(o)
-                r.note = replaced ? "바꿈 · 다음 찾음" : "찾음 · 다시 누르면 바꿈"
+                var r = adopt(merged(o))
+                r.note = replaced != nil ? "바꿈 · 다음 찾음" : "찾음 · 다시 누르면 바꿈"
                 return r
+            }
+            guard let replaced else {
+                return EngineResult(outcome: nil, copied: nil, note: "‘\(query)’ 없음")
             }
             let o = try ed { .setSelection(selection: RhwpTextSelection(caretAt: afterPosition),
                                                    expectedRevision: $0) }
-            var r = adopt(o)
-            r.note = replaced ? "바꿈 · 더 없음" : "‘\(query)’ 없음"
+            var r = adopt(merged(o))
+            r.note = "바꿈 · 더 없음"
             return r
         case let .replaceAll(query, text):
+            if !state.editBegun {
+                // 편집 전이면 첫 찾은 자리로 들어간다(모두 바꾸기는 편집 상태에서만 된다).
+                guard try selectHit(try findFrom(docStart, query)) != nil else {
+                    return EngineResult(outcome: nil, copied: nil, note: "‘\(query)’ 없음")
+                }
+            }
             let result = try rq(RhwpReplaceAllResult.self) { .hwp4ReplaceAll(query: query, text: text, caseSensitive: false,
                                                              expectedRevision: $0) }
             var r = result.outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)

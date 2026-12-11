@@ -219,6 +219,9 @@ extension UIResponder {
     static var isTextInputActive: Bool {
         if currentFirst is UITextInput { return true }
         guard let top = FocusDriver.shared.topController else { return false }
+        // 우리 앱의 화면(KeyboardSetupViewController 등 이름에 Keyboard 가 든 것)은 제외한다 —
+        // 이름만 보면 키보드 설정 화면이 키를 하나도 못 받는다(Gemini 치명, 원문 확인).
+        guard Bundle(for: type(of: top)) != Bundle.main else { return false }
         let name = NSStringFromClass(type(of: top))
         return name.contains("SystemInput") || name.contains("Keyboard")
     }

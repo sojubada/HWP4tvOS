@@ -654,7 +654,9 @@ extension DocumentViewerViewController {
         let shift = modifiers.contains(.shift)
 
         // 한/영: 설정에서 기억한 한/영 키(+LANG1), ⌃Space. 수식키로 오는 한/영은 AppKeyboard 가 LANG1 로 준다.
-        if profile.isHangulToggle(code) || (code == HIDKey.space && control && !command) {
+        // ⌃Space 는 단축키 판정(command)과 상관없이 날 수식키로 본다 — Ctrl 이 단축키인 키보드에서도 되게(Gemini 높음).
+        if profile.isHangulToggle(code)
+            || (code == HIDKey.space && control && !modifiers.contains(.command)) {
             editor.toggleKorean()
             return true
         }
@@ -696,7 +698,9 @@ extension DocumentViewerViewController {
         default: break
         }
         // 글자 — 키 자리에서 읽는다(시스템 입력 언어가 한국어여도 같게).
-        if !command, !control, !option, let text = LatinKeyMap.latin(code: code, shift: shift),
+        // ⌘·Ctrl·Alt 가 하나라도 눌려 있으면 글자로 넣지 않는다(Ctrl 단축키 키보드에서 ⌘A 가 'a' 로 들어가던 것).
+        if !command, !control, !option, !modifiers.contains(.command),
+           let text = LatinKeyMap.latin(code: code, shift: shift),
            let ch = text.first {
             if ch == " " { editor.insert(" ") } else { editor.typeKey(latin: ch) }
             return true
@@ -713,7 +717,7 @@ extension DocumentViewerViewController {
         editor?.finishComposition()
         editNote = "저장 중…"
         updateStatus()
-        DocumentSaver(session: session, sourceURL: fileURL, nasOrigin: nasOrigin).save { [weak self] result in
+        DocumentSaver(session: session, sourceURL: fileURL, password: password, nasOrigin: nasOrigin).save { [weak self] result in
             guard let self else { return }
             self.isSaving = false
             switch result {
@@ -739,8 +743,9 @@ extension DocumentViewerViewController {
             field.text = editor.lastQuery
         }
         if replace { alert.addTextField { $0.placeholder = "바꿀 글" } }
-        let query = { alert.textFields?.first?.text ?? "" }
-        let replacement = { alert.textFields?.dropFirst().first?.text ?? "" }
+        // 창을 약하게 잡는다 — 단추 처리기가 창을 강하게 잡으면 창이 풀리지 않는다(Gemini 보통).
+        let query = { [weak alert] in alert?.textFields?.first?.text ?? "" }
+        let replacement = { [weak alert] in alert?.textFields?.dropFirst().first?.text ?? "" }
         alert.addAction(UIAlertAction(title: "다음 찾기", style: .default) { _ in editor.find(query()) })
         alert.addAction(UIAlertAction(title: "이전 찾기", style: .default) { _ in editor.find(query(), forward: false) })
         if replace {
