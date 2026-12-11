@@ -26,6 +26,10 @@ public final class DocumentEditor {
         public let error: Error?
         public let ms: Int
         public var note: String? = nil
+        /// 이 결과를 낸 Intent 가 들어올 때의 편집 세대. 화면은 세대가 지난 결과로 캐럿을 되살리지 않는다.
+        public var generation = 0
+        /// 선택의 움직이는 끝(focus)이 있는 쪽 — 선택을 앞 쪽으로 늘릴 때 화면이 따라가게 한다.
+        public var focusPage: UInt32?
     }
 
     /// 메인 큐에서 부른다.
@@ -39,6 +43,8 @@ public final class DocumentEditor {
     public private(set) var canUndo = false
     public private(set) var canRedo = false
     public private(set) var hasBegunEditing = false
+    /// Esc 로 편집을 끝낼 때마다 오른다(메인 스레드).
+    public private(set) var generation = 0
 
     private let session: RhwpSession
     private let engine = RhwpEngineThread.shared
@@ -54,10 +60,22 @@ public final class DocumentEditor {
 
     // MARK: - 메인 스레드 API
 
-    /// 마우스·세로 이동으로 캐럿이 옮겨졌다. 조합 중이면 먼저 굳힌다.
-    public func selectionChanged(_ selection: RhwpTextSelection) {
+    /// 클릭·끌기가 **시작될 때** 부른다 — 조합을 굳히는 요청이 적중 판정(hitTest)보다 먼저 엔진 큐에 들어가게.
+    public func pointerWillPlaceCaret() {
         finishComposition()
-        enqueue(.select(selection))
+    }
+
+    /// 엔진 스레드에서 부른다. CaretSelectionController 가 hitTest 결과를 **같은 엔진 큐 순서대로** 넘긴다 —
+    /// 메인을 거쳐 넘기면 그사이 들어온 키 편집이 옛 자리에서 돌고, 늦게 온 선택이 편집 결과를 덮는다(Gemini Q4·Q6).
+    public func engineSelect(_ selection: RhwpTextSelection) {
+        state.desired = selection
+        state.preferredX = nil
+    }
+
+    /// Esc — 조합을 굳히고 세대를 올린다. 그 뒤 도착하는 앞 세대 결과는 캐럿을 되살리지 않는다.
+    public func endEditing() {
+        finishComposition()
+        generation += 1
     }
 
     public func toggleKorean() {
@@ -89,7 +107,7 @@ public final class DocumentEditor {
                 enqueue(.compose(settled: "", preedit: composer.composing))
             } else {
                 composer.reset()
-                enqueue(.cancelComposition)        // 조합 전으로 — 원래 선택이 돌아온다
+                enqueue(.cancelComposition)        // 빈 글로 굳힌다(덮어쓴 선택은 되살리지 않는다)
             }
             return
         }
@@ -176,6 +194,29 @@ public final class DocumentEditor {
 
     // MARK: - 엔진 스레드
 
+    /// 편집 요청 하나. staleRevision 이면 리비전을 다시 읽고 **그 요청만** 한 번 더 보낸다.
+    static func sendEdit(_ session: RhwpSession, traceId: String,
+                         _ make: (UInt64) -> RhwpRequest) throws -> RhwpEditOutcome {
+        do {
+            return try session.edit(make(session.lastRevision), traceId: traceId)
+        } catch let error as RhwpError where error.isStaleRevision {
+            _ = try? session.request(.info, as: RhwpInfoResult.self, traceId: traceId)
+            DiagLog.warn(.edit, "stale retry", traceId: traceId, detail: "rev=\(session.lastRevision)")
+            return try session.edit(make(session.lastRevision), traceId: traceId)
+        }
+    }
+
+    static func sendRequest<T: Decodable>(_ session: RhwpSession, _ type: T.Type, traceId: String,
+                                          _ make: (UInt64) -> RhwpRequest) throws -> T {
+        do {
+            return try session.request(make(session.lastRevision), as: type, traceId: traceId)
+        } catch let error as RhwpError where error.isStaleRevision {
+            _ = try? session.request(.info, as: RhwpInfoResult.self, traceId: traceId)
+            DiagLog.warn(.edit, "stale retry", traceId: traceId, detail: "rev=\(session.lastRevision)")
+            return try session.request(make(session.lastRevision), as: type, traceId: traceId)
+        }
+    }
+
     private enum Intent {
         case select(RhwpTextSelection)
         case compose(settled: String, preedit: String)
@@ -239,22 +280,27 @@ public final class DocumentEditor {
         let session = self.session
         let state = self.state
         let traceId = DiagLog.newTrace()
+        let generation = self.generation
         engine.perform({ () throws -> (Update, String?) in
             let started = Date()
-            var result: EngineResult
+            let result: EngineResult
             do {
-                result = try DocumentEditor.run(intent, session: session, state: state, traceId: traceId)
-            } catch let error as RhwpError where error.isStaleRevision {
-                // 재시도 신호(계약 2절). 리비전을 다시 읽고 한 번만 다시 보낸다.
-                _ = try? session.request(.info, as: RhwpInfoResult.self, traceId: traceId)
+                // staleRevision 재시도는 요청 하나 단위로 한다(sendEdit) — Intent 통째로 다시 돌리면
+                // 이미 들어간 앞 요청(굳힌 글자)이 두 번 들어간다(Gemini 치명 1, 원문 확인).
                 result = try DocumentEditor.run(intent, session: session, state: state, traceId: traceId)
             } catch {
-                // 조합 중 실패면 조합을 정리해 다음 키가 막히지 않게 한다.
+                // 조합 중 실패면 조합을 정리해 다음 키가 막히지 않게 한다. 취소가 **성공했을 때만**
+                // 번호를 지운다 — 실패했는데 지우면 엔진에 조합이 남아 이후 편집이 모두 거부된다(Gemini 치명 2).
                 if let id = state.compositionId {
-                    _ = try? session.edit(.cancelComposition(compositionId: id,
-                                                             expectedRevision: session.lastRevision),
-                                          traceId: traceId)
-                    state.compositionId = nil
+                    do {
+                        _ = try DocumentEditor.sendEdit(session, traceId: traceId) {
+                            .cancelComposition(compositionId: id, expectedRevision: $0)
+                        }
+                        state.compositionId = nil
+                    } catch {
+                        DiagLog.error(.edit, "composition cleanup failed", traceId: traceId, error: error,
+                                      detail: "compositionId=\(id)")
+                    }
                 }
                 throw error
             }
@@ -262,12 +308,14 @@ public final class DocumentEditor {
                                            state: state, started: started, traceId: traceId)
             var withNote = update
             withNote.note = result.note
+            withNote.generation = generation
             return (withNote, result.copied)
         }, completion: { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let (update, copied)):
-                if let copied { self.clipboard = copied }
+                // 선택 없이 복사하면 빈 글이 온다 — 있던 클립보드를 지우지 않는다(Gemini 낮음).
+                if let copied, !copied.isEmpty { self.clipboard = copied }
                 if let info = update.info {
                     self.canUndo = info.canUndo
                     self.canRedo = info.canRedo
@@ -287,8 +335,10 @@ public final class DocumentEditor {
                     DiagLog.error(.edit, "edit failed", traceId: traceId, error: error,
                                   detail: "intent=\(intent.name)")
                 }
-                self.onUpdate?(Update(op: intent.name, outcome: nil, caret: nil, selectionRects: [],
-                                      info: nil, error: error, ms: 0))
+                var failed = Update(op: intent.name, outcome: nil, caret: nil, selectionRects: [],
+                                    info: nil, error: error, ms: 0)
+                failed.generation = generation
+                self.onUpdate?(failed)
             }
         })
     }
@@ -296,14 +346,19 @@ public final class DocumentEditor {
     /// 엔진 스레드. 편집 요청을 순서대로 보낸다.
     private static func run(_ intent: Intent, session: RhwpSession, state: EngineState,
                             traceId: String) throws -> EngineResult {
-        func rev() -> UInt64 { session.lastRevision }
+        func ed(_ make: (UInt64) -> RhwpRequest) throws -> RhwpEditOutcome {
+            try DocumentEditor.sendEdit(session, traceId: traceId, make)
+        }
+        func rq<T: Decodable>(_ type: T.Type, _ make: (UInt64) -> RhwpRequest) throws -> T {
+            try DocumentEditor.sendRequest(session, type, traceId: traceId, make)
+        }
 
         /// 조합을 굳힌다(조합 중에는 다른 편집이 거부된다).
         func commitComposition() throws -> RhwpEditOutcome? {
             guard let id = state.compositionId else { return nil }
-            state.compositionId = nil
-            return try session.edit(.commitComposition(compositionId: id, expectedRevision: rev()),
-                                    traceId: traceId)
+            let o = try ed { .commitComposition(compositionId: id, expectedRevision: $0) }
+            state.compositionId = nil          // 성공한 뒤에 지운다
+            return o
         }
 
         /// 편집 상태로 들어가고, 화면이 원하는 선택을 엔진에 맞춘다.
@@ -313,8 +368,7 @@ public final class DocumentEditor {
                                        message: "캐럿이 없습니다 — 문서를 먼저 클릭하십시오", op: "beginEdit")
             }
             if !state.editBegun {
-                let o = try session.edit(.beginEdit(selection: desired, expectedRevision: rev()),
-                                         traceId: traceId)
+                let o = try ed { .beginEdit(selection: desired, expectedRevision: $0) }
                 state.editBegun = true
                 state.synced = o.selection
                 state.desired = o.selection
@@ -322,8 +376,7 @@ public final class DocumentEditor {
             }
             if state.synced != desired {
                 _ = try commitComposition()
-                let o = try session.edit(.setSelection(selection: desired, expectedRevision: rev()),
-                                         traceId: traceId)
+                let o = try ed { .setSelection(selection: desired, expectedRevision: $0) }
                 state.synced = o.selection
                 state.desired = o.selection
             }
@@ -343,59 +396,63 @@ public final class DocumentEditor {
             return EngineResult(outcome: nil, copied: nil)
 
         case let .compose(settled, preedit):
-            try ensureEditing()
+            // 조합이 열려 있으면 그 자리에서 굳힌다 — 그사이 클릭으로 desired 가 바뀌었어도
+            // 선택을 먼저 옮기면 굳힐 글자가 새 자리에 들어간다.
+            if state.compositionId == nil { try ensureEditing() }
             var last: RhwpEditOutcome?
             if !settled.isEmpty {
                 if let id = state.compositionId {
-                    _ = try session.edit(.updateComposition(compositionId: id, text: settled,
-                                                            expectedRevision: rev()), traceId: traceId)
-                    last = try commitComposition()
+                    let updated = try ed { .updateComposition(compositionId: id, text: settled,
+                                                            expectedRevision: $0) }
+                    // commit 은 documentChanged=false 를 준다 — 마지막 미리보기와 다른 글로 굳혔으면
+                    // 다시 그려야 하므로 update 의 것을 합친다(Gemini 보통).
+                    if var committed = try commitComposition() {
+                        committed.documentChanged = committed.documentChanged || updated.documentChanged
+                        last = committed
+                    }
                 } else {
-                    last = try session.edit(.replaceSelection(text: settled, expectedRevision: rev()),
-                                            traceId: traceId)
+                    last = try ed { .replaceSelection(text: settled, expectedRevision: $0) }
                 }
             }
             if !preedit.isEmpty {
                 if state.compositionId == nil {
-                    let begun = try session.edit(.beginComposition(expectedRevision: rev()), traceId: traceId)
+                    let begun = try ed { .beginComposition(expectedRevision: $0) }
                     guard let id = begun.compositionId else {
                         throw RhwpError.decodingFailed(op: "beginComposition", reason: "compositionId 없음")
                     }
                     state.compositionId = id
                 }
-                last = try session.edit(.updateComposition(compositionId: state.compositionId!,
-                                                           text: preedit, expectedRevision: rev()),
-                                        traceId: traceId)
+                last = try ed { .updateComposition(compositionId: state.compositionId!,
+                                                           text: preedit, expectedRevision: $0) }
             }
             state.preferredX = nil
             return last.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
 
         case .cancelComposition:
+            // 조합을 백스페이스로 다 지운 경우. cancel 은 조합 전 상태(덮어쓴 선택 글까지)를 되살리므로
+            // 빈 글로 굳힌다 — 선택을 덮어쓰기 시작했으면 그 글은 지워진 것으로 둔다(Gemini Q3, 한글 IME 동작).
             guard let id = state.compositionId else { return EngineResult(outcome: nil, copied: nil) }
-            state.compositionId = nil
-            let o = try session.edit(.cancelComposition(compositionId: id, expectedRevision: rev()),
-                                     traceId: traceId)
+            let updated = try ed { .updateComposition(compositionId: id, text: "", expectedRevision: $0) }
+            guard var o = try commitComposition() else { return adopt(updated) }
+            o.documentChanged = o.documentChanged || updated.documentChanged
             return adopt(o)
 
         case .replace(let text):
             try ensureEditing()
             _ = try commitComposition()
             state.preferredX = nil
-            return adopt(try session.edit(.replaceSelection(text: text, expectedRevision: rev()),
-                                          traceId: traceId))
+            return adopt(try ed { .replaceSelection(text: text, expectedRevision: $0) })
 
         case .paste(let text):
             try ensureEditing()
             _ = try commitComposition()
             state.preferredX = nil
-            return adopt(try session.edit(.pasteText(text: text, expectedRevision: rev()),
-                                          traceId: traceId))
+            return adopt(try ed { .pasteText(text: text, expectedRevision: $0) })
 
         case .command(let command):
             try ensureEditing()
             _ = try commitComposition()
-            let r = try session.request(.executeCommand(command: command, expectedRevision: rev()),
-                                        as: RhwpCommandResult.self, traceId: traceId)
+            let r = try rq(RhwpCommandResult.self) { .executeCommand(command: command, expectedRevision: $0) }
             state.preferredX = r.preferredX
             return adopt(r.outcome)
 
@@ -405,26 +462,24 @@ public final class DocumentEditor {
             let x = state.preferredX
             let command: RhwpEditCommand = up ? .moveUp(extendSelection: extend, preferredX: x)
                                               : .moveDown(extendSelection: extend, preferredX: x)
-            let r = try session.request(.executeCommand(command: command, expectedRevision: rev()),
-                                        as: RhwpCommandResult.self, traceId: traceId)
+            let r = try rq(RhwpCommandResult.self) { .executeCommand(command: command, expectedRevision: $0) }
             state.preferredX = r.preferredX ?? x      // 엔진이 준 열을 그대로 보관한다
             return adopt(r.outcome)
 
         case .undo, .redo:
             guard state.editBegun else { return EngineResult(outcome: nil, copied: nil) }
             _ = try commitComposition()
-            let o = try session.edit(intentIsUndo(intent) ? .undo(expectedRevision: rev())
-                                                          : .redo(expectedRevision: rev()),
-                                     traceId: traceId)
+            let undo = intentIsUndo(intent)
+            let o = try ed { undo ? .undo(expectedRevision: $0) : .redo(expectedRevision: $0) }
             state.preferredX = nil
             return adopt(o)
 
         case .copy(let cut):
             try ensureEditing()
             _ = try commitComposition()
-            let r = try session.request(cut ? .cutSelection(expectedRevision: rev())
-                                            : .copySelection(expectedRevision: rev()),
-                                        as: RhwpClipboardResult.self, traceId: traceId)
+            let r = try rq(RhwpClipboardResult.self) {
+                cut ? .cutSelection(expectedRevision: $0) : .copySelection(expectedRevision: $0)
+            }
             var result = r.outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
             result.copied = r.payload.plainText
             return result
@@ -460,7 +515,12 @@ public final class DocumentEditor {
     private static func runStage4(_ intent: Intent, session: RhwpSession, state: EngineState,
                                   traceId: String,
                                   adopt: (RhwpEditOutcome) -> EngineResult) throws -> EngineResult {
-        func rev() -> UInt64 { session.lastRevision }
+        func ed(_ make: (UInt64) -> RhwpRequest) throws -> RhwpEditOutcome {
+            try DocumentEditor.sendEdit(session, traceId: traceId, make)
+        }
+        func rq<T: Decodable>(_ type: T.Type, _ make: (UInt64) -> RhwpRequest) throws -> T {
+            try DocumentEditor.sendRequest(session, type, traceId: traceId, make)
+        }
         guard let current = state.synced ?? state.desired else {
             throw RhwpError.engine(code: RhwpErrorCode.invalidArgument.rawValue,
                                    message: "캐럿이 없습니다", op: intent.name)
@@ -472,8 +532,8 @@ public final class DocumentEditor {
                   let offset = hit.charOffset, let length = hit.length else { return nil }
             let a = RhwpTextPosition(section: sec, paragraph: para, scalarOffset: offset)
             let b = RhwpTextPosition(section: sec, paragraph: para, scalarOffset: offset + length)
-            return try session.edit(.setSelection(selection: RhwpTextSelection(anchor: a, focus: b),
-                                                  expectedRevision: rev()), traceId: traceId)
+            return try ed { .setSelection(selection: RhwpTextSelection(anchor: a, focus: b),
+                                                  expectedRevision: $0) }
         }
 
         switch intent {
@@ -487,22 +547,20 @@ public final class DocumentEditor {
             case .underline: now = props.underline ?? false
             case .strikethrough: now = props.strikethrough ?? false
             }
-            return adopt(try session.edit(.hwp4ApplyCharFormat(props: #"{"\#(key.rawValue)":\#(!now)}"#,
-                                                               expectedRevision: rev()), traceId: traceId))
+            return adopt(try ed { .hwp4ApplyCharFormat(props: #"{"\#(key.rawValue)":\#(!now)}"#,
+                                                               expectedRevision: $0) })
         case .fontSize(let delta):
             let props = try session.request(.hwp4CharPropertiesAt(position: start),
                                             as: RhwpCharProperties.self, traceId: traceId)
             let size = max(100, min(409_600, (props.fontSize ?? 1000) + delta * 100))
-            var r = adopt(try session.edit(.hwp4ApplyCharFormat(props: #"{"fontSize":\#(size)}"#,
-                                                                expectedRevision: rev()), traceId: traceId))
+            var r = adopt(try ed { .hwp4ApplyCharFormat(props: #"{"fontSize":\#(size)}"#,
+                                                                expectedRevision: $0) })
             r.note = "글자 크기 \(size / 100)pt"
             return r
         case .charFormat(let props):
-            return adopt(try session.edit(.hwp4ApplyCharFormat(props: props, expectedRevision: rev()),
-                                          traceId: traceId))
+            return adopt(try ed { .hwp4ApplyCharFormat(props: props, expectedRevision: $0) })
         case .paraFormat(let props):
-            return adopt(try session.edit(.hwp4ApplyParaFormat(props: props, expectedRevision: rev()),
-                                          traceId: traceId))
+            return adopt(try ed { .hwp4ApplyParaFormat(props: props, expectedRevision: $0) })
         case let .find(query, forward):
             let from = forward ? end : start
             let hit = try session.request(.hwp4FindText(query: query, from: from, forward: forward,
@@ -523,7 +581,7 @@ public final class DocumentEditor {
             if here.found, here.sec == start.section, here.para == start.paragraph,
                here.charOffset == start.scalarOffset, end.paragraph == start.paragraph,
                let length = here.length, end.scalarOffset == start.scalarOffset + length {
-                _ = try session.edit(.replaceSelection(text: text, expectedRevision: rev()), traceId: traceId)
+                _ = try ed { .replaceSelection(text: text, expectedRevision: $0) }
                 replaced = true
             }
             let afterPosition = replaced
@@ -538,15 +596,14 @@ public final class DocumentEditor {
                 r.note = replaced ? "바꿈 · 다음 찾음" : "찾음 · 다시 누르면 바꿈"
                 return r
             }
-            let o = try session.edit(.setSelection(selection: RhwpTextSelection(caretAt: afterPosition),
-                                                   expectedRevision: rev()), traceId: traceId)
+            let o = try ed { .setSelection(selection: RhwpTextSelection(caretAt: afterPosition),
+                                                   expectedRevision: $0) }
             var r = adopt(o)
             r.note = replaced ? "바꿈 · 더 없음" : "‘\(query)’ 없음"
             return r
         case let .replaceAll(query, text):
-            let result = try session.request(.hwp4ReplaceAll(query: query, text: text, caseSensitive: false,
-                                                             expectedRevision: rev()),
-                                             as: RhwpReplaceAllResult.self, traceId: traceId)
+            let result = try rq(RhwpReplaceAllResult.self) { .hwp4ReplaceAll(query: query, text: text, caseSensitive: false,
+                                                             expectedRevision: $0) }
             var r = result.outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
             r.note = "모두 바꿈 \(result.count)곳"
             return r
@@ -565,6 +622,7 @@ public final class DocumentEditor {
                                  state: EngineState, started: Date, traceId: String) throws -> Update {
         var caret: RhwpCaretRect?
         var rects: [RhwpSelectionRect] = []
+        var focusPage: UInt32?
         var info: RhwpInfoResult?
         if let o = result.outcome {
             if o.selection.isCaret {
@@ -573,7 +631,9 @@ public final class DocumentEditor {
             } else {
                 rects = (try? session.request(.selectionRects(selection: o.selection),
                                               as: [RhwpSelectionRect].self, traceId: traceId)) ?? []
-                // 선택 끝에도 캐럿 위치를 알아 둔다(쪽 따라가기용). 그리지는 않는다.
+                // 움직이는 끝의 쪽을 알아 둔다(쪽 따라가기용). 캐럿은 그리지 않는다.
+                focusPage = (try? session.request(.caret(position: o.selection.focus),
+                                                  as: RhwpCaretRect.self, traceId: traceId))?.page
             }
             if o.documentChanged || o.historyChanged {
                 info = try? session.request(.info, as: RhwpInfoResult.self, traceId: traceId)
@@ -590,7 +650,9 @@ public final class DocumentEditor {
             ]
             DiagLog.info(.edit, "edit", traceId: traceId, detail: parts.joined(separator: " "))
         }
-        return Update(op: intent.name, outcome: result.outcome, caret: caret, selectionRects: rects,
-                      info: info, error: nil, ms: ms)
+        var update = Update(op: intent.name, outcome: result.outcome, caret: caret, selectionRects: rects,
+                            info: info, error: nil, ms: ms)
+        update.focusPage = caret?.page ?? focusPage
+        return update
     }
 }

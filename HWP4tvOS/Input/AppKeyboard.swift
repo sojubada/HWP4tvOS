@@ -1,3 +1,4 @@
+import GameController
 import UIKit
 
 /// 화면이 키를 직접 받고 싶을 때 따르는 약속. 처리했으면 true(기본 탐색으로 넘기지 않는다).
@@ -42,11 +43,38 @@ enum AppKeyboard {
                                                HIDKey.left, HIDKey.right, HIDKey.up, HIDKey.down]
     private static var repeatTimer: Timer?
     private static var repeatCode: Int?
+    /// 지금 눌려 있는 수식키 — 되풀이가 Shift 를 떼고 누르는 것을 따라가게 한다(Gemini Q8).
+    private static var heldModifiers: Set<Int> = []
+
+    private static func flags(for code: Int) -> UIKeyModifierFlags {
+        switch code {
+        case 224, 228: return .control
+        case 225, 229: return .shift
+        case 226, 230: return .alternate
+        case 227, 231: return .command
+        default: return []
+        }
+    }
+
+    private static var currentModifiers: UIKeyModifierFlags {
+        heldModifiers.reduce(into: UIKeyModifierFlags()) { $0.formUnion(flags(for: $1)) }
+    }
 
     static func install() {
+        // 키 뗌이 오지 않을 수 있는 때 — 되풀이를 멈춘다(키보드 끊김·앱이 뒤로 감).
+        for name in [UIApplication.willResignActiveNotification, NSNotification.Name.GCKeyboardDidDisconnect] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                stopRepeat()
+                heldModifiers = []
+                lonelyAlt = nil
+            }
+        }
         KeyRouter.shared.sink = { _, code, mods, down in
+            if KeyboardProfile.isModifierCode(code) {
+                if down { heldModifiers.insert(code) } else { heldModifiers.remove(code) }
+            }
             // 글 입력 칸(시스템 키보드 화면)이 열려 있으면 시스템에 맡긴다 — NAS 주소·비밀번호 입력.
-            if UIResponder.isTextInputActive { return false }
+            if UIResponder.isTextInputActive { stopRepeat(); return false }
             guard down else {
                 if code == repeatCode { stopRepeat() }
                 if lonelyAlt == code {
@@ -59,8 +87,11 @@ enum AppKeyboard {
                 return true                                       // 뗌은 삼킨다(처리는 누름에서)
             }
             // 한/영으로 쓰는 수식키(키보드 설정에서 기억, 기본 오른쪽 Alt)를 홀로 눌렀는지 본다.
-            lonelyAlt = KeyboardProfileStore.shared.isLonelyToggleModifier(code) ? code : nil
-            stopRepeat()                                          // 다른 키를 누르면 되풀이를 멈춘다
+            // 다른 수식키가 같이 눌려 있으면 홀로가 아니다.
+            let others = currentModifiers.subtracting(flags(for: code))
+            lonelyAlt = KeyboardProfileStore.shared.isLonelyToggleModifier(code) && others.isEmpty ? code : nil
+            // 수식키 누름은 되풀이를 끊지 않는다(방향 되풀이 중 Shift 를 눌러 선택으로 이어 간다).
+            if !KeyboardProfile.isModifierCode(code) { stopRepeat() }
             let handled = route(code: code, modifiers: mods)
             if handled, repeatable.contains(code) { startRepeat(code: code, modifiers: mods) }
             return handled
@@ -74,8 +105,11 @@ enum AppKeyboard {
         repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.42, repeats: false) { _ in
             guard repeatCode == code else { return }
             repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { t in
-                guard repeatCode == code else { t.invalidate(); return }
-                route(code: code, modifiers: modifiers)
+                guard repeatCode == code, !UIResponder.isTextInputActive else {
+                    t.invalidate(); stopRepeat(); return
+                }
+                // 지금 눌린 수식키로 보낸다(Shift 를 떼면 선택 늘리기도 멈춘다).
+                route(code: code, modifiers: currentModifiers)
             }
         }
     }
@@ -137,7 +171,8 @@ final class AppApplication: UIApplication {
         for p in keyPresses {
             switch p.phase {
             case .began: _ = KeyRouter.shared.handleUIPress(p, phase: .began)
-            case .ended: _ = KeyRouter.shared.handleUIPress(p, phase: .ended)
+            // 취소도 뗌으로 본다 — 뗌을 놓치면 되풀이가 멈추지 않는다.
+            case .ended, .cancelled: _ = KeyRouter.shared.handleUIPress(p, phase: .ended)
             default: break
             }
         }
@@ -148,19 +183,19 @@ final class AppApplication: UIApplication {
     /// 사건의 누름이 모두 리모컨 누름이고 가로챌 대상이면 처리하고 true.
     private func interceptRemote(_ presses: Set<UIPress>) -> Bool {
         guard !presses.isEmpty, presses.allSatisfy({ $0.key == nil }) else { return false }
-        let ids = presses.map { ObjectIdentifier($0) }
         // 앞서 began 을 가로챈 누름의 뒤 단계 — 모드가 바뀌었어도 끝까지 삼킨다.
-        if ids.allSatisfy({ interceptedRemote.contains($0) }) {
-            for p in presses where p.phase == .ended || p.phase == .cancelled {
-                interceptedRemote.remove(ObjectIdentifier(p))
-            }
-            return true
+        // 한 사건에 새 누름과 섞여 와도 누름마다 가른다(Gemini 낮음 지적).
+        let mine = presses.filter { interceptedRemote.contains(ObjectIdentifier($0)) }
+        for p in mine where p.phase == .ended || p.phase == .cancelled {
+            interceptedRemote.remove(ObjectIdentifier(p))
         }
-        guard presses.allSatisfy({ $0.phase == .began }),
+        let others = presses.subtracting(mine)
+        if others.isEmpty { return true }
+        guard others.allSatisfy({ $0.phase == .began }),
               !FocusDriver.shared.isTransitioning,
               let target = FocusDriver.shared.topController as? RemotePressTarget,
               target.interceptsRemotePresses else { return false }
-        for p in presses {
+        for p in others {
             interceptedRemote.insert(ObjectIdentifier(p))
             target.remotePressBegan(p.type)
         }

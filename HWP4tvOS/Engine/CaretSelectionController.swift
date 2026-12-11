@@ -27,6 +27,12 @@ public final class CaretSelectionController {
     private let engine = RhwpEngineThread.shared
 
     public var onChange: ((CaretState) -> Void)?
+    /// **엔진 스레드**에서 부른다 — 적중 판정으로 정해진 선택을 편집기에 엔진 큐 순서대로 넘긴다
+    /// (메인을 거치면 그사이 들어온 키 편집이 옛 자리에서 돈다. Gemini Q4·Q6).
+    public var onEngineSelection: ((RhwpTextSelection) -> Void)?
+
+    /// 클릭·끌기·지우기·편집 결과 받기마다 오른다. 늦게 온 적중 판정 결과가 그 뒤 상태를 덮지 않게 한다.
+    private var generation = 0
 
     private var page: UInt32 = 1
     private var position: RhwpTextPosition?
@@ -50,19 +56,23 @@ public final class CaretSelectionController {
     public func placeCaret(page: UInt32, documentPoint: CGPoint) {
         assert(Thread.isMainThread)
         self.page = page
+        generation += 1
+        let ticket = generation
         let session = self.session
+        let sink = onEngineSelection
 
         engine.perform({ () throws -> (RhwpHitTest, RhwpCaretRect?) in
             let hit = try session.request(.hitTest(page: page,
                                                    x: Double(documentPoint.x),
                                                    y: Double(documentPoint.y)),
                                           as: RhwpHitTest.self)
+            sink?(RhwpTextSelection(caretAt: hit.position))
             // 캐럿 사각형이 히트테스트에 같이 오면 그것을 쓰고, 없으면 따로 묻는다.
             if let caret = hit.caret { return (hit, caret) }
             let caret = try? session.request(.caret(position: hit.position), as: RhwpCaretRect.self)
             return (hit, caret)
         }, completion: { [weak self] result in
-            guard let self else { return }
+            guard let self, ticket == self.generation else { return }   // 그 뒤 클릭·Esc·편집이 있었다
             switch result {
             case .success(let (hit, caret)):
                 self.position = hit.position
@@ -70,6 +80,7 @@ public final class CaretSelectionController {
                 self.selection = RhwpTextSelection(caretAt: hit.position)
                 self.preferredX = caret?.x ?? Double(documentPoint.x)
                 self.emit(caret: caret, selectionRects: [])
+                self.scheduleDrag()        // 기준점이 서기 전에 들어온 끌기를 이어서 보낸다
             case .failure(let error):
                 DiagLog.error(.input, "hitTest 실패", error: error,
                               detail: "p=\(page) pt=(\(Int(documentPoint.x)),\(Int(documentPoint.y)))")
@@ -82,6 +93,7 @@ public final class CaretSelectionController {
     public func beginDrag(page: UInt32, documentPoint: CGPoint) {
         assert(Thread.isMainThread)
         pendingDrag = nil
+        anchor = nil                   // 옛 클릭의 기준점에서 끌기가 시작되지 않게(Gemini 높음)
         placeCaret(page: page, documentPoint: documentPoint)
     }
 
@@ -119,6 +131,8 @@ public final class CaretSelectionController {
         dragInFlight = true
         lastDragAt = CFAbsoluteTimeGetCurrent()
         let session = self.session
+        let ticket = generation
+        let sink = onEngineSelection
 
         engine.perform({ () throws -> (RhwpTextPosition, RhwpCaretRect?, [RhwpSelectionRect]) in
             let hit = try session.request(.hitTest(page: target.page,
@@ -126,18 +140,20 @@ public final class CaretSelectionController {
                                                    y: Double(target.point.y)),
                                           as: RhwpHitTest.self)
             if anchor == hit.position {
+                sink?(RhwpTextSelection(caretAt: hit.position))
                 let caret = hit.caret
                     ?? (try? session.request(.caret(position: hit.position), as: RhwpCaretRect.self))
                 return (hit.position, caret, [])
             }
             let selection = RhwpTextSelection(anchor: anchor, focus: hit.position)
+            sink?(selection)
             let rects = try session.request(.selectionRects(selection: selection),
                                             as: [RhwpSelectionRect].self)
             return (hit.position, nil, rects)
         }, completion: { [weak self] result in
             guard let self else { return }
             self.dragInFlight = false
-            if case .success(let (focus, caret, rects)) = result {
+            if ticket == self.generation, case .success(let (focus, caret, rects)) = result {
                 self.position = focus
                 self.selection = RhwpTextSelection(anchor: anchor, focus: focus)
                 self.emit(caret: caret, selectionRects: rects)
@@ -222,6 +238,7 @@ public final class CaretSelectionController {
     /// 부르면 화면이 그것을 다시 편집기로 보내 되돌이가 생긴다.
     public func adopt(selection: RhwpTextSelection, page: UInt32?) {
         assert(Thread.isMainThread)
+        generation += 1
         self.selection = selection
         self.position = selection.focus
         self.anchor = selection.anchor
@@ -232,6 +249,7 @@ public final class CaretSelectionController {
     /// 편집 끝내기(Esc). 캐럿을 지운다.
     public func clear() {
         assert(Thread.isMainThread)
+        generation += 1
         position = nil; anchor = nil; selection = nil; preferredX = nil
         pendingDrag = nil
         emit(caret: nil, selectionRects: [])

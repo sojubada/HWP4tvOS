@@ -22,6 +22,8 @@ public final class DocumentViewerViewController: GCEventViewController {
     private var lastCaret: RhwpCaretRect?
     private var lastSelectionRects: [RhwpSelectionRect] = []
     private var editNote: String?
+    /// 화면에 그려져 있는 쪽. 쪽을 바꾼 뒤 새 그림이 오기 전에는 nil — 그동안 캐럿을 얹지 않는다.
+    private var shownPage: UInt32?
     private var benchmark: ForegroundBenchmarkHarness?
 
     private var totalPages: UInt32 = 1
@@ -80,12 +82,16 @@ public final class DocumentViewerViewController: GCEventViewController {
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         guard isBeingDismissed else { return }
-        // 조합 중인 글자를 굳힌 뒤 닫는다(엔진 스레드는 들어온 순서대로 돈다). 저장은 4단계.
+        // 조합 중인 글자를 굳힌 뒤 닫는다. close() 는 부르는 즉시 세션을 "닫힘"으로 표시하므로
+        // 메인에서 바로 부르면 큐에 있는 굳히기가 sessionClosed 로 실패한다(Gemini 높음, 원문 확인) —
+        // 닫기 자체를 엔진 큐 맨 뒤에 넣는다.
         editor?.finishComposition()
         if editor?.hasBegunEditing == true {
-            DiagLog.info(.edit, "close with edits", detail: "saved=0 note=저장은 4단계")
+            DiagLog.info(.edit, "close with edits", detail: "hint=저장하지 않은 편집은 버려짐")
         }
-        session?.close()      // 안에서 엔진 스레드로 보낸다
+        if let closing = session {
+            RhwpEngineThread.shared.perform({ closing.close() }, completion: { _ in })
+        }
         session = nil
     }
 
@@ -200,6 +206,8 @@ public final class DocumentViewerViewController: GCEventViewController {
                     let editor = DocumentEditor(session: opened)
                     editor.onUpdate = { [weak self] update in self?.apply(update) }
                     editor.onModeChange = { [weak self] in self?.updateStatus() }
+                    // 적중 판정 결과를 엔진 스레드에서 편집기로 바로 넘긴다(순서 보장).
+                    caret.onEngineSelection = { [weak editor] selection in editor?.engineSelect(selection) }
                     self.editor = editor
                 }
 
@@ -217,12 +225,17 @@ public final class DocumentViewerViewController: GCEventViewController {
         liveLayer.clear()
         updateStatus()
         canvas.showLoading()
+        shownPage = nil
+        let requestedPage = page
 
         pipeline.renderPage(page: page, scale: renderScale) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let rendered):
+                // 그사이 쪽이 바뀌었으면 옛 쪽 그림으로 덮지 않는다(Gemini 보통).
+                guard rendered.page == self.page else { return }
                 self.canvas.show(rendered)
+                self.shownPage = rendered.page
                 self.drawDecorations()          // 캐럿이 이 쪽에 있으면 다시 얹는다
                 self.updateStatus()
                 // 다음 쪽을 미리 받아 둔다. 엔진 스레드가 하나라 넘김 체감이 여기서 갈린다.
@@ -230,6 +243,7 @@ public final class DocumentViewerViewController: GCEventViewController {
                     pipeline.prefetch(page: self.page + 1, scale: self.renderScale)
                 }
             case .failure(let error):
+                guard requestedPage == self.page else { return }
                 self.canvas.showError(error.localizedDescription)
             }
         }
@@ -240,10 +254,8 @@ public final class DocumentViewerViewController: GCEventViewController {
         lastCaret = state.caret
         lastSelectionRects = state.selectionRects
         drawDecorations()
-        if let selection = state.selection {
-            editor?.selectionChanged(selection)
-            offerKeyboardSetupIfNeeded()
-        }
+        // 편집기에는 엔진 스레드에서 이미 넘어갔다(onEngineSelection).
+        if state.selection != nil { offerKeyboardSetupIfNeeded() }
         editNote = nil
         refreshRibbon(hasTextSelection: state.hasTextSelection)
         updateStatus()
@@ -269,16 +281,25 @@ public final class DocumentViewerViewController: GCEventViewController {
             refreshRibbon()
             return
         }
+        // Esc 로 편집을 끝낸 뒤 도착한 앞 세대 결과(조합 굳히기 등)는 캐럿을 되살리지 않는다(Gemini 높음).
+        // 문서는 바뀌었을 수 있으니 다시 그리기만 한다.
+        if let editor, update.generation != editor.generation {
+            if outcome.documentChanged { rerenderCurrentPage() }
+            return
+        }
         editNote = update.note
         caretController?.adopt(selection: outcome.selection, page: update.caret?.page)
         lastCaret = update.caret
         lastSelectionRects = update.selectionRects
-        let targetPage = update.caret?.page ?? update.selectionRects.last?.page
+        // 움직이는 끝(focus)의 쪽을 따라간다 — 선택을 앞 쪽으로 늘릴 때도(Gemini 보통).
+        let targetPage = update.focusPage ?? update.caret?.page ?? update.selectionRects.last?.page
         if let target = targetPage, target != page, target >= 1 {
             page = min(target, totalPages)        // 글이 다음 쪽으로 넘어갔다 — 따라간다
-            rerenderCurrentPage(force: true)
+            shownPage = nil                       // 새 그림이 올 때까지 캐럿을 얹지 않는다
+            drawDecorations()
+            rerenderCurrentPage()
         } else if outcome.documentChanged {
-            rerenderCurrentPage(force: false)
+            rerenderCurrentPage()
         } else {
             drawDecorations()
         }
@@ -288,6 +309,11 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     /// 지금 쪽의 캐럿·선택만 그린다(다른 쪽 것은 숨긴다).
     private func drawDecorations() {
+        guard shownPage == page else {              // 옛 쪽 그림 위에 새 쪽 좌표로 그리지 않는다
+            decorations.updateCaret(viewRect: nil)
+            decorations.updateSelection(viewRects: [])
+            return
+        }
         let caret = lastCaret.flatMap { $0.page == page ? canvas.viewRect(forCaret: $0) : nil }
         decorations.updateCaret(viewRect: caret)
         decorations.updateSelection(
@@ -297,7 +323,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     /// 편집 뒤 지금 쪽을 다시 그린다. 화면을 비우지 않고(깜박임 없이) 새 그림으로 바꾼다.
     /// 캐시 키에 리비전이 들어 있어 옛 그림은 맞지 않는다.
-    private func rerenderCurrentPage(force: Bool) {
+    private func rerenderCurrentPage() {
         guard let pipeline else { return }
         if rerenderInFlight { rerenderDirty = true; return }
         rerenderInFlight = true
@@ -306,12 +332,20 @@ public final class DocumentViewerViewController: GCEventViewController {
         pipeline.renderPage(page: wanted, scale: renderScale) { [weak self] result in
             guard let self else { return }
             self.rerenderInFlight = false
-            if case .success(let rendered) = result, rendered.page == self.page {
+            switch result {
+            case .success(let rendered) where rendered.page == self.page:
                 self.canvas.show(rendered)
+                self.shownPage = rendered.page
                 self.drawDecorations()
+            case .failure(let error):
+                // 옛 그림이 남는다 — 사실을 알린다(Gemini 보통).
+                DiagLog.error(.render, "rerender failed", error: error, detail: "p=\(wanted)")
+                self.editNote = "다시 그리기 실패 — 쪽을 넘겼다 오면 다시 그립니다"
+                self.updateStatus()
+            default: break
             }
             if self.rerenderDirty || wanted != self.page {
-                self.rerenderCurrentPage(force: true)
+                self.rerenderCurrentPage()
             }
         }
     }
@@ -323,7 +357,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     /// Esc — 편집을 끝낸다(조합을 굳히고 캐럿을 지운다). 문서는 닫지 않는다.
     private func endTextEditing() {
-        editor?.finishComposition()
+        editor?.endEditing()              // 조합을 굳히고 세대를 올린다
         caretController?.clear()
         lastCaret = nil
         lastSelectionRects = []
@@ -388,10 +422,12 @@ public final class DocumentViewerViewController: GCEventViewController {
         if on { activeToggleActionIDs.insert(actionID) } else { activeToggleActionIDs.remove(actionID) }
     }
 
-    private func refreshRibbon(hasTextSelection: Bool = false) {
+    /// 선택 여부를 주지 않으면 지금 선택을 본다 — 기본값 false 로 두면 다른 갱신이 복사·오려두기를 꺼 버린다(Gemini 높음).
+    private func refreshRibbon(hasTextSelection: Bool? = nil) {
+        let selected = hasTextSelection ?? !(caretController?.currentSelection?.isCaret ?? true)
         ribbon.refresh(context: RibbonContext(
             isReadOnlyDocument: documentFormat.isPermanentlyReadOnly,
-            hasTextSelection: hasTextSelection,
+            hasTextSelection: selected,
             isEditing: isEngineEditing || isTextEditing),
                        activeToggleActionIDs: activeToggleActionIDs)
     }
@@ -497,6 +533,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     public func mouseDown(atCanvasPoint point: CGPoint) {
         guard let documentPoint = canvas.documentPoint(from: point) else { return }
+        editor?.pointerWillPlaceCaret()   // 조합 굳히기가 적중 판정보다 먼저 엔진 큐에 들어가게
         caretController?.beginDrag(page: page, documentPoint: documentPoint)
     }
 
@@ -594,7 +631,10 @@ extension DocumentViewerViewController: KeyCommandTarget {
         case HIDKey.h where command:      presentFindDialog(replace: true)
         case HIDKey.g where command, HIDKey.f3:
             findNext(forward: !modifiers.contains(.shift))
-        default:                          return false
+        default:
+            // 문서 모드에서 처리하지 않은 키는 삼킨다 — 넘기면 기본 탐색이 포커스된 리본 단추(문서 닫기 등)를
+            // 눌러 버린다(Gemini 높음, 원문 확인).
+            return true
         }
         return true
     }
@@ -835,6 +875,7 @@ extension DocumentViewerViewController: PointerContentTarget {
         ribbonMode = false
         if !(caretController?.hasCaret ?? false),
            let documentPoint = canvas.documentPoint(from: canvasPoint(windowPoint)) {
+            editor?.pointerWillPlaceCaret()
             caretController?.placeCaret(page: page, documentPoint: documentPoint)
         }
         presentContextMenu()
