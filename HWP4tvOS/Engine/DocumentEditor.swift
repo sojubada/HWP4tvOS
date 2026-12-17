@@ -30,6 +30,8 @@ public final class DocumentEditor {
         public var generation = 0
         /// 선택의 움직이는 끝(focus)이 있는 쪽 — 선택을 앞 쪽으로 늘릴 때 화면이 따라가게 한다.
         public var focusPage: UInt32?
+        /// 표 칸 안 캐럿(칸 편집 모드일 때). 화면은 outcome.selection(본문) 대신 이것을 캐럿으로 쓴다.
+        public var cellCaret: RhwpTextPosition?
     }
 
     /// 메인 큐에서 부른다.
@@ -68,8 +70,16 @@ public final class DocumentEditor {
     /// 엔진 스레드에서 부른다. CaretSelectionController 가 hitTest 결과를 **같은 엔진 큐 순서대로** 넘긴다 —
     /// 메인을 거쳐 넘기면 그사이 들어온 키 편집이 옛 자리에서 돌고, 늦게 온 선택이 편집 결과를 덮는다(Gemini Q4·Q6).
     public func engineSelect(_ selection: RhwpTextSelection) {
-        state.desired = selection
         state.preferredX = nil
+        // 표 칸을 눌렀다 — 칸 편집으로(세션 편집기는 본문만 된다). 칸 안 끌기 선택은 끝점 캐럿으로 본다.
+        if !selection.focus.cellPath.isEmpty {
+            state.cellCaret = selection.focus
+            state.cellCompose = nil
+            return
+        }
+        state.cellCaret = nil
+        state.cellCompose = nil
+        state.desired = selection
     }
 
     /// Esc — 조합을 굳히고 세대를 올린다. 그 뒤 도착하는 앞 세대 결과는 캐럿을 되살리지 않는다.
@@ -267,6 +277,10 @@ public final class DocumentEditor {
         /// 엔진 편집기가 들고 있는 선택.
         var synced: RhwpTextSelection?
         var preferredX: Double?
+        /// 표 칸 안 캐럿(cellPath 길이 1). 있으면 칸 편집 모드 — 편집 Intent 는 runCell 로 간다.
+        var cellCaret: RhwpTextPosition?
+        /// 칸 안에서 조합 중인 글의 자리(같은 칸 문단 안, offset·길이).
+        var cellCompose: (offset: UInt32, length: UInt32)?
     }
 
     private struct EngineResult {
@@ -274,6 +288,8 @@ public final class DocumentEditor {
         var copied: String?
         /// 찾기·바꾸기 결과를 상태줄에 보일 말.
         var note: String?
+        /// 칸 편집 뒤 캐럿.
+        var cellCaret: RhwpTextPosition?
     }
 
     private func enqueue(_ intent: Intent) {
@@ -386,6 +402,14 @@ public final class DocumentEditor {
             state.synced = o.selection
             state.desired = o.selection
             return EngineResult(outcome: o, copied: nil)
+        }
+
+        // 표 칸 편집 모드 — 칸에서 되는 것은 칸으로, 나머지는 칸을 나가 본문으로.
+        if let cell = state.cellCaret {
+            if let handled = try runCell(intent, cell: cell, session: session, state: state,
+                                         traceId: traceId, adopt: adopt) {
+                return handled
+            }
         }
 
         switch intent {
@@ -659,6 +683,175 @@ public final class DocumentEditor {
         }
     }
 
+    // MARK: 표 칸 편집
+
+    /// 칸 편집 모드의 Intent. 처리했으면 결과, 칸을 나가 본문으로 넘길 것이면 nil.
+    private static func runCell(_ intent: Intent, cell: RhwpTextPosition, session: RhwpSession,
+                                state: EngineState, traceId: String,
+                                adopt: (RhwpEditOutcome) -> EngineResult) throws -> EngineResult? {
+        func rq<T: Decodable>(_ type: T.Type, _ make: (UInt64) -> RhwpRequest) throws -> T {
+            try DocumentEditor.sendRequest(session, type, traceId: traceId, make)
+        }
+        /// 칸 편집에도 편집기(Edit 상태)가 필요하다 — 되돌리기 기록이 편집기에 쌓인다.
+        /// 표만 누른 문서는 본문 자리를 몰라서, 조판 부호 없는 본문 문단 후보로 beginEdit 한다.
+        func ensureEditor() throws {
+            guard !state.editBegun else { return }
+            let candidates = try session.request(.hwp4BodyCandidates, as: [RhwpBodyCandidate].self,
+                                                 traceId: traceId)
+            var lastError: Error?
+            for c in candidates {
+                let at = RhwpTextSelection(caretAt: RhwpTextPosition(section: c.section, paragraph: c.paragraph))
+                do {
+                    let o = try DocumentEditor.sendEdit(session, traceId: traceId) {
+                        .beginEdit(selection: at, expectedRevision: $0)
+                    }
+                    state.editBegun = true
+                    state.synced = o.selection
+                    state.desired = state.desired ?? o.selection
+                    return
+                } catch { lastError = error }
+            }
+            throw lastError ?? RhwpError.engine(code: RhwpErrorCode.unsupported.rawValue,
+                                                message: "편집할 수 있는 본문 문단이 없습니다", op: "beginEdit")
+        }
+        func edit(_ kind: String, at position: RhwpTextPosition, text: String = "", count: UInt32 = 0,
+                  merge: Bool = false) throws -> RhwpCellEditResult {
+            try ensureEditor()
+            return try rq(RhwpCellEditResult.self) {
+                .hwp4CellEdit(position: position, kind: kind, text: text, count: count, merge: merge,
+                              expectedRevision: $0)
+            }
+        }
+        func info(_ p: RhwpTextPosition) throws -> RhwpCellInfo {
+            try session.request(.hwp4CellInfo(position: p), as: RhwpCellInfo.self, traceId: traceId)
+        }
+        func at(_ p: RhwpTextPosition, paragraph: UInt32, offset: UInt32) -> RhwpTextPosition {
+            var q = p
+            q.cellPath[0].paragraph = paragraph
+            q.scalarOffset = offset
+            return q
+        }
+        func finish(_ r: RhwpCellEditResult) -> EngineResult {
+            state.cellCaret = r.position
+            var result = r.outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
+            result.cellCaret = r.position
+            return result
+        }
+        func moved(_ p: RhwpTextPosition) -> EngineResult {
+            state.cellCaret = p
+            state.cellCompose = nil
+            return EngineResult(outcome: nil, copied: nil, note: nil, cellCaret: p)
+        }
+        /// 칸을 나간다 — 다음 Intent 는 본문 편집기로.
+        func leaveCell() {
+            state.cellCaret = nil
+            state.cellCompose = nil
+        }
+        let paragraph = cell.cellPath.first?.paragraph ?? 0
+
+        switch intent {
+        case .select:
+            return nil
+        case let .compose(settled, preedit):
+            let text = settled + preedit
+            let r: RhwpCellEditResult
+            let base: RhwpTextPosition
+            if let cc = state.cellCompose {
+                // 조합 중인 글을 통째로 바꿔 넣는다. 한 단어는 되돌리기 한 번(merge).
+                base = at(cell, paragraph: paragraph, offset: cc.offset)
+                r = try edit("replace", at: base, text: text, count: cc.length, merge: true)
+            } else {
+                guard !text.isEmpty else { return EngineResult(outcome: nil, copied: nil) }
+                base = cell
+                r = try edit("insert", at: cell, text: text)
+            }
+            let settledCount = UInt32(settled.unicodeScalars.count)
+            state.cellCompose = preedit.isEmpty ? nil
+                : (offset: base.scalarOffset + settledCount, length: UInt32(preedit.unicodeScalars.count))
+            return finish(r)
+        case .cancelComposition:
+            guard let cc = state.cellCompose else { return EngineResult(outcome: nil, copied: nil) }
+            state.cellCompose = nil
+            return finish(try edit("replace", at: at(cell, paragraph: paragraph, offset: cc.offset),
+                                   count: cc.length, merge: true))
+        case .replace(let text), .paste(let text):
+            state.cellCompose = nil
+            // 칸 안에는 줄바꿈 글자를 넣지 않는다 — 문단 나누기로 바꾼다.
+            var position = cell
+            var last: RhwpCellEditResult?
+            for (i, line) in text.components(separatedBy: "\n").enumerated() {
+                if i > 0 {
+                    let split = try edit("split", at: position)
+                    position = split.position
+                    last = split
+                }
+                if !line.isEmpty {
+                    let r = try edit("insert", at: position, text: line)
+                    position = r.position
+                    last = r
+                }
+            }
+            return last.map(finish) ?? moved(cell)
+        case .command(let command):
+            state.cellCompose = nil
+            switch command {
+            case .deleteBackward: return finish(try edit("deleteBackward", at: cell))
+            case .deleteForward:  return finish(try edit("deleteForward", at: cell))
+            case .splitParagraph: return finish(try edit("split", at: cell))
+            case .moveLeft:
+                if cell.scalarOffset > 0 { return moved(at(cell, paragraph: paragraph, offset: cell.scalarOffset - 1)) }
+                guard paragraph > 0 else { return moved(cell) }
+                let previous = try info(at(cell, paragraph: paragraph - 1, offset: 0))
+                return moved(at(cell, paragraph: paragraph - 1, offset: previous.paragraphLength))
+            case .moveRight:
+                let here = try info(cell)
+                if cell.scalarOffset < here.paragraphLength {
+                    return moved(at(cell, paragraph: paragraph, offset: cell.scalarOffset + 1))
+                }
+                guard paragraph + 1 < here.paragraphCount else { return moved(cell) }
+                return moved(at(cell, paragraph: paragraph + 1, offset: 0))
+            case .home:
+                return moved(at(cell, paragraph: paragraph, offset: 0))
+            case .end:
+                return moved(at(cell, paragraph: paragraph, offset: try info(cell).paragraphLength))
+            default:
+                // 모두 선택 등은 칸 안에서 아직 안 된다(칸 선택은 다음 묶음).
+                throw RhwpError.engine(code: RhwpErrorCode.unsupported.rawValue,
+                                       message: "표 칸 안에서는 아직 안 되는 기능입니다", op: command.name)
+            }
+        case let .vertical(up, _):
+            state.cellCompose = nil
+            let x = state.preferredX
+            if let m = try? session.request(.moveVertical(position: cell, direction: up ? .up : .down,
+                                                          preferredX: x),
+                                            as: RhwpVerticalMove.self, traceId: traceId) {
+                state.preferredX = m.preferredX
+                if !m.position.cellPath.isEmpty { return moved(m.position) }
+                // 칸 밖(본문)으로 나갔다.
+                leaveCell()
+                state.desired = RhwpTextSelection(caretAt: m.position)
+                return nil
+            }
+            // 엔진이 칸 안 세로 이동을 못 하면 문단 단위로.
+            let here = try info(cell)
+            let target = up ? (paragraph > 0 ? paragraph - 1 : paragraph)
+                            : (paragraph + 1 < here.paragraphCount ? paragraph + 1 : paragraph)
+            let length = try info(at(cell, paragraph: target, offset: 0)).paragraphLength
+            return moved(at(cell, paragraph: target, offset: min(cell.scalarOffset, length)))
+        case .undo, .redo:
+            // 되돌리기는 편집기 기록으로(칸 편집도 거기 쌓였다). 칸 캐럿은 옛 자리일 수 있으니 칸을 나간다.
+            leaveCell()
+            return nil
+        case .find, .replaceNext, .replaceAll:
+            leaveCell()
+            return nil
+        case .copy, .toggleChar, .fontSize, .charFormat, .paraFormat:
+            throw RhwpError.engine(code: RhwpErrorCode.unsupported.rawValue,
+                                   message: "표 칸 안에서는 아직 안 되는 기능입니다(복사·모양은 다음 묶음)",
+                                   op: intent.name)
+        }
+    }
+
     private static func intentIsUndo(_ intent: Intent) -> Bool {
         if case .undo = intent { return true }
         return false
@@ -671,7 +864,12 @@ public final class DocumentEditor {
         var rects: [RhwpSelectionRect] = []
         var focusPage: UInt32?
         var info: RhwpInfoResult?
-        if let o = result.outcome {
+        if let cell = result.cellCaret {
+            caret = try? session.request(.caret(position: cell), as: RhwpCaretRect.self, traceId: traceId)
+            if let o = result.outcome, o.documentChanged || o.historyChanged {
+                info = try? session.request(.info, as: RhwpInfoResult.self, traceId: traceId)
+            }
+        } else if let o = result.outcome {
             if o.selection.isCaret {
                 caret = try? session.request(.caret(position: o.selection.focus),
                                              as: RhwpCaretRect.self, traceId: traceId)
@@ -693,6 +891,7 @@ public final class DocumentEditor {
                 "changed=\(o.documentChanged ? 1 : 0)", "history=\(o.historyChanged ? 1 : 0)",
                 "compose=\(state.compositionId.map(String.init) ?? "-")",
                 "caretPage=\(caret.map { String($0.page) } ?? "-")", "rects=\(rects.count)",
+                "cell=\(result.cellCaret.map { "\($0.paragraph)/\($0.cellPath.first.map { "\($0.control).\($0.cell).\($0.paragraph)" } ?? "-"):\($0.scalarOffset)" } ?? "-")",
                 "pages=\(info.map { String($0.pageCount) } ?? "-")", "ms=\(ms)",
             ]
             DiagLog.info(.edit, "edit", traceId: traceId, detail: parts.joined(separator: " "))
@@ -700,6 +899,7 @@ public final class DocumentEditor {
         var update = Update(op: intent.name, outcome: result.outcome, caret: caret, selectionRects: rects,
                             info: info, error: nil, ms: ms)
         update.focusPage = caret?.page ?? focusPage
+        update.cellCaret = result.cellCaret
         return update
     }
 }

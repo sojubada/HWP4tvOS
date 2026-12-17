@@ -359,6 +359,152 @@ pub(crate) fn find_text(
     parse_json(&raw, "search")
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// 표 칸 글 편집 — 세션 편집기는 본문만 된다(validate_selection 이 cellPath 를 거부, 계약 7.1·editor.rs).
+// 코어의 칸 함수(insert/delete_text_in_cell_native, split/merge_paragraph_in_cell_native)를
+// hwp4tvos_core_transaction 안에서 부른다. 한 단계 표(cellPath 길이 1)만 — 중첩 표는 거부.
+// ─────────────────────────────────────────────────────────────────────────
+
+type CellTarget = (usize, usize, usize, usize, usize, usize);
+
+fn cell_target(p: &NativeTextPosition) -> Result<CellTarget, NativeHostError> {
+    if p.cell_path.len() != 1 {
+        return Err(NativeHostError::Unsupported(
+            "only first-level table cells can be edited (nested tables are not supported yet)".into(),
+        ));
+    }
+    let e = &p.cell_path[0];
+    Ok((
+        p.section as usize,
+        p.paragraph as usize,
+        e.control as usize,
+        e.cell as usize,
+        e.paragraph as usize,
+        p.scalar_offset as usize,
+    ))
+}
+
+fn cell_position(p: &NativeTextPosition, cell_paragraph: usize, offset: usize) -> NativeTextPosition {
+    let mut q = p.clone();
+    q.cell_path[0].paragraph = cell_paragraph as u32;
+    q.scalar_offset = offset as u32;
+    q
+}
+
+/// 칸 안 문단 길이·문단 수 — 화면이 좌우·Home/End 이동을 정한다.
+pub(crate) fn cell_info(core: &DocumentCore, position: &NativeTextPosition) -> Result<Value, NativeHostError> {
+    let (s, pp, c, cell, cp, _) = cell_target(position)?;
+    let length = core.get_cell_paragraph_length_native(s, pp, c, cell, cp)?;
+    let count = core.get_cell_paragraph_count_native(s, pp, c, cell)?;
+    Ok(serde_json::json!({ "paragraphLength": length, "paragraphCount": count }))
+}
+
+/// 칸 글 편집. kind: insert(text) · replace(count 글자를 지우고 text) · deleteBackward · deleteForward · split.
+/// 바뀐 것이 없으면(칸 맨 앞에서 지우기 등) 기록 없이 (None, 그대로).
+pub(crate) fn cell_edit(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    position: &NativeTextPosition,
+    kind: &str,
+    text: &str,
+    count: u32,
+    merge: bool,
+) -> Result<(Option<NativeEditOutcome>, NativeTextPosition), NativeHostError> {
+    let (s, pp, c, cell, cp, off) = cell_target(position)?;
+    let core = editor.session().document();
+    let length = core.get_cell_paragraph_length_native(s, pp, c, cell, cp)?;
+    let paragraphs = core.get_cell_paragraph_count_native(s, pp, c, cell)?;
+    if off > length {
+        return Err(NativeHostError::InvalidArgument("cell offset out of range".into()));
+    }
+    let inserted = text.chars().count();
+    // (편집, 뒤 캐럿)을 먼저 정한다. 바뀔 것이 없으면 여기서 끝낸다.
+    let after: NativeTextPosition;
+    let plan: u8;
+    match kind {
+        "insert" => {
+            if text.is_empty() { return Ok((None, position.clone())); }
+            plan = 1;
+            after = cell_position(position, cp, off + inserted);
+        }
+        "replace" => {
+            if count as usize > length - off {
+                return Err(NativeHostError::InvalidArgument("replace count out of range".into()));
+            }
+            if count == 0 && text.is_empty() { return Ok((None, position.clone())); }
+            plan = 2;
+            after = cell_position(position, cp, off + inserted);
+        }
+        "deleteBackward" => {
+            if off > 0 {
+                plan = 3;
+                after = cell_position(position, cp, off - 1);
+            } else if cp > 0 {
+                let previous = core.get_cell_paragraph_length_native(s, pp, c, cell, cp - 1)?;
+                plan = 4;
+                after = cell_position(position, cp - 1, previous);
+            } else {
+                return Ok((None, position.clone()));
+            }
+        }
+        "deleteForward" => {
+            if off < length {
+                plan = 5;
+                after = position.clone();
+            } else if cp + 1 < paragraphs {
+                plan = 6;
+                after = position.clone();
+            } else {
+                return Ok((None, position.clone()));
+            }
+        }
+        "split" => {
+            plan = 7;
+            after = cell_position(position, cp + 1, 0);
+        }
+        other => {
+            return Err(NativeHostError::InvalidArgument(format!("unknown cell edit kind {}", other)));
+        }
+    }
+    let text = text.to_string();
+    let outcome = editor.hwp4tvos_core_transaction(expected_revision, merge, move |core| {
+        match plan {
+            1 => { core.insert_text_in_cell_native(s, pp, c, cell, cp, off, &text)?; }
+            2 => {
+                if count > 0 { core.delete_text_in_cell_native(s, pp, c, cell, cp, off, count as usize)?; }
+                if !text.is_empty() { core.insert_text_in_cell_native(s, pp, c, cell, cp, off, &text)?; }
+            }
+            3 => { core.delete_text_in_cell_native(s, pp, c, cell, cp, off - 1, 1)?; }
+            4 => { core.merge_paragraph_in_cell_native(s, pp, c, cell, cp)?; }
+            5 => { core.delete_text_in_cell_native(s, pp, c, cell, cp, off, 1)?; }
+            6 => { core.merge_paragraph_in_cell_native(s, pp, c, cell, cp + 1)?; }
+            _ => { core.split_paragraph_in_cell_native(s, pp, c, cell, cp, off, None)?; }
+        }
+        Ok(())
+    })?;
+    Ok((Some(outcome), after))
+}
+
+/// 조판 부호가 없는 본문 문단(편집기에 들어갈 수 있는 자리) — 표 칸만 누른 문서에서 beginEdit 자리를 찾는다.
+/// 상류 check_body_text_span 과 같은 규칙(SectionDef·ColumnDef 만 허용). 최대 64곳.
+pub(crate) fn body_candidates(core: &DocumentCore) -> Value {
+    use rhwp_core::model::control::Control;
+    let mut found = Vec::new();
+    'outer: for (si, section) in core.document().sections.iter().enumerate() {
+        for (pi, paragraph) in section.paragraphs.iter().enumerate() {
+            let plain = paragraph
+                .controls
+                .iter()
+                .all(|control| matches!(control, Control::SectionDef(_) | Control::ColumnDef(_)));
+            if plain {
+                found.push(serde_json::json!({ "section": si, "paragraph": pi }));
+                if found.len() >= 64 { break 'outer; }
+            }
+        }
+    }
+    Value::Array(found)
+}
+
 /// 모두 바꾸기 — 되돌리기 한 번으로 전부 되돌아간다.
 /// 바꾼 뒤 캐럿은 **지금 선택이 있던 문단의 처음** — 그 문단은 본문 글 문단임이 이미 확인됐고
 /// (edit_transaction 의 본문 검사) 모두 바꾸기는 문단 수를 바꾸지 않는다. 문서 처음 (0,0,0)은
@@ -495,6 +641,46 @@ EDITOR_HOOK = """    /// [HWP4tvOS 확장 — patch-rhwp.py 가 넣는다] 코�
         self.edit_transaction(expected_revision, move |core| edit(core, &selection))
     }
 
+    /// [HWP4tvOS 확장] 편집기 선택(본문)과 상관없는 코어 편집 — 표 칸 글 편집용.
+    /// edit_transaction 은 선택이 본문이어야 하므로(validate_selection 이 cellPath 를 거부) 따로 둔다.
+    /// 되돌리기 기록은 남기고(선택은 그대로), merge_with_last 이면 바로 앞 기록의 '뒤' 스냅숏만 바꿔
+    /// 한글 조합처럼 이어지는 입력을 한 번의 되돌리기로 묶는다. 스냅숏·롤백·리비전은 edit_transaction 과 같다.
+    pub fn hwp4tvos_core_transaction(
+        &mut self,
+        expected_revision: u64,
+        merge_with_last: bool,
+        edit: impl FnOnce(&mut DocumentCore) -> Result<(), NativeHostError>,
+    ) -> Result<NativeEditOutcome, NativeHostError> {
+        self.session.check_revision(expected_revision)?;
+        self.require_no_composition()?;
+        self.check_mutation_capacity()?;
+        self.check_snapshot_slots(2)?;
+        let before = self.session.core.save_snapshot_native();
+        if let Err(error) = edit(&mut self.session.core) {
+            return Err(self.rollback_and_discard(before, error));
+        }
+        if let Err(error) = self.session.did_mutate() {
+            return Err(self.rollback_and_discard(before, error));
+        }
+        let after = self.session.core.save_snapshot_native();
+        if merge_with_last && self.redo.is_empty() {
+            if let Some(last) = self.undo.back_mut() {
+                let old_after = std::mem::replace(&mut last.after, after);
+                self.session.core.discard_snapshot_native(old_after);
+                self.session.core.discard_snapshot_native(before);
+                return Ok(self.outcome(true, true));
+            }
+        }
+        let selection = self.selection.clone();
+        self.record(HistoryEntry {
+            before,
+            after,
+            selection_before: selection.clone(),
+            selection_after: selection,
+        });
+        Ok(self.outcome(true, true))
+    }
+
 """
 
 
@@ -507,7 +693,9 @@ def patch_editor_hook(path: pathlib.Path) -> list[str]:
     if text.count(anchor) != 1:
         raise PatchError("editor.rs 에서 `impl NativeEditor {` 를 정확히 한 번 찾지 못했습니다.")
     for needed in ("pub(super) fn edit_transaction(", "use crate::DocumentCore;",
-                   "NativeTextSelection"):
+                   "NativeTextSelection", "fn rollback_and_discard(", "fn check_snapshot_slots(",
+                   "fn check_mutation_capacity(", "fn require_no_composition(", "fn record(&mut self",
+                   "struct HistoryEntry", "undo: VecDeque<HistoryEntry>"):
         if needed not in text:
             raise PatchError(f"editor.rs 전제가 바뀌었습니다: `{needed}` 가 없습니다.")
     text = text.replace(anchor, anchor + EDITOR_HOOK, 1)
@@ -518,7 +706,8 @@ def patch_editor_hook(path: pathlib.Path) -> list[str]:
 def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
     """Request 에 4단계 편집 요청 다섯 갈래와 디스패치 arm 을 더한다(멱등).
 
-    JSON op: hwp4ApplyCharFormat · hwp4ApplyParaFormat · hwp4CharPropertiesAt · hwp4FindText · hwp4ReplaceAll.
+    JSON op: hwp4ApplyCharFormat · hwp4ApplyParaFormat · hwp4CharPropertiesAt · hwp4FindText · hwp4ReplaceAll
+             · hwp4CellInfo · hwp4CellEdit · hwp4BodyCandidates.
     """
     text = path.read_text(encoding="utf-8")
     if "Hwp4ApplyCharFormat" in text:
@@ -532,6 +721,9 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "    Hwp4CharPropertiesAt { position: NativeTextPosition },\n"
         "    Hwp4FindText { query: String, from: NativeTextPosition, forward: bool, case_sensitive: bool },\n"
         "    Hwp4ReplaceAll { query: String, text: String, case_sensitive: bool, expected_revision: u64 },\n"
+        "    Hwp4CellInfo { position: NativeTextPosition },\n"
+        "    Hwp4CellEdit { position: NativeTextPosition, kind: String, text: String, count: u32, merge: bool, expected_revision: u64 },\n"
+        "    Hwp4BodyCandidates {},\n"
     )
     text = text.replace(enum_anchor, enum_anchor + variants, 1)
 
@@ -547,6 +739,12 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "                    let (outcome, count) = crate::hwp4tvos_ext::replace_all(record.editor_mut()?, expected_revision, &query, &text, case_sensitive)?;\n"
         "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"count\":count}))\n"
         "                }\n"
+        "                Request::Hwp4CellInfo { position } => Ok(json!({\"ok\":true,\"info\":crate::hwp4tvos_ext::cell_info(session.document(), &position)?})),\n"
+        "                Request::Hwp4CellEdit { position, kind, text, count, merge, expected_revision } => {\n"
+        "                    let (outcome, after) = crate::hwp4tvos_ext::cell_edit(record.editor_mut()?, expected_revision, &position, &kind, &text, count, merge)?;\n"
+        "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"position\":after}))\n"
+        "                }\n"
+        "                Request::Hwp4BodyCandidates {} => Ok(json!({\"ok\":true,\"candidates\":crate::hwp4tvos_ext::body_candidates(session.document())})),\n"
     )
     text = text.replace(arm_anchor, arms + arm_anchor, 1)
     path.write_text(text, encoding="utf-8")

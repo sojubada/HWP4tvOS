@@ -266,8 +266,13 @@ public final class DocumentViewerViewController: GCEventViewController {
         if let error = update.error {
             let text = (error as? RhwpError).map { e -> String in
                 if case .engine(let code, let message, _) = e {
-                    return code == RhwpErrorCode.unsupported.rawValue
-                        ? "편집 불가(표·개체·조판 부호가 있는 문단은 4단계)" : message
+                    guard code == RhwpErrorCode.unsupported.rawValue else { return message }
+                    // 우리가 붙인 한국어 사유는 그대로, 엔진 영문 사유는 뜻만.
+                    if message.unicodeScalars.contains(where: { $0.value >= 0xAC00 && $0.value <= 0xD7A3 }) {
+                        return message
+                    }
+                    return message.contains("nested") ? "편집 불가(표 안의 표는 아직 안 됨)"
+                                                      : "편집 불가(개체·조판 부호가 있는 문단 — 다음 묶음)"
                 }
                 return e.localizedDescription
             } ?? error.localizedDescription
@@ -276,6 +281,30 @@ public final class DocumentViewerViewController: GCEventViewController {
             return
         }
         if let info = update.info { totalPages = max(1, info.pageCount) }
+        // 표 칸 편집 — 캐럿은 칸 안 자리(update.cellCaret), outcome.selection 은 편집기의 본문 자리라 쓰지 않는다.
+        if let cell = update.cellCaret {
+            if let editor, update.generation != editor.generation {
+                if update.outcome?.documentChanged == true { rerenderCurrentPage() }
+                return
+            }
+            editNote = update.note
+            caretController?.adopt(selection: RhwpTextSelection(caretAt: cell), page: update.caret?.page)
+            lastCaret = update.caret
+            lastSelectionRects = []
+            if let target = update.caret?.page, target != page, target >= 1 {
+                page = min(target, totalPages)
+                shownPage = nil
+                drawDecorations()
+                rerenderCurrentPage()
+            } else if update.outcome?.documentChanged == true {
+                rerenderCurrentPage()
+            } else {
+                drawDecorations()
+            }
+            refreshRibbon(hasTextSelection: false)
+            updateStatus()
+            return
+        }
         guard let outcome = update.outcome else {
             if let note = update.note { editNote = note; updateStatus() }
             refreshRibbon()

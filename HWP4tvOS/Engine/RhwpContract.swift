@@ -398,3 +398,21 @@ public struct RhwpReplaceAllResult: Decodable, Sendable {
     public var outcome: RhwpEditOutcome?
     public var count: UInt64
 }
+
+/// `hwp4CellInfo` 의 `info`.
+public struct RhwpCellInfo: Decodable, Sendable {
+    public var paragraphLength: UInt32
+    public var paragraphCount: UInt32
+}
+
+/// `hwp4CellEdit` — 바뀐 것이 없으면 outcome 이 null 이고 position 은 그대로.
+public struct RhwpCellEditResult: Decodable, Sendable {
+    public var outcome: RhwpEditOutcome?
+    public var position: RhwpTextPosition
+}
+
+/// `hwp4BodyCandidates` 의 한 항목 — 편집기에 들어갈 수 있는 본문 문단.
+public struct RhwpBodyCandidate: Decodable, Sendable {
+    public var section: UInt32
+    public var paragraph: UInt32
+}
