@@ -61,6 +61,10 @@ public enum RhwpRequest: Encodable {
     case hwp4CellEdit(position: RhwpTextPosition, kind: String, text: String, count: UInt32, merge: Bool,
                       expectedRevision: UInt64)
     case hwp4BodyCandidates
+    /// 표 다루기. action: create(rows·cols, 본문 캐럿) · insertRowAbove · insertRowBelow · insertColLeft ·
+    /// insertColRight · deleteRow · deleteCol · merge(other 칸까지) · split.
+    case hwp4TableOp(position: RhwpTextPosition, action: String, rows: UInt16, cols: UInt16,
+                     other: RhwpTextPosition?, expectedRevision: UInt64)
 
     // 되돌리기
     case undo(expectedRevision: UInt64)
@@ -124,6 +128,7 @@ public enum RhwpRequest: Encodable {
         case .hwp4CellInfo:         return "hwp4CellInfo"
         case .hwp4CellEdit:         return "hwp4CellEdit"
         case .hwp4BodyCandidates:   return "hwp4BodyCandidates"
+        case .hwp4TableOp:          return "hwp4TableOp"
         case .undo:                 return "undo"
         case .redo:                 return "redo"
         case .clearHistory:         return "clearHistory"
@@ -171,6 +176,7 @@ public enum RhwpRequest: Encodable {
         case .hwp4CellInfo:         return "info"
         case .hwp4CellEdit:         return nil   // outcome·position 이 나란히(RhwpCellEditResult)
         case .hwp4BodyCandidates:   return "candidates"
+        case .hwp4TableOp:          return nil   // outcome·position(다음 캐럿 칸)이 나란히(RhwpCellEditResult 와 같은 모양)
         case .beginEdit, .setSelection, .replaceSelection,
              .pasteText, .pasteHtml,
              .beginComposition, .updateComposition, .commitComposition,
@@ -205,6 +211,7 @@ public enum RhwpRequest: Encodable {
         case paths, environment, format, token
         case props, query, from, forward, caseSensitive
         case kind, count, merge
+        case action, rows, cols, other
     }
 
     /// 쪽 번호 규약: **Swift(화면·파이프라인·캐시)는 1부터, 엔진 요청은 0부터**(코어 check_page 가 0-based).
@@ -298,6 +305,14 @@ public enum RhwpRequest: Encodable {
 
         case .hwp4BodyCandidates:
             break
+
+        case let .hwp4TableOp(position, action, rows, cols, other, rev):
+            try c.encode(position, forKey: .position)
+            try c.encode(action, forKey: .action)
+            try c.encode(rows, forKey: .rows)
+            try c.encode(cols, forKey: .cols)
+            try c.encode(other, forKey: .other)          // null 도 싣는다(Option 필드)
+            try c.encode(rev, forKey: .expectedRevision)
 
         case let .hwp4ReplaceAll(query, text, caseSensitive, rev):
             try c.encode(query, forKey: .query)

@@ -75,8 +75,17 @@ public final class DocumentEditor {
         if !selection.focus.cellPath.isEmpty {
             state.cellCaret = selection.focus
             state.cellCompose = nil
+            // 같은 표의 다른 칸에서 끌어 왔으면 그 칸까지가 칸 범위(합치기용).
+            let a = selection.anchor, f = selection.focus
+            if let ae = a.cellPath.first, let fe = f.cellPath.first, a.cellPath.count == 1,
+               a.section == f.section, a.paragraph == f.paragraph, ae.control == fe.control, ae.cell != fe.cell {
+                state.cellAnchor = a
+            } else {
+                state.cellAnchor = nil
+            }
             return
         }
+        state.cellAnchor = nil
         state.cellCaret = nil
         state.cellCompose = nil
         state.desired = selection
@@ -193,6 +202,12 @@ public final class DocumentEditor {
         enqueue(.replaceAll(query, with: text))
     }
 
+    /// 표 다루기. create 는 본문 캐럿에서(rows·cols), 나머지는 칸 캐럿에서. merge 는 끌어서 고른 칸 범위.
+    public func table(_ action: String, rows: UInt16 = 0, cols: UInt16 = 0) {
+        finishComposition()
+        enqueue(.table(action: action, rows: rows, cols: cols))
+    }
+
     /// 조합 중인 글자를 굳힌다(다른 키·클릭·화면 닫기 전에).
     public func finishComposition() {
         guard composer.isComposing else { return }
@@ -244,6 +259,7 @@ public final class DocumentEditor {
         case find(String, forward: Bool)
         case replaceNext(String, with: String)
         case replaceAll(String, with: String)
+        case table(action: String, rows: UInt16, cols: UInt16)
 
         var name: String {
             switch self {
@@ -264,6 +280,7 @@ public final class DocumentEditor {
             case .find: return "find"
             case .replaceNext: return "replaceNext"
             case .replaceAll: return "replaceAll"
+            case .table(let action, _, _): return "table.\(action)"
             }
         }
     }
@@ -279,6 +296,8 @@ public final class DocumentEditor {
         var preferredX: Double?
         /// 표 칸 안 캐럿(cellPath 길이 1). 있으면 칸 편집 모드 — 편집 Intent 는 runCell 로 간다.
         var cellCaret: RhwpTextPosition?
+        /// 칸 범위의 다른 끝(같은 표, 끌기로 정함). 합치기에 쓴다.
+        var cellAnchor: RhwpTextPosition?
         /// 칸 안에서 조합 중인 글의 자리(같은 칸 문단 안, offset·길이).
         var cellCompose: (offset: UInt32, length: UInt32)?
     }
@@ -506,6 +525,30 @@ public final class DocumentEditor {
             }
             var result = r.outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
             result.copied = r.payload.plainText
+            return result
+
+        case let .table(action, rows, cols):
+            guard action == "create" else {
+                throw RhwpError.engine(code: RhwpErrorCode.invalidArgument.rawValue,
+                                       message: "표 칸을 먼저 누르십시오", op: intent.name)
+            }
+            try ensureEditing()
+            _ = try commitComposition()
+            guard let at = state.synced?.focus else {
+                throw RhwpError.engine(code: RhwpErrorCode.invalidArgument.rawValue,
+                                       message: "캐럿이 없습니다", op: intent.name)
+            }
+            let r = try rq(RhwpCellEditResult.self) {
+                .hwp4TableOp(position: at, action: action, rows: rows, cols: cols, other: nil,
+                             expectedRevision: $0)
+            }
+            // 새 표의 첫 칸으로 들어간다(칸 편집 모드).
+            state.cellCaret = r.position
+            state.cellCompose = nil
+            state.cellAnchor = nil
+            var result = r.outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
+            result.cellCaret = r.position
+            result.note = "표 \(rows)×\(cols) 만듦"
             return result
 
         case .toggleChar, .fontSize, .charFormat, .paraFormat:
@@ -845,6 +888,25 @@ public final class DocumentEditor {
         case .find, .replaceNext, .replaceAll:
             leaveCell()
             return nil
+        case let .table(action, rows, cols):
+            state.cellCompose = nil
+            try ensureEditor()
+            let other = action == "merge" ? state.cellAnchor : nil
+            if action == "merge", other == nil {
+                throw RhwpError.engine(code: RhwpErrorCode.invalidArgument.rawValue,
+                                       message: "합칠 칸을 끌어서 고르십시오", op: intent.name)
+            }
+            let r = try rq(RhwpCellEditResult.self) {
+                .hwp4TableOp(position: cell, action: action, rows: rows, cols: cols, other: other,
+                             expectedRevision: $0)
+            }
+            state.cellAnchor = nil
+            var result = finish(r)
+            let names = ["insertRowAbove": "위에 줄 추가", "insertRowBelow": "아래에 줄 추가",
+                         "insertColLeft": "왼쪽에 칸 추가", "insertColRight": "오른쪽에 칸 추가",
+                         "deleteRow": "줄 지움", "deleteCol": "칸 지움", "merge": "칸 합침", "split": "칸 나눔"]
+            result.note = names[action] ?? action
+            return result
         case .copy, .toggleChar, .fontSize, .charFormat, .paraFormat:
             throw RhwpError.engine(code: RhwpErrorCode.unsupported.rawValue,
                                    message: "표 칸 안에서는 아직 안 되는 기능입니다(복사·모양은 다음 묶음)",

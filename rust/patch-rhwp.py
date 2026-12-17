@@ -485,6 +485,134 @@ pub(crate) fn cell_edit(
     Ok((Some(outcome), after))
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// 표 다루기 — 만들기·줄/칸 추가·삭제·합치기·나누기. 코어 table_ops 를 hwp4tvos_core_transaction 안에서.
+// 결과로 "다음 캐럿 칸"을 돌려준다(칸 번호는 줄/칸이 바뀌면 다시 매겨지므로 (줄, 칸)으로 다시 찾는다).
+// ─────────────────────────────────────────────────────────────────────────
+
+fn table_at(core: &DocumentCore, s: usize, pp: usize, c: usize)
+    -> Result<&rhwp_core::model::table::Table, NativeHostError>
+{
+    use rhwp_core::model::control::Control;
+    match core.document().sections.get(s).and_then(|x| x.paragraphs.get(pp)).and_then(|p| p.controls.get(c)) {
+        Some(Control::Table(table)) => Ok(table),
+        _ => Err(NativeHostError::InvalidArgument("no table at that position".into())),
+    }
+}
+
+/// (줄, 칸)을 덮는 칸의 번호(합친 칸이면 그 칸).
+fn cell_covering(table: &rhwp_core::model::table::Table, row: u16, col: u16) -> Option<usize> {
+    table.cells.iter().position(|cell| {
+        row >= cell.row && row < cell.row + cell.row_span.max(1)
+            && col >= cell.col && col < cell.col + cell.col_span.max(1)
+    })
+}
+
+fn table_caret(s: usize, pp: usize, c: usize, cell: usize) -> NativeTextPosition {
+    NativeTextPosition {
+        section: s as u32,
+        paragraph: pp as u32,
+        scalar_offset: 0,
+        cell_path: vec![rhwp_core::document_core::native_interaction::NativeCellPathEntry {
+            control: c as u32,
+            cell: cell as u32,
+            paragraph: 0,
+        }],
+    }
+}
+
+/// op(JSON 필드는 action — 요청 갈래 키 op 와 겹치지 않게): create(rows, cols — 본문 캐럿) · insertRowAbove · insertRowBelow · insertColLeft · insertColRight ·
+/// deleteRow · deleteCol · merge(other 칸과의 사각형) · split.
+pub(crate) fn table_op(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    position: &NativeTextPosition,
+    op: &str,
+    rows: u16,
+    cols: u16,
+    other: Option<&NativeTextPosition>,
+) -> Result<(NativeEditOutcome, NativeTextPosition), NativeHostError> {
+    if op == "create" {
+        if !position.cell_path.is_empty() {
+            return Err(NativeHostError::Unsupported("creating a table inside a table cell is not supported yet".into()));
+        }
+        if rows == 0 || cols == 0 || rows > 64 || cols > 32 {
+            return Err(NativeHostError::InvalidArgument("rows 1..64, cols 1..32".into()));
+        }
+        let (s, p, off) = (position.section as usize, position.paragraph as usize, position.scalar_offset as usize);
+        let mut placed: Option<(usize, usize)> = None;
+        let outcome = editor.hwp4tvos_core_transaction(expected_revision, false, |core| {
+            let raw = core.create_table_native(s, p, off, rows, cols)?;
+            let v = parse_json(&raw, "createTable")?;
+            let para = v.get("paraIdx").and_then(Value::as_u64)
+                .ok_or_else(|| NativeHostError::InvalidArgument("createTable: no paraIdx".into()))?;
+            let ctrl = v.get("controlIdx").and_then(Value::as_u64)
+                .ok_or_else(|| NativeHostError::InvalidArgument("createTable: no controlIdx".into()))?;
+            placed = Some((para as usize, ctrl as usize));
+            Ok(())
+        })?;
+        let (para, ctrl) = placed.expect("set on success");
+        return Ok((outcome, table_caret(s, para, ctrl, 0)));
+    }
+
+    let (s, pp, c, cell, _, _) = cell_target(position)?;
+    let core = editor.session().document();
+    let table = table_at(core, s, pp, c)?;
+    let here = table.cells.get(cell).ok_or_else(|| NativeHostError::InvalidArgument("cell out of range".into()))?;
+    let (row, col) = (here.row, here.col);
+    let (row_count, col_count) = (table.row_count, table.col_count);
+    // 합치기 사각형: 두 칸이 덮는 범위 전체.
+    let mut span = (row, col, here.row + here.row_span.max(1) - 1, here.col + here.col_span.max(1) - 1);
+    if op == "merge" {
+        let o = other.ok_or_else(|| NativeHostError::InvalidArgument("merge needs another cell".into()))?;
+        let (os, opp, oc, ocell, _, _) = cell_target(o)?;
+        if (os, opp, oc) != (s, pp, c) {
+            return Err(NativeHostError::InvalidArgument("cells are in different tables".into()));
+        }
+        let x = table.cells.get(ocell).ok_or_else(|| NativeHostError::InvalidArgument("cell out of range".into()))?;
+        span = (
+            span.0.min(x.row),
+            span.1.min(x.col),
+            span.2.max(x.row + x.row_span.max(1) - 1),
+            span.3.max(x.col + x.col_span.max(1) - 1),
+        );
+        if span.0 == span.2 && span.1 == span.3 {
+            return Err(NativeHostError::InvalidArgument("select two or more cells to merge".into()));
+        }
+    }
+    if (op == "deleteRow" && row_count <= 1) || (op == "deleteCol" && col_count <= 1) {
+        return Err(NativeHostError::Unsupported("cannot delete the last row or column of a table".into()));
+    }
+    // 끝난 뒤 캐럿이 갈 (줄, 칸).
+    let (to_row, to_col) = match op {
+        "insertRowAbove" => (row + 1, col),
+        "insertColLeft" => (row, col + 1),
+        "deleteRow" => (row.min(row_count.saturating_sub(2)), col),
+        "deleteCol" => (row, col.min(col_count.saturating_sub(2))),
+        "merge" => (span.0, span.1),
+        _ => (row, col),
+    };
+    let outcome = editor.hwp4tvos_core_transaction(expected_revision, false, |core| {
+        match op {
+            "insertRowAbove" => { core.insert_table_row_native(s, pp, c, row, false)?; }
+            "insertRowBelow" => { core.insert_table_row_native(s, pp, c, row, true)?; }
+            "insertColLeft" => { core.insert_table_column_native(s, pp, c, col, false)?; }
+            "insertColRight" => { core.insert_table_column_native(s, pp, c, col, true)?; }
+            "deleteRow" => { core.delete_table_row_native(s, pp, c, row)?; }
+            "deleteCol" => { core.delete_table_column_native(s, pp, c, col)?; }
+            "merge" => { core.merge_table_cells_native(s, pp, c, span.0, span.1, span.2, span.3)?; }
+            "split" => { core.split_table_cell_native(s, pp, c, row, col)?; }
+            other => {
+                return Err(NativeHostError::InvalidArgument(format!("unknown table op {}", other)));
+            }
+        }
+        Ok(())
+    })?;
+    let table = table_at(editor.session().document(), s, pp, c)?;
+    let target = cell_covering(table, to_row, to_col).unwrap_or(0);
+    Ok((outcome, table_caret(s, pp, c, target)))
+}
+
 /// 조판 부호가 없는 본문 문단(편집기에 들어갈 수 있는 자리) — 표 칸만 누른 문서에서 beginEdit 자리를 찾는다.
 /// 상류 check_body_text_span 과 같은 규칙(SectionDef·ColumnDef 만 허용). 최대 64곳.
 pub(crate) fn body_candidates(core: &DocumentCore) -> Value {
@@ -724,6 +852,7 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "    Hwp4CellInfo { position: NativeTextPosition },\n"
         "    Hwp4CellEdit { position: NativeTextPosition, kind: String, text: String, count: u32, merge: bool, expected_revision: u64 },\n"
         "    Hwp4BodyCandidates {},\n"
+        "    Hwp4TableOp { position: NativeTextPosition, action: String, rows: u16, cols: u16, other: Option<NativeTextPosition>, expected_revision: u64 },\n"
     )
     text = text.replace(enum_anchor, enum_anchor + variants, 1)
 
@@ -745,6 +874,10 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"position\":after}))\n"
         "                }\n"
         "                Request::Hwp4BodyCandidates {} => Ok(json!({\"ok\":true,\"candidates\":crate::hwp4tvos_ext::body_candidates(session.document())})),\n"
+        "                Request::Hwp4TableOp { position, action, rows, cols, other, expected_revision } => {\n"
+        "                    let (outcome, caret) = crate::hwp4tvos_ext::table_op(record.editor_mut()?, expected_revision, &position, &action, rows, cols, other.as_ref())?;\n"
+        "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"position\":caret}))\n"
+        "                }\n"
     )
     text = text.replace(arm_anchor, arms + arm_anchor, 1)
     path.write_text(text, encoding="utf-8")

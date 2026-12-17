@@ -435,6 +435,13 @@ public final class DocumentViewerViewController: GCEventViewController {
             case "PA-01.center": self.editor?.align("center")
             case "PA-01.right": self.editor?.align("right")
             case "PA-01.justify": self.editor?.align("justify")
+            case "TB-01": self.presentCreateTableMenu()
+            case "TB-05": self.editor?.table("merge")
+            case "TB-06": self.editor?.table("split")
+            case "TB-07": self.presentTableInsertMenu(rows: true)
+            case "TB-08": self.presentTableInsertMenu(rows: false)
+            case "TB-09.row": self.editor?.table("deleteRow")
+            case "TB-09.col": self.editor?.table("deleteCol")
             case "ED-10": self.editor?.undo()
             case "ED-11": self.editor?.redo()
             case "ED-06": self.editor?.cut()
@@ -819,6 +826,72 @@ extension DocumentViewerViewController {
         present(sheet, animated: true)
     }
 
+    // MARK: 표
+
+    /// 캐럿이 표 칸 안에 있는가.
+    fileprivate var caretInCell: Bool {
+        !(caretController?.currentSelection?.focus.cellPath.isEmpty ?? true)
+    }
+
+    /// 표 만들기 — 자주 쓰는 크기 + 직접 입력. 본문 캐럿 자리에 넣고 첫 칸으로 들어간다.
+    fileprivate func presentCreateTableMenu() {
+        guard let editor else { return }
+        guard isTextEditing, !caretInCell else {
+            editNote = caretInCell ? "표 안에 표는 아직 안 됩니다" : "표를 넣을 자리를 먼저 누르십시오"
+            updateStatus()
+            return
+        }
+        let sheet = UIAlertController(title: "표 만들기", message: "줄 × 칸", preferredStyle: .actionSheet)
+        for (r, c) in [(2, 2), (3, 3), (4, 4), (5, 3), (3, 5), (10, 4)] {
+            sheet.addAction(UIAlertAction(title: "\(r) × \(c)", style: .default) { _ in
+                editor.table("create", rows: UInt16(r), cols: UInt16(c))
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "직접 입력…", style: .default) { [weak self] _ in
+            self?.presentCustomTableSize()
+        })
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    fileprivate func presentCustomTableSize() {
+        guard let editor else { return }
+        let alert = UIAlertController(title: "표 크기", message: "줄 1~64, 칸 1~32", preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "줄 수"; $0.keyboardType = .numberPad }
+        alert.addTextField { $0.placeholder = "칸 수"; $0.keyboardType = .numberPad }
+        alert.addAction(UIAlertAction(title: "만들기", style: .default) { [weak alert, weak self] _ in
+            let r = UInt16(alert?.textFields?.first?.text ?? "") ?? 0
+            let c = UInt16(alert?.textFields?.dropFirst().first?.text ?? "") ?? 0
+            guard (1...64).contains(r), (1...32).contains(c) else {
+                self?.editNote = "줄 1~64, 칸 1~32 로 넣으십시오"
+                self?.updateStatus()
+                return
+            }
+            editor.table("create", rows: r, cols: c)
+        })
+        alert.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    fileprivate func presentTableInsertMenu(rows: Bool) {
+        guard let editor else { return }
+        guard caretInCell else {
+            editNote = "표 칸을 먼저 누르십시오"
+            updateStatus()
+            return
+        }
+        let sheet = UIAlertController(title: rows ? "줄 추가" : "칸 추가", message: nil, preferredStyle: .actionSheet)
+        if rows {
+            sheet.addAction(UIAlertAction(title: "위에", style: .default) { _ in editor.table("insertRowAbove") })
+            sheet.addAction(UIAlertAction(title: "아래에", style: .default) { _ in editor.table("insertRowBelow") })
+        } else {
+            sheet.addAction(UIAlertAction(title: "왼쪽에", style: .default) { _ in editor.table("insertColLeft") })
+            sheet.addAction(UIAlertAction(title: "오른쪽에", style: .default) { _ in editor.table("insertColRight") })
+        }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
+    }
+
     /// 처음 편집을 시작할 때 키보드 설정이 없으면 한 번 권한다(Rob 2026-12-11).
     fileprivate func offerKeyboardSetupIfNeeded() {
         let key = "keyboard.setupOffered"
@@ -865,6 +938,18 @@ extension DocumentViewerViewController {
         add("굵게", enabled: hasSelection) { editor.toggle(.bold) }
         add("기울임", enabled: hasSelection) { editor.toggle(.italic) }
         add("밑줄", enabled: hasSelection) { editor.toggle(.underline) }
+        if caretInCell {
+            add("위에 줄 추가") { editor.table("insertRowAbove") }
+            add("아래에 줄 추가") { editor.table("insertRowBelow") }
+            add("왼쪽에 칸 추가") { editor.table("insertColLeft") }
+            add("오른쪽에 칸 추가") { editor.table("insertColRight") }
+            add("줄 지우기") { editor.table("deleteRow") }
+            add("칸 지우기") { editor.table("deleteCol") }
+            add("칸 합치기(끌어서 고른 칸)") { editor.table("merge") }
+            add("칸 나누기") { editor.table("split") }
+        } else {
+            add("표 만들기…") { [weak self] in self?.presentCreateTableMenu() }
+        }
         add("찾기·바꾸기") { [weak self] in self?.presentFindDialog(replace: true) }
         add("저장 (사본 .hwpx)") { [weak self] in self?.saveDocument() }
         add(editor.koreanMode ? "영문 입력으로" : "한글 입력으로") { editor.toggleKorean() }
