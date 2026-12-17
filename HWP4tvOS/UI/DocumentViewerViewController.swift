@@ -438,6 +438,10 @@ public final class DocumentViewerViewController: GCEventViewController {
             case "PA-01.center": self.editor?.align("center")
             case "PA-01.right": self.editor?.align("right")
             case "PA-01.justify": self.editor?.align("justify")
+            case "CH-01": self.presentFontMenu()
+            case "IN-01": self.fillFieldAtCaret()
+            case "IN-02": self.presentInsertField()
+            case "IN-03": self.presentFieldList()
             case "PA-03": self.presentLineSpacingMenu()
             case "PA-04": self.presentMarginMenu()
             case "PA-05": self.presentIndentMenu()
@@ -834,6 +838,107 @@ extension DocumentViewerViewController {
         present(sheet, animated: true)
     }
 
+    // MARK: 글꼴
+
+    /// 글꼴 — 문서에 등록된 한글 글꼴 + 앱에 든 글꼴. 고른 글에 입힌다.
+    fileprivate func presentFontMenu() {
+        guard let editor else { return }
+        editor.loadFonts { [weak self] docFonts in
+            guard let self, self.editor === editor else { return }
+            var names = docFonts
+            for bundled in ["나눔명조", "Pretendard"] where !names.contains(bundled) { names.append(bundled) }
+            let sheet = UIAlertController(title: "글꼴", message: "선택한 글에 적용합니다 (문서 글꼴 \(docFonts.count)개)",
+                                          preferredStyle: .actionSheet)
+            for (index, name) in names.prefix(40).enumerated() {
+                sheet.addAction(UIAlertAction(title: name, style: .default) { _ in
+                    DiagLog.info(.input, "font menu", detail: "index=\(index)/\(names.count) name=\(name)")
+                    editor.setFont(name)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+            self.present(sheet, animated: true)
+        }
+    }
+
+    // MARK: 누름틀
+
+    /// 리본 '누름틀' — 캐럿이 누름틀 안이면 그 값을 넣고, 아니면 목록을 보인다.
+    fileprivate func fillFieldAtCaret() {
+        guard let editor else { return }
+        editor.fieldAtCaret { [weak self] field in
+            guard let self, self.editor === editor else { return }
+            if let field { self.presentFieldValue(field) } else { self.presentFieldList() }
+        }
+    }
+
+    /// 문서의 누름틀 목록 — 골라서 값을 넣는다(서식 문서 채우기).
+    fileprivate func presentFieldList() {
+        guard let editor else { return }
+        editor.loadFields { [weak self] fields in
+            guard let self, self.editor === editor else { return }
+            guard !fields.isEmpty else {
+                self.editNote = "이 문서에는 누름틀이 없습니다"
+                self.updateStatus()
+                return
+            }
+            let sheet = UIAlertController(title: "누름틀 \(fields.count)개", message: "골라서 값을 넣습니다",
+                                          preferredStyle: .actionSheet)
+            for field in fields.prefix(60) {
+                let label = field.name.isEmpty ? field.guide : field.name
+                let shown = field.value.isEmpty ? "(비어 있음)" : field.value
+                sheet.addAction(UIAlertAction(title: "\(label) — \(shown)", style: .default) { [weak self] _ in
+                    self?.presentFieldValue(field)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+            self.present(sheet, animated: true)
+        }
+    }
+
+    fileprivate func presentFieldValue(_ field: RhwpFieldEntry) {
+        guard let editor else { return }
+        let title = field.name.isEmpty ? "누름틀" : field.name
+        let alert = UIAlertController(title: title, message: field.guide.isEmpty ? nil : "안내: \(field.guide)",
+                                      preferredStyle: .alert)
+        alert.addTextField { $0.text = field.value; $0.placeholder = field.guide }
+        alert.addAction(UIAlertAction(title: "넣기", style: .default) { [weak alert] _ in
+            let value = alert?.textFields?.first?.text ?? ""
+            DiagLog.info(.input, "field value", detail: "fieldId=\(field.fieldId) length=\(value.count)")
+            editor.setFieldValue(field.fieldId, value)
+        })
+        alert.addAction(UIAlertAction(title: "비우기", style: .destructive) { _ in
+            editor.setFieldValue(field.fieldId, "")
+        })
+        alert.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    /// 캐럿 자리에 누름틀을 새로 넣는다(안내문 필수, 이름은 골라서).
+    fileprivate func presentInsertField() {
+        guard let editor else { return }
+        guard caretController?.hasCaret == true else {
+            editNote = "누름틀을 넣을 자리를 먼저 누르십시오"
+            updateStatus()
+            return
+        }
+        let alert = UIAlertController(title: "누름틀 넣기", message: "안내문은 빈 누름틀에 보이는 글입니다",
+                                      preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "안내문 (예: 이름을 넣으십시오)" }
+        alert.addTextField { $0.placeholder = "누름틀 이름 (없어도 됨)" }
+        alert.addAction(UIAlertAction(title: "넣기", style: .default) { [weak alert, weak self] _ in
+            let guide = alert?.textFields?.first?.text ?? ""
+            let name = alert?.textFields?.dropFirst().first?.text ?? ""
+            guard !guide.isEmpty else {
+                self?.editNote = "안내문을 넣으십시오"
+                self?.updateStatus()
+                return
+            }
+            editor.insertField(guide: guide, name: name)
+        })
+        alert.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(alert, animated: true)
+    }
+
     // MARK: 문단 모양
 
     private func paragraphSheet(_ title: String,
@@ -1000,7 +1105,10 @@ extension DocumentViewerViewController {
         add("밑줄", enabled: hasSelection) { editor.toggle(.underline) }
         add("글자 크기…", enabled: hasSelection) { [weak self] in self?.presentFontSizeMenu() }
         add("글자 색…", enabled: hasSelection) { [weak self] in self?.presentColorMenu() }
+        add("글꼴…", enabled: hasSelection) { [weak self] in self?.presentFontMenu() }
         add("문단 모양…") { [weak self] in self?.presentParagraphMenu() }
+        add("누름틀…") { [weak self] in self?.fillFieldAtCaret() }
+        add("누름틀 넣기…") { [weak self] in self?.presentInsertField() }
         if caretInCell {
             add("위에 줄 추가") { editor.table("insertRowAbove") }
             add("아래에 줄 추가") { editor.table("insertRowBelow") }

@@ -735,7 +735,7 @@ const PARA_STEP_RAW: i32 = 2000;
 
 /// 문단 모양 조정 — 본문 또는 같은 칸 안의 문단 범위. action:
 /// props(코어 JSON 그대로) · lineSpacing(value %) · margin(value 걸음, ±) · indent(value 걸음, 0 = 없앰) ·
-/// bullet(켜기/끄기) · numbering(켜기/끄기 — 문서에 번호 형식이 있을 때만).
+/// bullet(켜기/끄기) · numbering(켜기/끄기 — 번호 형식이 없으면 기본 형식을 만든다).
 pub(crate) fn para_adjust(
     editor: &mut NativeEditor,
     expected_revision: u64,
@@ -782,6 +782,7 @@ pub(crate) fn para_adjust(
     // 머리(글머리표·번호) 켜기/끄기: 모든 문단이 이미 그 머리면 끈다.
     let head_all = |want: HeadType| shape_ids.iter().all(|id| shape(*id).map(|p| p.head_type == want).unwrap_or(false));
     let mut need_bullet = false;
+    let mut need_numbering = false;
     let mut jsons: Vec<String> = Vec::with_capacity(shape_ids.len());
     for id in &shape_ids {
         let ps = shape(*id);
@@ -810,11 +811,9 @@ pub(crate) fn para_adjust(
                 if head_all(HeadType::Number) {
                     r#"{"headType":"None"}"#.to_string()
                 } else {
-                    if doc.doc_info.numberings.is_empty() {
-                        return Err(NativeHostError::Unsupported(
-                            "document has no numbering definition (bullets work)".into()));
-                    }
-                    r#"{"headType":"Number","numberingId":1}"#.to_string()
+                    // 번호 형식이 없는 문서면 아래에서 기본 형식을 만든다(코어 창구 — 패치).
+                    need_numbering = doc.doc_info.numberings.is_empty();
+                    r#"{"headType":"Number","numberingId":__NUMBER__}"#.to_string()
                 }
             }
             other => return Err(NativeHostError::InvalidArgument(format!("unknown para action {}", other))),
@@ -827,8 +826,11 @@ pub(crate) fn para_adjust(
         } else {
             1
         };
+        let number_id: u16 = if need_numbering { core.hwp4tvos_ensure_numbering_native() } else { 1 };
         for (i, idx) in indices.iter().enumerate() {
-            let json = jsons[i].replace("__BULLET__", &bullet_id.to_string());
+            let json = jsons[i]
+                .replace("__BULLET__", &bullet_id.to_string())
+                .replace("__NUMBER__", &number_id.to_string());
             match cell_key {
                 Some((pp, c, cell)) => { core.apply_para_format_in_cell_native(s, pp, c, cell, *idx, &json)?; }
                 None => { core.apply_para_format_native(s, *idx, &json)?; }
@@ -836,6 +838,80 @@ pub(crate) fn para_adjust(
         }
         Ok(())
     })
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// 4단계 5차 — 누름틀(목록·값 넣기·새로 넣기·캐럿 자리 판정)과 문서 글꼴 목록.
+// 값 넣기·새로 넣기는 hwp4tvos_core_transaction(되돌리기 기록). 누름틀이 든 문단은 세션 편집기가
+// 거부하므로(check_body_text_span) 코어 함수로 바로 고친다.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// 문서의 모든 필드(코어 JSON 배열 그대로). 화면이 누름틀(ClickHere, cellField=false)만 고른다.
+pub(crate) fn field_list(core: &DocumentCore) -> Result<Value, NativeHostError> {
+    parse_json(&core.get_field_list_json(), "fieldList")
+}
+
+/// 캐럿 자리의 필드 정보 `{"inField":true,"fieldId":..}` 또는 `{"inField":false}`.
+pub(crate) fn field_at(core: &DocumentCore, position: &NativeTextPosition) -> Result<Value, NativeHostError> {
+    let raw = if position.cell_path.is_empty() {
+        core.get_field_info_at(position.section as usize, position.paragraph as usize, position.scalar_offset as usize)
+    } else {
+        let (s, pp, c, cell, cp, off) = cell_target(position)?;
+        core.get_field_info_at_in_cell(s, pp, c, cell, cp, off, false)
+    };
+    parse_json(&raw, "fieldAt")
+}
+
+pub(crate) fn field_set(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    field_id: u32,
+    value: &str,
+) -> Result<NativeEditOutcome, NativeHostError> {
+    let value = value.to_string();
+    editor.hwp4tvos_core_transaction(expected_revision, false, move |core| {
+        let raw = core.set_field_value_by_id(field_id, &value)?;
+        ok_json(&raw, "fieldSet")?;
+        Ok(())
+    })
+}
+
+/// 캐럿 자리에 누름틀을 새로 넣는다(안내문·이름). 본문·한 단계 표 칸.
+pub(crate) fn field_insert(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    position: &NativeTextPosition,
+    guide: &str,
+    name: &str,
+) -> Result<NativeEditOutcome, NativeHostError> {
+    if guide.is_empty() {
+        return Err(NativeHostError::InvalidArgument("guide text is empty".into()));
+    }
+    let (guide, name, position) = (guide.to_string(), name.to_string(), position.clone());
+    editor.hwp4tvos_core_transaction(expected_revision, false, move |core| {
+        let raw = if position.cell_path.is_empty() {
+            core.insert_click_here_field_at(position.section as usize, position.paragraph as usize,
+                position.scalar_offset as usize, &guide, "", &name, true)?
+        } else {
+            let (s, pp, c, cell, cp, off) = cell_target(&position)?;
+            core.insert_click_here_field_at_in_cell(s, pp, c, cell, cp, off, false, &guide, "", &name, true)?
+        };
+        ok_json(&raw, "fieldInsert")?;
+        Ok(())
+    })
+}
+
+/// 문서에 등록된 한글 글꼴 이름(겹침 없이, 최대 64개).
+pub(crate) fn doc_fonts(core: &DocumentCore) -> Value {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(korean) = core.document().doc_info.font_faces.first() {
+        for font in korean {
+            if !font.name.is_empty() && !names.contains(&font.name) && names.len() < 64 {
+                names.push(font.name.clone());
+            }
+        }
+    }
+    serde_json::json!(names)
 }
 
 /// 조판 부호가 없는 본문 문단(편집기에 들어갈 수 있는 자리) — 표 칸만 누른 문서에서 beginEdit 자리를 찾는다.
@@ -1043,6 +1119,51 @@ EDITOR_HOOK = """    /// [HWP4tvOS 확장 — patch-rhwp.py 가 넣는다] 코�
 """
 
 
+CORE_NUMBERING_HOOK = """    /// [HWP4tvOS 확장 — patch-rhwp.py 가 넣는다] 문서에 번호 형식이 없으면 기본 형식 하나를 만들고
+    /// 그 번호(1부터)를 돌려준다. 있으면 1. 수준 1·3·5·7 은 아라비아 숫자, 2·4·6 은 가나다(머리 모양
+    /// 자동 내어쓰기). DocInfo 를 바꾸므로 raw_stream_dirty 를 세운다(글머리표 만들기와 같은 방식).
+    pub fn hwp4tvos_ensure_numbering_native(&mut self) -> u16 {
+        use crate::model::style::{Numbering, NumberingHead, NUMBERING_LEVELS};
+        let info = &mut self.document.doc_info;
+        if !info.numberings.is_empty() {
+            return 1;
+        }
+        let mut numbering = Numbering::default();
+        let formats = ["^1.", "^2)", "^3)", "^4)", "^5)", "^6)", "^7)"];
+        for (level, format) in formats.iter().enumerate() {
+            numbering.level_formats[level] = format.to_string();
+            numbering.heads[level] = NumberingHead {
+                number_format: if level % 2 == 1 { 8 } else { 0 },
+                attr: 1 << 3,
+                ..Default::default()
+            };
+        }
+        numbering.start_number = 1;
+        numbering.level_start_numbers = [1; NUMBERING_LEVELS];
+        info.numberings.push(numbering);
+        info.raw_stream_dirty = true;
+        info.numberings.len() as u16
+    }
+
+"""
+
+
+def patch_core_numbering(path: pathlib.Path) -> list[str]:
+    """DocumentCore 에 번호 형식 만들기 창구를 더한다(멱등). document 가 pub(crate) 라 바인딩에서 못 닿는다."""
+    text = path.read_text(encoding="utf-8")
+    if "fn hwp4tvos_ensure_numbering_native" in text:
+        return ["bullet_create.rs: 번호 형식 창구 이미 있음"]
+    anchor = "impl DocumentCore {\n"
+    if text.count(anchor) != 1:
+        raise PatchError("bullet_create.rs 에서 `impl DocumentCore {` 를 정확히 한 번 찾지 못했습니다.")
+    for needed in ("info.bullets.push(", "raw_stream_dirty = true"):
+        if needed not in text:
+            raise PatchError(f"bullet_create.rs 전제가 바뀌었습니다: `{needed}` 가 없습니다.")
+    text = text.replace(anchor, anchor + CORE_NUMBERING_HOOK, 1)
+    path.write_text(text, encoding="utf-8")
+    return ["bullet_create.rs: 번호 형식 만들기 창구 추가"]
+
+
 def patch_editor_hook(path: pathlib.Path) -> list[str]:
     """NativeEditor 에 hwp4tvos_transaction 공개 창구를 더한다(멱등)."""
     text = path.read_text(encoding="utf-8")
@@ -1086,6 +1207,11 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "    Hwp4TableOp { position: NativeTextPosition, action: String, rows: u16, cols: u16, other: Option<NativeTextPosition>, expected_revision: u64 },\n"
         "    Hwp4CellRange { anchor: NativeTextPosition, focus: NativeTextPosition, action: String, props: String, expected_revision: u64 },\n"
         "    Hwp4ParaAdjust { anchor: NativeTextPosition, focus: NativeTextPosition, action: String, value: i32, props: String, expected_revision: u64 },\n"
+        "    Hwp4FieldList {},\n"
+        "    Hwp4FieldAt { position: NativeTextPosition },\n"
+        "    Hwp4FieldSet { field_id: u32, value: String, expected_revision: u64 },\n"
+        "    Hwp4FieldInsert { position: NativeTextPosition, guide: String, name: String, expected_revision: u64 },\n"
+        "    Hwp4DocFonts {},\n"
     )
     text = text.replace(enum_anchor, enum_anchor + variants, 1)
 
@@ -1116,6 +1242,11 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"position\":caret,\"text\":text}))\n"
         "                }\n"
         "                Request::Hwp4ParaAdjust { anchor, focus, action, value, props, expected_revision } => Ok(edit_result(crate::hwp4tvos_ext::para_adjust(record.editor_mut()?, expected_revision, &anchor, &focus, &action, value, &props)?)),\n"
+        "                Request::Hwp4FieldList {} => Ok(json!({\"ok\":true,\"fields\":crate::hwp4tvos_ext::field_list(session.document())?})),\n"
+        "                Request::Hwp4FieldAt { position } => Ok(json!({\"ok\":true,\"field\":crate::hwp4tvos_ext::field_at(session.document(), &position)?})),\n"
+        "                Request::Hwp4FieldSet { field_id, value, expected_revision } => Ok(edit_result(crate::hwp4tvos_ext::field_set(record.editor_mut()?, expected_revision, field_id, &value)?)),\n"
+        "                Request::Hwp4FieldInsert { position, guide, name, expected_revision } => Ok(edit_result(crate::hwp4tvos_ext::field_insert(record.editor_mut()?, expected_revision, &position, &guide, &name)?)),\n"
+        "                Request::Hwp4DocFonts {} => Ok(json!({\"ok\":true,\"fonts\":crate::hwp4tvos_ext::doc_fonts(session.document())})),\n"
     )
     text = text.replace(arm_anchor, arms + arm_anchor, 1)
     path.write_text(text, encoding="utf-8")
@@ -1140,6 +1271,7 @@ def main() -> int:
         (root / "bindings/Native/src/session.rs", patch_session_request),
         (root / "bindings/Native/src/session.rs", patch_session_edit_requests),
         (root / "src/native_host/editor.rs", patch_editor_hook),
+        (root / "src/document_core/commands/bullet_create.rs", patch_core_numbering),
         (root / "rust-toolchain.toml", patch_toolchain),
         (root / "src/lib.rs", check_cli_not_in_lib),
     ]

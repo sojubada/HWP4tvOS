@@ -93,7 +93,7 @@ public final class CapabilitiesStore {
     static let implemented: Set<String> = [
         "ED-06", "ED-07", "ED-08", "ED-09", "ED-10", "ED-11", "ED-12", "ED-13",
         "CH-02", "CH-03", "CH-04", "CH-05", "CH-06", "CH-11",
-        "PA-01", "PA-03", "PA-04", "PA-05", "PA-17", "PA-18", "FL-03", "FL-04",
+        "CH-01", "IN-01", "IN-02", "IN-03", "PA-01", "PA-03", "PA-04", "PA-05", "PA-17", "PA-18", "FL-03", "FL-04",
         "TB-01", "TB-05", "TB-06", "TB-07", "TB-08", "TB-09",
     ]
 

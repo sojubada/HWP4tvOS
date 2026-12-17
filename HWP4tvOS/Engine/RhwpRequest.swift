@@ -72,6 +72,13 @@ public enum RhwpRequest: Encodable {
     /// bullet · numbering.
     case hwp4ParaAdjust(anchor: RhwpTextPosition, focus: RhwpTextPosition, action: String, value: Int32,
                         props: String, expectedRevision: UInt64)
+    /// 누름틀(4단계 5차). 목록 · 캐럿 자리 판정 · 값 넣기 · 새로 넣기(안내문·이름).
+    case hwp4FieldList
+    case hwp4FieldAt(position: RhwpTextPosition)
+    case hwp4FieldSet(fieldId: UInt32, value: String, expectedRevision: UInt64)
+    case hwp4FieldInsert(position: RhwpTextPosition, guide: String, name: String, expectedRevision: UInt64)
+    /// 문서에 등록된 한글 글꼴 이름.
+    case hwp4DocFonts
 
     // 되돌리기
     case undo(expectedRevision: UInt64)
@@ -138,6 +145,11 @@ public enum RhwpRequest: Encodable {
         case .hwp4TableOp:          return "hwp4TableOp"
         case .hwp4CellRange:        return "hwp4CellRange"
         case .hwp4ParaAdjust:       return "hwp4ParaAdjust"
+        case .hwp4FieldList:        return "hwp4FieldList"
+        case .hwp4FieldAt:          return "hwp4FieldAt"
+        case .hwp4FieldSet:         return "hwp4FieldSet"
+        case .hwp4FieldInsert:      return "hwp4FieldInsert"
+        case .hwp4DocFonts:         return "hwp4DocFonts"
         case .undo:                 return "undo"
         case .redo:                 return "redo"
         case .clearHistory:         return "clearHistory"
@@ -188,6 +200,10 @@ public enum RhwpRequest: Encodable {
         case .hwp4TableOp:          return nil   // outcome·position(다음 캐럿 칸)이 나란히(RhwpCellEditResult 와 같은 모양)
         case .hwp4CellRange:        return nil   // outcome·position·text 가 나란히(RhwpCellRangeResult)
         case .hwp4ParaAdjust:       return "outcome"
+        case .hwp4FieldList:        return "fields"
+        case .hwp4FieldAt:          return "field"
+        case .hwp4FieldSet, .hwp4FieldInsert: return "outcome"
+        case .hwp4DocFonts:         return "fonts"
         case .beginEdit, .setSelection, .replaceSelection,
              .pasteText, .pasteHtml,
              .beginComposition, .updateComposition, .commitComposition,
@@ -206,7 +222,7 @@ public enum RhwpRequest: Encodable {
              .pageSize, .render, .renderPagePdf, .renderRegion, .renderTiledRegion,
              .isFrameCurrent, .clearCaches, .setRasterCacheLimit, .cacheStats, .rasterCacheStats,
              .copySelection, .prepareSave, .hwp4CharPropertiesAt, .hwp4FindText,
-             .hwp4CellInfo, .hwp4BodyCandidates:
+             .hwp4CellInfo, .hwp4BodyCandidates, .hwp4FieldList, .hwp4FieldAt, .hwp4DocFonts:
             return false
         default:
             return true
@@ -224,6 +240,7 @@ public enum RhwpRequest: Encodable {
         case kind, count, merge
         case action, rows, cols, other
         case anchor, focus, value
+        case fieldId, guide, name
     }
 
     /// 쪽 번호 규약: **Swift(화면·파이프라인·캐시)는 1부터, 엔진 요청은 0부터**(코어 check_page 가 0-based).
@@ -331,6 +348,23 @@ public enum RhwpRequest: Encodable {
             try c.encode(focus, forKey: .focus)
             try c.encode(action, forKey: .action)
             try c.encode(props, forKey: .props)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case .hwp4FieldList, .hwp4DocFonts:
+            break
+
+        case let .hwp4FieldAt(position):
+            try c.encode(position, forKey: .position)
+
+        case let .hwp4FieldSet(fieldId, value, rev):
+            try c.encode(fieldId, forKey: .fieldId)
+            try c.encode(value, forKey: .value)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .hwp4FieldInsert(position, guide, name, rev):
+            try c.encode(position, forKey: .position)
+            try c.encode(guide, forKey: .guide)
+            try c.encode(name, forKey: .name)
             try c.encode(rev, forKey: .expectedRevision)
 
         case let .hwp4ParaAdjust(anchor, focus, action, value, props, rev):

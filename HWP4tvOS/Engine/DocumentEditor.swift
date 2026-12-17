@@ -204,6 +204,65 @@ public final class DocumentEditor {
     /// 문단 번호 켜기/끄기 — 문서에 번호 형식이 있을 때만(없으면 엔진이 거부).
     public func toggleNumbering() { finishComposition(); enqueue(.paraAdjust(action: "numbering", value: 0)) }
 
+    // MARK: 4단계 5차 — 글꼴·누름틀
+
+    /// 고른 글의 글꼴을 바꾼다(문서에 없는 이름이면 엔진이 등록한다).
+    public func setFont(_ name: String) {
+        finishComposition()
+        enqueue(.charFormat(#"{"fontName":\#(DocumentEditor.jsonEscape(name))}"#))
+    }
+    /// 누름틀 값 넣기(빈 글이면 안내문으로 돌아간다).
+    public func setFieldValue(_ id: UInt32, _ value: String) {
+        finishComposition(); enqueue(.fieldSet(id: id, value: value))
+    }
+    /// 캐럿 자리에 누름틀을 새로 넣는다.
+    public func insertField(guide: String, name: String) {
+        finishComposition(); enqueue(.fieldInsert(guide: guide, name: name))
+    }
+
+    /// 읽기 전용 조회 — 엔진 스레드에서 돌고 결과는 메인에서. 실패하면 빈 값.
+    private func query<T>(_ what: String, _ empty: T, _ body: @escaping (RhwpSession, EngineState, String) throws -> T,
+                          _ done: @escaping (T) -> Void) {
+        let session = self.session, state = self.state
+        let traceId = DiagLog.newTrace()
+        engine.perform({ () throws -> T in try body(session, state, traceId) }, completion: { result in
+            switch result {
+            case .success(let value): done(value)
+            case .failure(let error):
+                DiagLog.error(.edit, "query failed", traceId: traceId, error: error, detail: "what=\(what) code=1")
+                done(empty)
+            }
+        })
+    }
+    /// 문서의 누름틀(값 넣을 수 있는 것) 목록.
+    public func loadFields(_ done: @escaping ([RhwpFieldEntry]) -> Void) {
+        query("fields", [], { session, _, traceId in
+            let all = try session.request(.hwp4FieldList, as: [RhwpFieldEntry].self, traceId: traceId)
+            let fields = all.filter(\.isClickHere)
+            DiagLog.info(.edit, "field list", traceId: traceId, detail: "all=\(all.count) clickHere=\(fields.count)")
+            return fields
+        }, done)
+    }
+    /// 캐럿이 누름틀 안이면 그 누름틀(목록 항목), 아니면 nil.
+    public func fieldAtCaret(_ done: @escaping (RhwpFieldEntry?) -> Void) {
+        query("fieldAt", nil, { session, state, traceId in
+            guard let at = state.cellCaret ?? state.desired?.focus else { return nil }
+            let info = try session.request(.hwp4FieldAt(position: at), as: RhwpFieldAt.self, traceId: traceId)
+            guard info.inField, let id = info.fieldId else { return nil }
+            let all = try session.request(.hwp4FieldList, as: [RhwpFieldEntry].self, traceId: traceId)
+            DiagLog.debug(.edit, "field at caret", traceId: traceId, detail: "fieldId=\(id) all=\(all.count)")
+            return all.first { $0.fieldId == id && $0.isClickHere }
+        }, done)
+    }
+    /// 문서에 등록된 한글 글꼴 이름.
+    public func loadFonts(_ done: @escaping ([String]) -> Void) {
+        query("fonts", [], { session, _, traceId in
+            let fonts = try session.request(.hwp4DocFonts, as: [String].self, traceId: traceId)
+            DiagLog.info(.edit, "doc fonts", traceId: traceId, detail: "count=\(fonts.count)")
+            return fonts
+        }, done)
+    }
+
     public private(set) var lastQuery: String?
     public func find(_ query: String, forward: Bool = true) {
         guard !query.isEmpty else { return }
@@ -280,6 +339,8 @@ public final class DocumentEditor {
         case charFormat(String)
         case paraFormat(String)
         case paraAdjust(action: String, value: Int32)
+        case fieldSet(id: UInt32, value: String)
+        case fieldInsert(guide: String, name: String)
         case find(String, forward: Bool)
         case replaceNext(String, with: String)
         case replaceAll(String, with: String)
@@ -302,6 +363,8 @@ public final class DocumentEditor {
             case .charFormat: return "charFormat"
             case .paraFormat: return "paraFormat"
             case .paraAdjust(let action, _): return "para.\(action)"
+            case .fieldSet: return "field.set"
+            case .fieldInsert: return "field.insert"
             case .find: return "find"
             case .replaceNext: return "replaceNext"
             case .replaceAll: return "replaceAll"
@@ -452,6 +515,14 @@ public final class DocumentEditor {
             return EngineResult(outcome: o, copied: nil)
         }
 
+        /// 편집기 선택(아무 본문 자리일 수 있다)은 엔진 쪽에만 두고, 화면 캐럿은 사용자가 둔 자리 그대로.
+        func keepScreenCaret(_ o: RhwpEditOutcome) -> EngineResult {
+            state.synced = o.selection
+            var shown = o
+            shown.selection = state.desired ?? o.selection
+            return EngineResult(outcome: shown, copied: nil)
+        }
+
         // 표 칸 편집 모드 — 칸에서 되는 것은 칸으로, 나머지는 칸을 나가 본문으로.
         if let cell = state.cellCaret {
             if let handled = try runCell(intent, cell: cell, session: session, state: state,
@@ -587,6 +658,27 @@ public final class DocumentEditor {
             return try runStage4(intent, session: session, state: state, traceId: traceId,
                                  ensureEditing: ensureEditing, adopt: adopt)
 
+        case let .fieldSet(id, value):
+            // 누름틀이 든 문단은 세션 편집기가 받지 않는다(조판 부호 문단) — 캐럿에 맞추지 않고 편집기만 연다.
+            // 값 넣기는 코어 함수라 선택과 상관없다.
+            _ = try commitComposition()
+            try DocumentEditor.beginAnywhere(session: session, state: state, traceId: traceId)
+            var r = keepScreenCaret(try ed { .hwp4FieldSet(fieldId: id, value: value, expectedRevision: $0) })
+            r.note = value.isEmpty ? "누름틀 비움" : "누름틀 값 넣음"
+            return r
+
+        case let .fieldInsert(guide, name):
+            // 화면 캐럿 자리에 넣는다. 그 문단에 조판 부호(다른 누름틀 등)가 있어도 되게 편집기만 연다.
+            _ = try commitComposition()
+            guard let at = state.desired?.focus ?? state.synced?.focus else {
+                throw RhwpError.engine(code: RhwpErrorCode.invalidArgument.rawValue,
+                                       message: "캐럿이 없습니다", op: intent.name)
+            }
+            try DocumentEditor.beginAnywhere(session: session, state: state, traceId: traceId)
+            var r = keepScreenCaret(try ed { .hwp4FieldInsert(position: at, guide: guide, name: name, expectedRevision: $0) })
+            r.note = "누름틀 넣음"
+            return r
+
         case .find, .replaceNext, .replaceAll:
             // 캐럿이 없어도 된다 — 찾기는 보기 상태에서도 되므로 먼저 찾고, 찾은 자리로 편집에 들어간다.
             // 문서 처음 (0,0,0)으로 beginEdit 하면 첫 문단이 표·개체인 문서에서 실패한다(Gemini 높음).
@@ -604,6 +696,29 @@ public final class DocumentEditor {
     private static func ordered(_ s: RhwpTextSelection) -> (RhwpTextPosition, RhwpTextPosition) {
         (s.anchor.paragraph, s.anchor.scalarOffset) <= (s.focus.paragraph, s.focus.scalarOffset)
             ? (s.anchor, s.focus) : (s.focus, s.anchor)
+    }
+
+    /// 편집기(Edit 상태)를 연다 — 본문 캐럿 자리를 모를 때(표만 누름, 누름틀 목록에서 바로 값 넣기),
+    /// 조판 부호 없는 본문 문단 후보로 beginEdit 한다. 되돌리기 기록이 편집기에 쌓이므로 코어 편집 전에 필요하다.
+    private static func beginAnywhere(session: RhwpSession, state: EngineState, traceId: String) throws {
+        guard !state.editBegun else { return }
+        let candidates = try session.request(.hwp4BodyCandidates, as: [RhwpBodyCandidate].self,
+                                             traceId: traceId)
+        var lastError: Error?
+        for c in candidates {
+            let at = RhwpTextSelection(caretAt: RhwpTextPosition(section: c.section, paragraph: c.paragraph))
+            do {
+                let o = try DocumentEditor.sendEdit(session, traceId: traceId) {
+                    .beginEdit(selection: at, expectedRevision: $0)
+                }
+                state.editBegun = true
+                state.synced = o.selection
+                state.desired = state.desired ?? o.selection
+                return
+            } catch { lastError = error }
+        }
+        throw lastError ?? RhwpError.engine(code: RhwpErrorCode.unsupported.rawValue,
+                                            message: "편집할 수 있는 본문 문단이 없습니다", op: "beginEdit")
     }
 
     static func sameCell(_ a: RhwpTextPosition, _ b: RhwpTextPosition) -> Bool {
@@ -794,24 +909,7 @@ public final class DocumentEditor {
         /// 칸 편집에도 편집기(Edit 상태)가 필요하다 — 되돌리기 기록이 편집기에 쌓인다.
         /// 표만 누른 문서는 본문 자리를 몰라서, 조판 부호 없는 본문 문단 후보로 beginEdit 한다.
         func ensureEditor() throws {
-            guard !state.editBegun else { return }
-            let candidates = try session.request(.hwp4BodyCandidates, as: [RhwpBodyCandidate].self,
-                                                 traceId: traceId)
-            var lastError: Error?
-            for c in candidates {
-                let at = RhwpTextSelection(caretAt: RhwpTextPosition(section: c.section, paragraph: c.paragraph))
-                do {
-                    let o = try DocumentEditor.sendEdit(session, traceId: traceId) {
-                        .beginEdit(selection: at, expectedRevision: $0)
-                    }
-                    state.editBegun = true
-                    state.synced = o.selection
-                    state.desired = state.desired ?? o.selection
-                    return
-                } catch { lastError = error }
-            }
-            throw lastError ?? RhwpError.engine(code: RhwpErrorCode.unsupported.rawValue,
-                                                message: "편집할 수 있는 본문 문단이 없습니다", op: "beginEdit")
+            try DocumentEditor.beginAnywhere(session: session, state: state, traceId: traceId)
         }
         func edit(_ kind: String, at position: RhwpTextPosition, text: String = "", count: UInt32 = 0,
                   merge: Bool = false) throws -> RhwpCellEditResult {
@@ -919,7 +1017,8 @@ public final class DocumentEditor {
                 guard !text.isEmpty else { return EngineResult(outcome: nil, copied: nil) }
                 var cleared: RhwpEditOutcome?
                 base = try clearSelection(&cleared)
-                r = try edit("insert", at: base, text: text)
+                // 고른 글을 지운 기록에 이어 붙인다 — 되돌리기 한 번에 원래 글로.
+                r = try edit("insert", at: base, text: text, merge: cleared != nil)
             }
             let settledCount = UInt32(settled.unicodeScalars.count)
             state.cellCompose = preedit.isEmpty ? nil
@@ -937,13 +1036,14 @@ public final class DocumentEditor {
             var position = try clearSelection(&cleared)
             var last: RhwpCellEditResult?
             for (i, line) in text.components(separatedBy: "\n").enumerated() {
+                // 붙이기 한 번(여러 줄 포함)과 그 앞의 선택 지우기는 되돌리기 한 번으로 묶는다.
                 if i > 0 {
-                    let split = try edit("split", at: position)
+                    let split = try edit("split", at: position, merge: cleared != nil || last != nil)
                     position = split.position
                     last = split
                 }
                 if !line.isEmpty {
-                    let r = try edit("insert", at: position, text: line)
+                    let r = try edit("insert", at: position, text: line, merge: cleared != nil || last != nil)
                     position = r.position
                     last = r
                 }
@@ -963,7 +1063,7 @@ public final class DocumentEditor {
             case .splitParagraph:
                 var cleared: RhwpEditOutcome?
                 let base = try clearSelection(&cleared)
-                return finish(try edit("split", at: base))
+                return finish(try edit("split", at: base, merge: cleared != nil))
             case .selectAll:
                 // 칸 안 글 전체(칸 처음 ~ 마지막 문단 끝).
                 let count = try info(cell).paragraphCount
@@ -1076,6 +1176,23 @@ public final class DocumentEditor {
             return try para("props", 0, props)
         case let .paraAdjust(action, value):
             return try para(action, value, "")
+        case let .fieldSet(id, value):
+            state.cellCompose = nil
+            try ensureEditor()
+            let o = try DocumentEditor.sendEdit(session, traceId: traceId) {
+                .hwp4FieldSet(fieldId: id, value: value, expectedRevision: $0)
+            }
+            // 값 길이가 바뀌어 칸 안 자리가 어긋날 수 있다 — 칸 처음으로.
+            return finishAt(at(cell, paragraph: 0, offset: 0), o)
+        case let .fieldInsert(guide, name):
+            state.cellCompose = nil
+            try ensureEditor()
+            let o = try DocumentEditor.sendEdit(session, traceId: traceId) {
+                .hwp4FieldInsert(position: cell, guide: guide, name: name, expectedRevision: $0)
+            }
+            var r = finishAt(cell, o)
+            r.note = "누름틀 넣음"
+            return r
         }
     }
 

@@ -418,6 +418,24 @@ public struct RhwpCellRangeResult: Decodable, Sendable {
     public var text: String?
 }
 
+/// `hwp4FieldList` 의 한 항목(코어 JSON 중 쓰는 것만). 누름틀은 fieldType "clickhere" 이고 cellField=false.
+public struct RhwpFieldEntry: Decodable, Sendable {
+    public var fieldId: UInt32
+    public var fieldType: String
+    public var cellField: Bool
+    public var name: String
+    public var guide: String
+    public var value: String
+    public var isClickHere: Bool { fieldType == "clickhere" && !cellField }
+}
+
+/// `hwp4FieldAt` — 캐럿이 필드 안이면 그 번호.
+public struct RhwpFieldAt: Decodable, Sendable {
+    public var inField: Bool
+    public var fieldId: UInt32?
+    public var guideName: String?
+}
+
 /// `hwp4BodyCandidates` 의 한 항목 — 편집기에 들어갈 수 있는 본문 문단.
 public struct RhwpBodyCandidate: Decodable, Sendable {
     public var section: UInt32
