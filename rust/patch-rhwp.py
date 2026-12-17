@@ -732,6 +732,8 @@ pub(crate) fn cell_range(
 
 /// 여백·들여쓰기 한 걸음 = 10pt. 문단 모양 원본 값은 HWPUNIT 의 2배로 담겨 있다(상류 대화상자 값 = 원본/2).
 const PARA_STEP_RAW: i32 = 2000;
+/// 왼쪽 여백 상한 40걸음 = 400pt(A4 폭 595pt 안).
+const PARA_MAX_STEPS: i32 = 40;
 
 /// 문단 모양 조정 — 본문 또는 같은 칸 안의 문단 범위. action:
 /// props(코어 JSON 그대로) · lineSpacing(value %) · margin(value 걸음, ±) · indent(value 걸음, 0 = 없앰) ·
@@ -791,16 +793,21 @@ pub(crate) fn para_adjust(
             "lineSpacing" => format!(r#"{{"lineSpacing":{},"lineSpacingType":"Percent"}}"#, value.clamp(50, 500)),
             "margin" => {
                 let cur = ps.map(|p| p.margin_left).unwrap_or(0);
-                format!(r#"{{"marginLeft":{}}}"#, (cur + value * PARA_STEP_RAW).clamp(0, 200 * PARA_STEP_RAW))
+                let next = cur.saturating_add(value.saturating_mul(PARA_STEP_RAW));
+                format!(r#"{{"marginLeft":{}}}"#, next.clamp(0, PARA_MAX_STEPS * PARA_STEP_RAW))
             }
             "indent" => {
                 let cur = ps.map(|p| p.indent).unwrap_or(0);
-                let next = if value == 0 { 0 } else { (cur + value * PARA_STEP_RAW).clamp(-20 * PARA_STEP_RAW, 20 * PARA_STEP_RAW) };
+                let next = if value == 0 {
+                    0
+                } else {
+                    cur.saturating_add(value.saturating_mul(PARA_STEP_RAW)).clamp(-20 * PARA_STEP_RAW, 20 * PARA_STEP_RAW)
+                };
                 format!(r#"{{"indent":{}}}"#, next)
             }
             "bullet" => {
                 if head_all(HeadType::Bullet) {
-                    r#"{"headType":"None"}"#.to_string()
+                    r#"{"headType":"None","numberingId":0}"#.to_string()
                 } else {
                     need_bullet = doc.doc_info.bullets.is_empty();
                     // 글머리표 번호는 아래에서 채운다(없으면 만든 뒤).
@@ -809,7 +816,7 @@ pub(crate) fn para_adjust(
             }
             "numbering" => {
                 if head_all(HeadType::Number) {
-                    r#"{"headType":"None"}"#.to_string()
+                    r#"{"headType":"None","numberingId":0}"#.to_string()
                 } else {
                     // 번호 형식이 없는 문서면 아래에서 기본 형식을 만든다(코어 창구 — 패치).
                     need_numbering = doc.doc_info.numberings.is_empty();
@@ -828,9 +835,12 @@ pub(crate) fn para_adjust(
         };
         let number_id: u16 = if need_numbering { core.hwp4tvos_ensure_numbering_native() } else { 1 };
         for (i, idx) in indices.iter().enumerate() {
-            let json = jsons[i]
-                .replace("__BULLET__", &bullet_id.to_string())
-                .replace("__NUMBER__", &number_id.to_string());
+            let json = match action {
+                "bullet" | "numbering" => jsons[i]
+                    .replace("__BULLET__", &bullet_id.to_string())
+                    .replace("__NUMBER__", &number_id.to_string()),
+                _ => jsons[i].clone(),
+            };
             match cell_key {
                 Some((pp, c, cell)) => { core.apply_para_format_in_cell_native(s, pp, c, cell, *idx, &json)?; }
                 None => { core.apply_para_format_native(s, *idx, &json)?; }
@@ -1167,8 +1177,13 @@ def patch_core_numbering(path: pathlib.Path) -> list[str]:
 def patch_editor_hook(path: pathlib.Path) -> list[str]:
     """NativeEditor 에 hwp4tvos_transaction 공개 창구를 더한다(멱등)."""
     text = path.read_text(encoding="utf-8")
-    if "fn hwp4tvos_transaction" in text:
-        return ["editor.rs: hwp4tvos_transaction 이미 있음"]
+    # 창구가 하나라도 빠졌으면(옛 패치가 남은 작업 트리) 멈춘다 — 조용히 건너뛰면 컴파일이 깨진다.
+    present = [name for name in ("fn hwp4tvos_transaction", "fn hwp4tvos_core_transaction", "fn hwp4tvos_core_mut")
+               if name in text]
+    if len(present) == 3:
+        return ["editor.rs: hwp4tvos 창구 셋 이미 있음"]
+    if present:
+        raise PatchError(f"editor.rs 에 옛 hwp4tvos 창구만 있습니다({present}) — 상류 원본으로 되돌린 뒤 다시 패치하십시오.")
     anchor = "impl NativeEditor {\n"
     if text.count(anchor) != 1:
         raise PatchError("editor.rs 에서 `impl NativeEditor {` 를 정확히 한 번 찾지 못했습니다.")

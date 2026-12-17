@@ -988,6 +988,8 @@ public final class DocumentEditor {
             guard selection() != nil else { return cell }
             let r = try range("delete")
             state.cellSelAnchor = nil
+            // 뒤따르는 넣기가 실패해도 캐럿이 지워진 글 밖(범위 초과)에 남지 않게 먼저 옮긴다.
+            state.cellCaret = r.position
             out = r.outcome ?? out
             return r.position
         }
@@ -1004,6 +1006,8 @@ public final class DocumentEditor {
 
         switch intent {
         case .select:
+            // 본문 선택 — 칸 상태를 비우고 본문으로(지금은 engineSelect 만 쓰지만 같은 규칙으로).
+            leaveCell()
             return nil
         case let .compose(settled, preedit):
             let text = settled + preedit
