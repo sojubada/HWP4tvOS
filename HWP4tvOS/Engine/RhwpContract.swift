@@ -411,6 +411,13 @@ public struct RhwpCellEditResult: Decodable, Sendable {
     public var position: RhwpTextPosition
 }
 
+/// `hwp4CellRange` — 복사면 outcome 이 null, text 는 복사·자르기 때만.
+public struct RhwpCellRangeResult: Decodable, Sendable {
+    public var outcome: RhwpEditOutcome?
+    public var position: RhwpTextPosition
+    public var text: String?
+}
+
 /// `hwp4BodyCandidates` 의 한 항목 — 편집기에 들어갈 수 있는 본문 문단.
 public struct RhwpBodyCandidate: Decodable, Sendable {
     public var section: UInt32

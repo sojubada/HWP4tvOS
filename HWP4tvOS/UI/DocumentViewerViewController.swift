@@ -288,9 +288,12 @@ public final class DocumentViewerViewController: GCEventViewController {
                 return
             }
             editNote = update.note
-            caretController?.adopt(selection: RhwpTextSelection(caretAt: cell), page: update.caret?.page)
-            lastCaret = update.caret
-            lastSelectionRects = []
+            // 칸 안 선택이 있으면 그 사각형을 칠하고 캐럿은 숨긴다(본문 선택과 같은 모양).
+            let cellSelection = update.cellSelection
+            caretController?.adopt(selection: cellSelection ?? RhwpTextSelection(caretAt: cell),
+                                   page: update.caret?.page)
+            lastSelectionRects = cellSelection == nil ? [] : update.selectionRects
+            lastCaret = lastSelectionRects.isEmpty ? update.caret : nil
             if let target = update.caret?.page, target != page, target >= 1 {
                 page = min(target, totalPages)
                 shownPage = nil
@@ -301,7 +304,7 @@ public final class DocumentViewerViewController: GCEventViewController {
             } else {
                 drawDecorations()
             }
-            refreshRibbon(hasTextSelection: false)
+            refreshRibbon(hasTextSelection: cellSelection != nil)
             updateStatus()
             return
         }
@@ -435,6 +438,11 @@ public final class DocumentViewerViewController: GCEventViewController {
             case "PA-01.center": self.editor?.align("center")
             case "PA-01.right": self.editor?.align("right")
             case "PA-01.justify": self.editor?.align("justify")
+            case "PA-03": self.presentLineSpacingMenu()
+            case "PA-04": self.presentMarginMenu()
+            case "PA-05": self.presentIndentMenu()
+            case "PA-17": self.editor?.toggleBullet()
+            case "PA-18": self.editor?.toggleNumbering()
             case "TB-01": self.presentCreateTableMenu()
             case "TB-05": self.editor?.table("merge")
             case "TB-06": self.editor?.table("split")
@@ -826,6 +834,58 @@ extension DocumentViewerViewController {
         present(sheet, animated: true)
     }
 
+    // MARK: 문단 모양
+
+    private func paragraphSheet(_ title: String,
+                                _ items: [(String, (DocumentEditor) -> Void)]) {
+        guard let editor else { return }
+        let sheet = UIAlertController(title: title, message: "고른 문단(없으면 캐럿이 있는 문단)에 적용합니다",
+                                      preferredStyle: .actionSheet)
+        for (index, (name, run)) in items.enumerated() {
+            sheet.addAction(UIAlertAction(title: name, style: .default) { _ in
+                DiagLog.info(.input, "paragraph menu",
+                             detail: "menu=\(title) index=\(index)/\(items.count) action=\(name)")
+                run(editor)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    fileprivate func presentLineSpacingMenu() {
+        paragraphSheet("줄 간격", [100, 130, 160, 180, 200, 250, 300].map { v in
+            (v == 160 ? "\(v)% (기본)" : "\(v)%", { $0.setLineSpacing(v) })
+        })
+    }
+
+    fileprivate func presentMarginMenu() {
+        paragraphSheet("왼쪽 여백", [
+            ("늘리기 (+10pt)", { $0.stepMargin(1) }),
+            ("줄이기 (−10pt)", { $0.stepMargin(-1) }),
+        ])
+    }
+
+    fileprivate func presentIndentMenu() {
+        paragraphSheet("첫 줄", [
+            ("들여쓰기 (+10pt)", { $0.stepIndent(1) }),
+            ("내어쓰기 (−10pt)", { $0.stepIndent(-1) }),
+            ("없애기", { $0.stepIndent(0) }),
+        ])
+    }
+
+    /// 오른쪽 클릭 메뉴의 "문단 모양…" — 정렬·줄 간격·여백·첫 줄·글머리표·번호를 한곳에.
+    fileprivate func presentParagraphMenu() {
+        paragraphSheet("문단 모양", [
+            ("왼쪽 정렬", { $0.align("left") }), ("가운데 정렬", { $0.align("center") }),
+            ("오른쪽 정렬", { $0.align("right") }), ("양쪽 정렬", { $0.align("justify") }),
+            ("줄 간격…", { [weak self] _ in self?.presentLineSpacingMenu() }),
+            ("왼쪽 여백 늘리기", { $0.stepMargin(1) }), ("왼쪽 여백 줄이기", { $0.stepMargin(-1) }),
+            ("첫 줄 들여쓰기", { $0.stepIndent(1) }), ("첫 줄 내어쓰기", { $0.stepIndent(-1) }),
+            ("첫 줄 모양 없애기", { $0.stepIndent(0) }),
+            ("글머리표 켜기/끄기", { $0.toggleBullet() }), ("문단 번호 켜기/끄기", { $0.toggleNumbering() }),
+        ])
+    }
+
     // MARK: 표
 
     /// 캐럿이 표 칸 안에 있는가.
@@ -938,6 +998,9 @@ extension DocumentViewerViewController {
         add("굵게", enabled: hasSelection) { editor.toggle(.bold) }
         add("기울임", enabled: hasSelection) { editor.toggle(.italic) }
         add("밑줄", enabled: hasSelection) { editor.toggle(.underline) }
+        add("글자 크기…", enabled: hasSelection) { [weak self] in self?.presentFontSizeMenu() }
+        add("글자 색…", enabled: hasSelection) { [weak self] in self?.presentColorMenu() }
+        add("문단 모양…") { [weak self] in self?.presentParagraphMenu() }
         if caretInCell {
             add("위에 줄 추가") { editor.table("insertRowAbove") }
             add("아래에 줄 추가") { editor.table("insertRowBelow") }

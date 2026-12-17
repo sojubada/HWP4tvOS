@@ -330,6 +330,12 @@ pub(crate) fn char_properties_at(
     core: &DocumentCore,
     position: &NativeTextPosition,
 ) -> Result<Value, NativeHostError> {
+    // 표 칸 안이면 칸 함수로(4단계 4차).
+    if !position.cell_path.is_empty() {
+        let (s, pp, c, cell, cp, off) = cell_target(position)?;
+        let raw = core.get_cell_char_properties_at_native(s, pp, c, cell, cp, off)?;
+        return parse_json(&raw, "cellCharProperties");
+    }
     let raw = core.get_char_properties_at_native(
         position.section as usize,
         position.paragraph as usize,
@@ -613,6 +619,225 @@ pub(crate) fn table_op(
     Ok((outcome, table_caret(s, pp, c, target)))
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// 4단계 4차 — 칸 안 범위(복사·자르기·지우기·글자 모양·붙이기)와 문단 모양 조정(본문·칸 공통).
+// 칸은 hwp4tvos_core_transaction(되돌리기 기록), 복사는 기록 없이 hwp4tvos_core_mut 로.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// 같은 칸 안 두 끝을 (칸 문단, 글자) 순으로. (s, pp, c, cell, 앞 문단, 앞 글자, 뒤 문단, 뒤 글자)
+type CellSpan = (usize, usize, usize, usize, usize, usize, usize, usize);
+
+fn cell_span(anchor: &NativeTextPosition, focus: &NativeTextPosition) -> Result<CellSpan, NativeHostError> {
+    let (s, pp, c, cell, ap, ao) = cell_target(anchor)?;
+    let (s2, pp2, c2, cell2, fp, fo) = cell_target(focus)?;
+    if (s, pp, c, cell) != (s2, pp2, c2, cell2) {
+        return Err(NativeHostError::InvalidArgument("selection must stay inside one cell".into()));
+    }
+    let (sp, so, ep, eo) = if (ap, ao) <= (fp, fo) { (ap, ao, fp, fo) } else { (fp, fo, ap, ao) };
+    Ok((s, pp, c, cell, sp, so, ep, eo))
+}
+
+/// 코어 JSON 결과에서 ok:false 를 오류로.
+fn ok_json(raw: &str, what: &str) -> Result<Value, NativeHostError> {
+    let v = parse_json(raw, what)?;
+    if v.get("ok").and_then(Value::as_bool) == Some(false) {
+        let msg = v.get("error").and_then(Value::as_str).unwrap_or("failed");
+        return Err(NativeHostError::InvalidArgument(format!("{}: {}", what, msg)));
+    }
+    Ok(v)
+}
+
+/// 칸 안 범위. action: copy · cut · delete · charFormat(props) · paste(내부 클립보드).
+/// 돌려줌: (기록, 뒤 캐럿, 복사한 글).
+pub(crate) fn cell_range(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    anchor: &NativeTextPosition,
+    focus: &NativeTextPosition,
+    action: &str,
+    props: &str,
+) -> Result<(Option<NativeEditOutcome>, NativeTextPosition, Option<String>), NativeHostError> {
+    let (s, pp, c, cell, sp, so, ep, eo) = cell_span(anchor, focus)?;
+    let start = cell_position(anchor, sp, so);
+    let collapsed = (sp, so) == (ep, eo);
+    let copy = |editor: &mut NativeEditor| -> Result<Option<String>, NativeHostError> {
+        let raw = editor.hwp4tvos_core_mut().copy_selection_in_cell_native(s, pp, c, cell, sp, so, ep, eo)?;
+        Ok(ok_json(&raw, "cellCopy")?.get("text").and_then(Value::as_str).map(str::to_string))
+    };
+    match action {
+        "copy" => {
+            if collapsed {
+                return Err(NativeHostError::InvalidArgument("select text first".into()));
+            }
+            let text = copy(editor)?;
+            Ok((None, focus.clone(), text))
+        }
+        "cut" | "delete" => {
+            if collapsed {
+                return Ok((None, start, None));
+            }
+            let text = if action == "cut" { copy(editor)? } else { None };
+            let outcome = editor.hwp4tvos_core_transaction(expected_revision, false, move |core| {
+                let raw = core.delete_range_in_cell_by_path(s, pp, &[(c, cell, sp)], sp, so, ep, eo)?;
+                ok_json(&raw, "cellDeleteRange")?;
+                Ok(())
+            })?;
+            Ok((Some(outcome), start, text))
+        }
+        "charFormat" => {
+            if collapsed {
+                return Err(NativeHostError::InvalidArgument("select text first".into()));
+            }
+            let props = props.to_string();
+            let outcome = editor.hwp4tvos_core_transaction(expected_revision, false, move |core| {
+                let mut changed = 0usize;
+                for cp in sp..=ep {
+                    let from = if cp == sp { so } else { 0 };
+                    let to = if cp == ep { eo } else { core.get_cell_paragraph_length_native(s, pp, c, cell, cp)? };
+                    if to > from {
+                        core.apply_char_format_in_cell_native(s, pp, c, cell, cp, from, to, &props)?;
+                        changed += 1;
+                    }
+                }
+                if changed == 0 {
+                    return Err(NativeHostError::InvalidArgument("selection holds no text".into()));
+                }
+                Ok(())
+            })?;
+            Ok((Some(outcome), focus.clone(), None))
+        }
+        "paste" => {
+            if !editor.session().document().has_internal_clipboard_native() {
+                return Err(NativeHostError::InvalidArgument("clipboard empty".into()));
+            }
+            let mut after = start.clone();
+            let slot = &mut after;
+            let outcome = editor.hwp4tvos_core_transaction(expected_revision, false, |core| {
+                if !collapsed {
+                    let raw = core.delete_range_in_cell_by_path(s, pp, &[(c, cell, sp)], sp, so, ep, eo)?;
+                    ok_json(&raw, "cellDeleteRange")?;
+                }
+                let raw = core.paste_internal_in_cell_native(s, pp, c, cell, sp, so)?;
+                let v = ok_json(&raw, "cellPaste")?;
+                let cp = v.get("cellParaIdx").and_then(Value::as_u64).unwrap_or(sp as u64) as usize;
+                let off = v.get("charOffset").and_then(Value::as_u64).unwrap_or(so as u64) as usize;
+                *slot = cell_position(&start, cp, off);
+                Ok(())
+            })?;
+            Ok((Some(outcome), after, None))
+        }
+        other => Err(NativeHostError::InvalidArgument(format!("unknown cell range action {}", other))),
+    }
+}
+
+/// 여백·들여쓰기 한 걸음 = 10pt. 문단 모양 원본 값은 HWPUNIT 의 2배로 담겨 있다(상류 대화상자 값 = 원본/2).
+const PARA_STEP_RAW: i32 = 2000;
+
+/// 문단 모양 조정 — 본문 또는 같은 칸 안의 문단 범위. action:
+/// props(코어 JSON 그대로) · lineSpacing(value %) · margin(value 걸음, ±) · indent(value 걸음, 0 = 없앰) ·
+/// bullet(켜기/끄기) · numbering(켜기/끄기 — 문서에 번호 형식이 있을 때만).
+pub(crate) fn para_adjust(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    anchor: &NativeTextPosition,
+    focus: &NativeTextPosition,
+    action: &str,
+    value: i32,
+    props: &str,
+) -> Result<NativeEditOutcome, NativeHostError> {
+    use rhwp_core::model::style::HeadType;
+    let core = editor.session().document();
+    let doc = core.document();
+    // (본문이면 None, 칸이면 Some((pp, c, cell))), 구역, 문단 번호들, 문단 모양 번호들
+    let in_cell = !anchor.cell_path.is_empty() || !focus.cell_path.is_empty();
+    let (s, cell_key, indices, shape_ids): (usize, Option<(usize, usize, usize)>, Vec<usize>, Vec<u16>) = if in_cell {
+        let (s, pp, c, cell, sp, _, ep, _) = cell_span(anchor, focus)?;
+        let table = table_at(core, s, pp, c)?;
+        let cell_obj = table.cells.get(cell)
+            .ok_or_else(|| NativeHostError::InvalidArgument("cell out of range".into()))?;
+        let mut ids = Vec::new();
+        for cp in sp..=ep {
+            ids.push(cell_obj.paragraphs.get(cp)
+                .ok_or_else(|| NativeHostError::InvalidArgument("cell paragraph out of range".into()))?
+                .para_shape_id);
+        }
+        (s, Some((pp, c, cell)), (sp..=ep).collect(), ids)
+    } else {
+        if anchor.section != focus.section {
+            return Err(NativeHostError::InvalidArgument("selection spans sections".into()));
+        }
+        let s = anchor.section as usize;
+        let (a, b) = (anchor.paragraph.min(focus.paragraph) as usize, anchor.paragraph.max(focus.paragraph) as usize);
+        let section = doc.sections.get(s)
+            .ok_or_else(|| NativeHostError::InvalidArgument("section out of range".into()))?;
+        let mut ids = Vec::new();
+        for p in a..=b {
+            ids.push(section.paragraphs.get(p)
+                .ok_or_else(|| NativeHostError::InvalidArgument("paragraph out of range".into()))?
+                .para_shape_id);
+        }
+        (s, None, (a..=b).collect(), ids)
+    };
+    let shape = |id: u16| doc.doc_info.para_shapes.get(id as usize);
+    // 머리(글머리표·번호) 켜기/끄기: 모든 문단이 이미 그 머리면 끈다.
+    let head_all = |want: HeadType| shape_ids.iter().all(|id| shape(*id).map(|p| p.head_type == want).unwrap_or(false));
+    let mut need_bullet = false;
+    let mut jsons: Vec<String> = Vec::with_capacity(shape_ids.len());
+    for id in &shape_ids {
+        let ps = shape(*id);
+        let json = match action {
+            "props" => props.to_string(),
+            "lineSpacing" => format!(r#"{{"lineSpacing":{},"lineSpacingType":"Percent"}}"#, value.clamp(50, 500)),
+            "margin" => {
+                let cur = ps.map(|p| p.margin_left).unwrap_or(0);
+                format!(r#"{{"marginLeft":{}}}"#, (cur + value * PARA_STEP_RAW).clamp(0, 200 * PARA_STEP_RAW))
+            }
+            "indent" => {
+                let cur = ps.map(|p| p.indent).unwrap_or(0);
+                let next = if value == 0 { 0 } else { (cur + value * PARA_STEP_RAW).clamp(-20 * PARA_STEP_RAW, 20 * PARA_STEP_RAW) };
+                format!(r#"{{"indent":{}}}"#, next)
+            }
+            "bullet" => {
+                if head_all(HeadType::Bullet) {
+                    r#"{"headType":"None"}"#.to_string()
+                } else {
+                    need_bullet = doc.doc_info.bullets.is_empty();
+                    // 글머리표 번호는 아래에서 채운다(없으면 만든 뒤).
+                    r#"{"headType":"Bullet","numberingId":__BULLET__}"#.to_string()
+                }
+            }
+            "numbering" => {
+                if head_all(HeadType::Number) {
+                    r#"{"headType":"None"}"#.to_string()
+                } else {
+                    if doc.doc_info.numberings.is_empty() {
+                        return Err(NativeHostError::Unsupported(
+                            "document has no numbering definition (bullets work)".into()));
+                    }
+                    r#"{"headType":"Number","numberingId":1}"#.to_string()
+                }
+            }
+            other => return Err(NativeHostError::InvalidArgument(format!("unknown para action {}", other))),
+        };
+        jsons.push(json);
+    }
+    editor.hwp4tvos_core_transaction(expected_revision, false, move |core| {
+        let bullet_id: u16 = if need_bullet {
+            core.create_bullet_native(r#"{"char":"●"}"#, None)?
+        } else {
+            1
+        };
+        for (i, idx) in indices.iter().enumerate() {
+            let json = jsons[i].replace("__BULLET__", &bullet_id.to_string());
+            match cell_key {
+                Some((pp, c, cell)) => { core.apply_para_format_in_cell_native(s, pp, c, cell, *idx, &json)?; }
+                None => { core.apply_para_format_native(s, *idx, &json)?; }
+            }
+        }
+        Ok(())
+    })
+}
+
 /// 조판 부호가 없는 본문 문단(편집기에 들어갈 수 있는 자리) — 표 칸만 누른 문서에서 beginEdit 자리를 찾는다.
 /// 상류 check_body_text_span 과 같은 규칙(SectionDef·ColumnDef 만 허용). 최대 64곳.
 pub(crate) fn body_candidates(core: &DocumentCore) -> Value {
@@ -809,6 +1034,12 @@ EDITOR_HOOK = """    /// [HWP4tvOS 확장 — patch-rhwp.py 가 넣는다] 코�
         Ok(self.outcome(true, true))
     }
 
+    /// [HWP4tvOS 확장] 기록 없이 코어를 고친다 — 내부 클립보드에 복사만 하는 칸 복사용.
+    /// 문서 내용을 바꾸는 일에는 쓰지 않는다(되돌리기·리비전이 안 따라온다).
+    pub fn hwp4tvos_core_mut(&mut self) -> &mut DocumentCore {
+        &mut self.session.core
+    }
+
 """
 
 
@@ -853,6 +1084,8 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "    Hwp4CellEdit { position: NativeTextPosition, kind: String, text: String, count: u32, merge: bool, expected_revision: u64 },\n"
         "    Hwp4BodyCandidates {},\n"
         "    Hwp4TableOp { position: NativeTextPosition, action: String, rows: u16, cols: u16, other: Option<NativeTextPosition>, expected_revision: u64 },\n"
+        "    Hwp4CellRange { anchor: NativeTextPosition, focus: NativeTextPosition, action: String, props: String, expected_revision: u64 },\n"
+        "    Hwp4ParaAdjust { anchor: NativeTextPosition, focus: NativeTextPosition, action: String, value: i32, props: String, expected_revision: u64 },\n"
     )
     text = text.replace(enum_anchor, enum_anchor + variants, 1)
 
@@ -878,6 +1111,11 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "                    let (outcome, caret) = crate::hwp4tvos_ext::table_op(record.editor_mut()?, expected_revision, &position, &action, rows, cols, other.as_ref())?;\n"
         "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"position\":caret}))\n"
         "                }\n"
+        "                Request::Hwp4CellRange { anchor, focus, action, props, expected_revision } => {\n"
+        "                    let (outcome, caret, text) = crate::hwp4tvos_ext::cell_range(record.editor_mut()?, expected_revision, &anchor, &focus, &action, &props)?;\n"
+        "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"position\":caret,\"text\":text}))\n"
+        "                }\n"
+        "                Request::Hwp4ParaAdjust { anchor, focus, action, value, props, expected_revision } => Ok(edit_result(crate::hwp4tvos_ext::para_adjust(record.editor_mut()?, expected_revision, &anchor, &focus, &action, value, &props)?)),\n"
     )
     text = text.replace(arm_anchor, arms + arm_anchor, 1)
     path.write_text(text, encoding="utf-8")

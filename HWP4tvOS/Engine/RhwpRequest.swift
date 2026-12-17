@@ -65,6 +65,13 @@ public enum RhwpRequest: Encodable {
     /// insertColRight · deleteRow · deleteCol · merge(other 칸까지) · split.
     case hwp4TableOp(position: RhwpTextPosition, action: String, rows: UInt16, cols: UInt16,
                      other: RhwpTextPosition?, expectedRevision: UInt64)
+    /// 칸 안 범위(같은 칸). action: copy · cut · delete · charFormat(props) · paste(내부 클립보드).
+    case hwp4CellRange(anchor: RhwpTextPosition, focus: RhwpTextPosition, action: String, props: String,
+                       expectedRevision: UInt64)
+    /// 문단 모양 조정(본문 또는 같은 칸). action: props · lineSpacing(%) · margin(걸음) · indent(걸음, 0 없앰) ·
+    /// bullet · numbering.
+    case hwp4ParaAdjust(anchor: RhwpTextPosition, focus: RhwpTextPosition, action: String, value: Int32,
+                        props: String, expectedRevision: UInt64)
 
     // 되돌리기
     case undo(expectedRevision: UInt64)
@@ -129,6 +136,8 @@ public enum RhwpRequest: Encodable {
         case .hwp4CellEdit:         return "hwp4CellEdit"
         case .hwp4BodyCandidates:   return "hwp4BodyCandidates"
         case .hwp4TableOp:          return "hwp4TableOp"
+        case .hwp4CellRange:        return "hwp4CellRange"
+        case .hwp4ParaAdjust:       return "hwp4ParaAdjust"
         case .undo:                 return "undo"
         case .redo:                 return "redo"
         case .clearHistory:         return "clearHistory"
@@ -177,6 +186,8 @@ public enum RhwpRequest: Encodable {
         case .hwp4CellEdit:         return nil   // outcome·position 이 나란히(RhwpCellEditResult)
         case .hwp4BodyCandidates:   return "candidates"
         case .hwp4TableOp:          return nil   // outcome·position(다음 캐럿 칸)이 나란히(RhwpCellEditResult 와 같은 모양)
+        case .hwp4CellRange:        return nil   // outcome·position·text 가 나란히(RhwpCellRangeResult)
+        case .hwp4ParaAdjust:       return "outcome"
         case .beginEdit, .setSelection, .replaceSelection,
              .pasteText, .pasteHtml,
              .beginComposition, .updateComposition, .commitComposition,
@@ -212,6 +223,7 @@ public enum RhwpRequest: Encodable {
         case props, query, from, forward, caseSensitive
         case kind, count, merge
         case action, rows, cols, other
+        case anchor, focus, value
     }
 
     /// 쪽 번호 규약: **Swift(화면·파이프라인·캐시)는 1부터, 엔진 요청은 0부터**(코어 check_page 가 0-based).
@@ -312,6 +324,21 @@ public enum RhwpRequest: Encodable {
             try c.encode(rows, forKey: .rows)
             try c.encode(cols, forKey: .cols)
             try c.encode(other, forKey: .other)          // null 도 싣는다(Option 필드)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .hwp4CellRange(anchor, focus, action, props, rev):
+            try c.encode(anchor, forKey: .anchor)
+            try c.encode(focus, forKey: .focus)
+            try c.encode(action, forKey: .action)
+            try c.encode(props, forKey: .props)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .hwp4ParaAdjust(anchor, focus, action, value, props, rev):
+            try c.encode(anchor, forKey: .anchor)
+            try c.encode(focus, forKey: .focus)
+            try c.encode(action, forKey: .action)
+            try c.encode(value, forKey: .value)
+            try c.encode(props, forKey: .props)
             try c.encode(rev, forKey: .expectedRevision)
 
         case let .hwp4ReplaceAll(query, text, caseSensitive, rev):

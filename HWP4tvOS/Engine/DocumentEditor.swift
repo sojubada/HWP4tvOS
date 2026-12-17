@@ -32,6 +32,8 @@ public final class DocumentEditor {
         public var focusPage: UInt32?
         /// 표 칸 안 캐럿(칸 편집 모드일 때). 화면은 outcome.selection(본문) 대신 이것을 캐럿으로 쓴다.
         public var cellCaret: RhwpTextPosition?
+        /// 칸 안 선택(같은 칸). 있으면 selectionRects 가 그 사각형이다.
+        public var cellSelection: RhwpTextSelection?
     }
 
     /// 메인 큐에서 부른다.
@@ -75,6 +77,9 @@ public final class DocumentEditor {
         if !selection.focus.cellPath.isEmpty {
             state.cellCaret = selection.focus
             state.cellCompose = nil
+            // 같은 칸 안 끌기 — 칸 안 선택(복사·글자 모양용).
+            state.cellSelAnchor = DocumentEditor.sameCell(selection.anchor, selection.focus)
+                && selection.anchor != selection.focus ? selection.anchor : nil
             // 같은 표의 다른 칸에서 끌어 왔으면 그 칸까지가 칸 범위(합치기용).
             let a = selection.anchor, f = selection.focus
             if let ae = a.cellPath.first, let fe = f.cellPath.first, a.cellPath.count == 1,
@@ -86,6 +91,7 @@ public final class DocumentEditor {
             return
         }
         state.cellAnchor = nil
+        state.cellSelAnchor = nil
         state.cellCaret = nil
         state.cellCompose = nil
         state.desired = selection
@@ -181,6 +187,23 @@ public final class DocumentEditor {
         enqueue(.paraFormat(#"{"alignment":"\#(value)"}"#))
     }
 
+    /// 줄 간격(%). 한글 기본은 160.
+    public func setLineSpacing(_ percent: Int) {
+        finishComposition(); enqueue(.paraAdjust(action: "lineSpacing", value: Int32(percent)))
+    }
+    /// 왼쪽 여백을 한 걸음(10pt)씩 늘리거나(+) 줄인다(−).
+    public func stepMargin(_ steps: Int) {
+        finishComposition(); enqueue(.paraAdjust(action: "margin", value: Int32(steps)))
+    }
+    /// 첫 줄 들여쓰기(+)·내어쓰기(−)를 한 걸음(10pt)씩. 0 이면 없앤다.
+    public func stepIndent(_ steps: Int) {
+        finishComposition(); enqueue(.paraAdjust(action: "indent", value: Int32(steps)))
+    }
+    /// 글머리표 켜기/끄기(골라 둔 문단 모두).
+    public func toggleBullet() { finishComposition(); enqueue(.paraAdjust(action: "bullet", value: 0)) }
+    /// 문단 번호 켜기/끄기 — 문서에 번호 형식이 있을 때만(없으면 엔진이 거부).
+    public func toggleNumbering() { finishComposition(); enqueue(.paraAdjust(action: "numbering", value: 0)) }
+
     public private(set) var lastQuery: String?
     public func find(_ query: String, forward: Bool = true) {
         guard !query.isEmpty else { return }
@@ -256,6 +279,7 @@ public final class DocumentEditor {
         case fontSize(deltaPt: Int)
         case charFormat(String)
         case paraFormat(String)
+        case paraAdjust(action: String, value: Int32)
         case find(String, forward: Bool)
         case replaceNext(String, with: String)
         case replaceAll(String, with: String)
@@ -277,6 +301,7 @@ public final class DocumentEditor {
             case .fontSize: return "fontSize"
             case .charFormat: return "charFormat"
             case .paraFormat: return "paraFormat"
+            case .paraAdjust(let action, _): return "para.\(action)"
             case .find: return "find"
             case .replaceNext: return "replaceNext"
             case .replaceAll: return "replaceAll"
@@ -300,6 +325,8 @@ public final class DocumentEditor {
         var cellAnchor: RhwpTextPosition?
         /// 칸 안에서 조합 중인 글의 자리(같은 칸 문단 안, offset·길이).
         var cellCompose: (offset: UInt32, length: UInt32)?
+        /// 칸 안 선택의 고정 끝(같은 칸). 움직이는 끝은 cellCaret.
+        var cellSelAnchor: RhwpTextPosition?
     }
 
     private struct EngineResult {
@@ -309,6 +336,8 @@ public final class DocumentEditor {
         var note: String?
         /// 칸 편집 뒤 캐럿.
         var cellCaret: RhwpTextPosition?
+        /// 칸 안 선택(있을 때).
+        var cellSelection: RhwpTextSelection?
     }
 
     private func enqueue(_ intent: Intent) {
@@ -551,7 +580,7 @@ public final class DocumentEditor {
             result.note = "표 \(rows)×\(cols) 만듦"
             return result
 
-        case .toggleChar, .fontSize, .charFormat, .paraFormat:
+        case .toggleChar, .fontSize, .charFormat, .paraFormat, .paraAdjust:
             try ensureEditing()
             _ = try commitComposition()
             state.preferredX = nil
@@ -575,6 +604,35 @@ public final class DocumentEditor {
     private static func ordered(_ s: RhwpTextSelection) -> (RhwpTextPosition, RhwpTextPosition) {
         (s.anchor.paragraph, s.anchor.scalarOffset) <= (s.focus.paragraph, s.focus.scalarOffset)
             ? (s.anchor, s.focus) : (s.focus, s.anchor)
+    }
+
+    static func sameCell(_ a: RhwpTextPosition, _ b: RhwpTextPosition) -> Bool {
+        guard a.cellPath.count == 1, b.cellPath.count == 1 else { return false }
+        return a.section == b.section && a.paragraph == b.paragraph
+            && a.cellPath[0].control == b.cellPath[0].control && a.cellPath[0].cell == b.cellPath[0].cell
+    }
+
+    private static func paraNote(_ action: String, _ value: Int32) -> String {
+        switch action {
+        case "lineSpacing": return "줄 간격 \(value)%"
+        case "margin": return value > 0 ? "왼쪽 여백 늘림" : "왼쪽 여백 줄임"
+        case "indent": return value == 0 ? "들여쓰기 없앰" : (value > 0 ? "첫 줄 들여쓰기" : "첫 줄 내어쓰기")
+        case "bullet": return "글머리표 켜기/끄기"
+        case "numbering": return "문단 번호 켜기/끄기"
+        default: return "문단 모양"
+        }
+    }
+
+    /// 켜기/끄기 글자 모양 — 첫 글자 모양의 반대.
+    private static func toggledProps(_ key: CharToggle, _ props: RhwpCharProperties) -> String {
+        let now: Bool
+        switch key {
+        case .bold: now = props.bold ?? false
+        case .italic: now = props.italic ?? false
+        case .underline: now = props.underline ?? false
+        case .strikethrough: now = props.strikethrough ?? false
+        }
+        return #"{"\#(key.rawValue)":\#(!now)}"#
     }
 
     private static func jsonEscape(_ text: String) -> String {
@@ -642,15 +700,8 @@ public final class DocumentEditor {
         case .toggleChar(let key):
             let props = try session.request(.hwp4CharPropertiesAt(position: start),
                                             as: RhwpCharProperties.self, traceId: traceId)
-            let now: Bool
-            switch key {
-            case .bold: now = props.bold ?? false
-            case .italic: now = props.italic ?? false
-            case .underline: now = props.underline ?? false
-            case .strikethrough: now = props.strikethrough ?? false
-            }
-            return adopt(try ed { .hwp4ApplyCharFormat(props: #"{"\#(key.rawValue)":\#(!now)}"#,
-                                                               expectedRevision: $0) })
+            let json = DocumentEditor.toggledProps(key, props)
+            return adopt(try ed { .hwp4ApplyCharFormat(props: json, expectedRevision: $0) })
         case .fontSize(let delta):
             let props = try session.request(.hwp4CharPropertiesAt(position: start),
                                             as: RhwpCharProperties.self, traceId: traceId)
@@ -663,6 +714,11 @@ public final class DocumentEditor {
             return adopt(try ed { .hwp4ApplyCharFormat(props: props, expectedRevision: $0) })
         case .paraFormat(let props):
             return adopt(try ed { .hwp4ApplyParaFormat(props: props, expectedRevision: $0) })
+        case let .paraAdjust(action, value):
+            var r = adopt(try ed { .hwp4ParaAdjust(anchor: start, focus: end, action: action, value: value,
+                                                   props: "", expectedRevision: $0) })
+            r.note = paraNote(action, value)
+            return r
         case let .find(query, forward):
             // 앞으로: 선택 끝(같은 자리 포함 — "foofoo" 의 붙은 다음 것). 캐럿이 없으면 문서 처음부터.
             // 뒤로: 선택 앞보다 앞(엄격).
@@ -774,21 +830,77 @@ public final class DocumentEditor {
             q.scalarOffset = offset
             return q
         }
-        func finish(_ r: RhwpCellEditResult) -> EngineResult {
-            state.cellCaret = r.position
-            var result = r.outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
-            result.cellCaret = r.position
+        /// 칸 안 선택(같은 칸, 두 끝이 다를 때).
+        func selection() -> (anchor: RhwpTextPosition, focus: RhwpTextPosition)? {
+            guard let a = state.cellSelAnchor, a != cell, DocumentEditor.sameCell(a, cell) else { return nil }
+            return (a, cell)
+        }
+        /// 편집 뒤 — 칸 선택은 없어진다.
+        func finishAt(_ position: RhwpTextPosition, _ outcome: RhwpEditOutcome?) -> EngineResult {
+            state.cellCaret = position
+            state.cellSelAnchor = nil
+            var result = outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
+            result.cellCaret = position
             return result
         }
-        func moved(_ p: RhwpTextPosition) -> EngineResult {
+        func finish(_ r: RhwpCellEditResult) -> EngineResult {
+            finishAt(r.position, r.outcome)
+        }
+        func moved(_ p: RhwpTextPosition, extend: Bool = false) -> EngineResult {
+            // 늘리기면 지금 자리를 고정 끝으로(이미 있으면 그대로), 아니면 선택을 푼다.
+            if extend { state.cellSelAnchor = state.cellSelAnchor ?? cell } else { state.cellSelAnchor = nil }
             state.cellCaret = p
             state.cellCompose = nil
-            return EngineResult(outcome: nil, copied: nil, note: nil, cellCaret: p)
+            var r = EngineResult(outcome: nil, copied: nil, note: nil, cellCaret: p)
+            if let a = state.cellSelAnchor, a != p, DocumentEditor.sameCell(a, p) { r.cellSelection = RhwpTextSelection(anchor: a, focus: p) }
+            else { state.cellSelAnchor = nil }
+            return r
+        }
+        /// 선택을 그대로 둔 결과(복사·모양 입히기 뒤).
+        func keep(_ outcome: RhwpEditOutcome?, note: String? = nil) -> EngineResult {
+            var r = outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
+            r.cellCaret = cell
+            r.cellSelection = selection().map { RhwpTextSelection(anchor: $0.anchor, focus: $0.focus) }
+            r.note = note
+            return r
         }
         /// 칸을 나간다 — 다음 Intent 는 본문 편집기로.
         func leaveCell() {
             state.cellCaret = nil
             state.cellCompose = nil
+            state.cellSelAnchor = nil
+        }
+        func requireSelection() throws -> (anchor: RhwpTextPosition, focus: RhwpTextPosition) {
+            guard let s = selection() else {
+                throw RhwpError.engine(code: RhwpErrorCode.invalidArgument.rawValue,
+                                       message: "칸 안 글자를 먼저 고르십시오(끌기 또는 Shift+화살표)",
+                                       op: intent.name)
+            }
+            return s
+        }
+        func range(_ action: String, props: String = "") throws -> RhwpCellRangeResult {
+            try ensureEditor()
+            let (a, f) = selection() ?? (cell, cell)
+            return try rq(RhwpCellRangeResult.self) {
+                .hwp4CellRange(anchor: a, focus: f, action: action, props: props, expectedRevision: $0)
+            }
+        }
+        /// 선택이 있으면 지우고 그 앞 자리를 돌려준다(글 넣기 전에). 지운 기록은 out 에.
+        func clearSelection(_ out: inout RhwpEditOutcome?) throws -> RhwpTextPosition {
+            guard selection() != nil else { return cell }
+            let r = try range("delete")
+            state.cellSelAnchor = nil
+            out = r.outcome ?? out
+            return r.position
+        }
+        func para(_ action: String, _ value: Int32, _ props: String) throws -> EngineResult {
+            state.cellCompose = nil
+            try ensureEditor()
+            let (a, f) = selection() ?? (cell, cell)
+            let o = try DocumentEditor.sendEdit(session, traceId: traceId) {
+                .hwp4ParaAdjust(anchor: a, focus: f, action: action, value: value, props: props, expectedRevision: $0)
+            }
+            return keep(o, note: action == "props" ? nil : DocumentEditor.paraNote(action, value))
         }
         let paragraph = cell.cellPath.first?.paragraph ?? 0
 
@@ -805,8 +917,9 @@ public final class DocumentEditor {
                 r = try edit("replace", at: base, text: text, count: cc.length, merge: true)
             } else {
                 guard !text.isEmpty else { return EngineResult(outcome: nil, copied: nil) }
-                base = cell
-                r = try edit("insert", at: cell, text: text)
+                var cleared: RhwpEditOutcome?
+                base = try clearSelection(&cleared)
+                r = try edit("insert", at: base, text: text)
             }
             let settledCount = UInt32(settled.unicodeScalars.count)
             state.cellCompose = preedit.isEmpty ? nil
@@ -820,7 +933,8 @@ public final class DocumentEditor {
         case .replace(let text), .paste(let text):
             state.cellCompose = nil
             // 칸 안에는 줄바꿈 글자를 넣지 않는다 — 문단 나누기로 바꾼다.
-            var position = cell
+            var cleared: RhwpEditOutcome?
+            var position = try clearSelection(&cleared)
             var last: RhwpCellEditResult?
             for (i, line) in text.components(separatedBy: "\n").enumerated() {
                 if i > 0 {
@@ -834,42 +948,62 @@ public final class DocumentEditor {
                     last = r
                 }
             }
-            return last.map(finish) ?? moved(cell)
+            if let last { return finish(last) }
+            return cleared != nil ? finishAt(position, cleared) : moved(cell)
         case .command(let command):
             state.cellCompose = nil
             switch command {
-            case .deleteBackward: return finish(try edit("deleteBackward", at: cell))
-            case .deleteForward:  return finish(try edit("deleteForward", at: cell))
-            case .splitParagraph: return finish(try edit("split", at: cell))
-            case .moveLeft:
-                if cell.scalarOffset > 0 { return moved(at(cell, paragraph: paragraph, offset: cell.scalarOffset - 1)) }
-                guard paragraph > 0 else { return moved(cell) }
+            case .deleteBackward, .deleteForward:
+                if selection() != nil {
+                    let r = try range("delete")
+                    return finishAt(r.position, r.outcome)
+                }
+                if case .deleteBackward = command { return finish(try edit("deleteBackward", at: cell)) }
+                return finish(try edit("deleteForward", at: cell))
+            case .splitParagraph:
+                var cleared: RhwpEditOutcome?
+                let base = try clearSelection(&cleared)
+                return finish(try edit("split", at: base))
+            case .selectAll:
+                // 칸 안 글 전체(칸 처음 ~ 마지막 문단 끝).
+                let count = try info(cell).paragraphCount
+                let lastParagraph = count > 0 ? count - 1 : 0
+                let length = try info(at(cell, paragraph: lastParagraph, offset: 0)).paragraphLength
+                state.cellSelAnchor = at(cell, paragraph: 0, offset: 0)
+                return moved(at(cell, paragraph: lastParagraph, offset: length), extend: true)
+            case .moveLeft(let extend):
+                if cell.scalarOffset > 0 {
+                    return moved(at(cell, paragraph: paragraph, offset: cell.scalarOffset - 1), extend: extend)
+                }
+                guard paragraph > 0 else { return moved(cell, extend: extend) }
                 let previous = try info(at(cell, paragraph: paragraph - 1, offset: 0))
-                return moved(at(cell, paragraph: paragraph - 1, offset: previous.paragraphLength))
-            case .moveRight:
+                return moved(at(cell, paragraph: paragraph - 1, offset: previous.paragraphLength), extend: extend)
+            case .moveRight(let extend):
                 let here = try info(cell)
                 if cell.scalarOffset < here.paragraphLength {
-                    return moved(at(cell, paragraph: paragraph, offset: cell.scalarOffset + 1))
+                    return moved(at(cell, paragraph: paragraph, offset: cell.scalarOffset + 1), extend: extend)
                 }
-                guard paragraph + 1 < here.paragraphCount else { return moved(cell) }
-                return moved(at(cell, paragraph: paragraph + 1, offset: 0))
-            case .home:
-                return moved(at(cell, paragraph: paragraph, offset: 0))
-            case .end:
-                return moved(at(cell, paragraph: paragraph, offset: try info(cell).paragraphLength))
+                guard paragraph + 1 < here.paragraphCount else { return moved(cell, extend: extend) }
+                return moved(at(cell, paragraph: paragraph + 1, offset: 0), extend: extend)
+            case .home(let extend):
+                return moved(at(cell, paragraph: paragraph, offset: 0), extend: extend)
+            case .end(let extend):
+                return moved(at(cell, paragraph: paragraph, offset: try info(cell).paragraphLength), extend: extend)
             default:
-                // 모두 선택 등은 칸 안에서 아직 안 된다(칸 선택은 다음 묶음).
                 throw RhwpError.engine(code: RhwpErrorCode.unsupported.rawValue,
                                        message: "표 칸 안에서는 아직 안 되는 기능입니다", op: command.name)
             }
-        case let .vertical(up, _):
+        case let .vertical(up, extend):
             state.cellCompose = nil
             let x = state.preferredX
             if let m = try? session.request(.moveVertical(position: cell, direction: up ? .up : .down,
                                                           preferredX: x),
                                             as: RhwpVerticalMove.self, traceId: traceId) {
                 state.preferredX = m.preferredX
-                if !m.position.cellPath.isEmpty { return moved(m.position) }
+                // 늘리기는 같은 칸 안에서만(칸을 넘는 선택은 칸 범위 — 합치기용 끌기).
+                if !m.position.cellPath.isEmpty {
+                    return moved(m.position, extend: extend && DocumentEditor.sameCell(m.position, cell))
+                }
                 // 칸 밖(본문)으로 나갔다.
                 leaveCell()
                 state.desired = RhwpTextSelection(caretAt: m.position)
@@ -880,7 +1014,7 @@ public final class DocumentEditor {
             let target = up ? (paragraph > 0 ? paragraph - 1 : paragraph)
                             : (paragraph + 1 < here.paragraphCount ? paragraph + 1 : paragraph)
             let length = try info(at(cell, paragraph: target, offset: 0)).paragraphLength
-            return moved(at(cell, paragraph: target, offset: min(cell.scalarOffset, length)))
+            return moved(at(cell, paragraph: target, offset: min(cell.scalarOffset, length)), extend: extend)
         case .undo, .redo:
             // 되돌리기는 편집기 기록으로(칸 편집도 거기 쌓였다). 칸 캐럿은 옛 자리일 수 있으니 칸을 나간다.
             leaveCell()
@@ -907,10 +1041,41 @@ public final class DocumentEditor {
                          "deleteRow": "줄 지움", "deleteCol": "칸 지움", "merge": "칸 합침", "split": "칸 나눔"]
             result.note = names[action] ?? action
             return result
-        case .copy, .toggleChar, .fontSize, .charFormat, .paraFormat:
-            throw RhwpError.engine(code: RhwpErrorCode.unsupported.rawValue,
-                                   message: "표 칸 안에서는 아직 안 되는 기능입니다(복사·모양은 다음 묶음)",
-                                   op: intent.name)
+        case .copy(let cut):
+            state.cellCompose = nil
+            _ = try requireSelection()
+            let r = try range(cut ? "cut" : "copy")
+            var result = cut ? finishAt(r.position, r.outcome) : keep(nil)
+            result.copied = r.text
+            return result
+        case .toggleChar, .fontSize, .charFormat:
+            state.cellCompose = nil
+            let (a, f) = try requireSelection()
+            let first = (a.cellPath[0].paragraph, a.scalarOffset) <= (f.cellPath[0].paragraph, f.scalarOffset) ? a : f
+            func propsAtStart() throws -> RhwpCharProperties {
+                try session.request(.hwp4CharPropertiesAt(position: first), as: RhwpCharProperties.self,
+                                    traceId: traceId)
+            }
+            var note: String?
+            let props: String
+            switch intent {
+            case .toggleChar(let key):
+                props = DocumentEditor.toggledProps(key, try propsAtStart())
+            case .fontSize(let delta):
+                let current = try propsAtStart().fontSize ?? 1000
+                let size = max(100, min(409_600, current + delta * 100))
+                props = #"{"fontSize":\#(size)}"#
+                note = "글자 크기 \(size / 100)pt"
+            case .charFormat(let p):
+                props = p
+            default:
+                props = "{}"
+            }
+            return keep(try range("charFormat", props: props).outcome, note: note)
+        case .paraFormat(let props):
+            return try para("props", 0, props)
+        case let .paraAdjust(action, value):
+            return try para(action, value, "")
         }
     }
 
@@ -928,6 +1093,10 @@ public final class DocumentEditor {
         var info: RhwpInfoResult?
         if let cell = result.cellCaret {
             caret = try? session.request(.caret(position: cell), as: RhwpCaretRect.self, traceId: traceId)
+            if let sel = result.cellSelection {
+                rects = (try? session.request(.selectionRects(selection: sel),
+                                              as: [RhwpSelectionRect].self, traceId: traceId)) ?? []
+            }
             if let o = result.outcome, o.documentChanged || o.historyChanged {
                 info = try? session.request(.info, as: RhwpInfoResult.self, traceId: traceId)
             }
@@ -962,6 +1131,10 @@ public final class DocumentEditor {
                             info: info, error: nil, ms: ms)
         update.focusPage = caret?.page ?? focusPage
         update.cellCaret = result.cellCaret
+        update.cellSelection = result.cellSelection
+        if result.cellSelection != nil {
+            DiagLog.debug(.edit, "cell selection", traceId: traceId, detail: "rects=\(rects.count) ms=\(ms)")
+        }
         return update
     }
 }
