@@ -381,6 +381,31 @@ public struct RhwpCharProperties: Decodable, Sendable {
     public var underline: Bool?
     public var strikethrough: Bool?
     public var textColor: String?      // "#RRGGBB"
+    // 4단계 6차
+    public var shadeColor: String?
+    public var superscript: Bool?
+    public var `subscript`: Bool?
+    /// 언어별 자간 7개(%). 0이 기본.
+    public var spacings: [Int]?
+}
+
+/// `hwp4ParaPropertiesAt` — 모양 복사에 쓰는 것만.
+public struct RhwpParaProperties: Decodable, Sendable {
+    public var alignment: String?
+    public var lineSpacing: Double?
+    public var lineSpacingType: String?
+}
+
+/// `hwp4DocStats`
+public struct RhwpDocStats: Decodable, Sendable {
+    public var sections: Int
+    public var paragraphs: Int
+    public var chars: Int
+    public var charsNoSpace: Int
+    public var words: Int
+    public var tables: Int
+    public var pictures: Int
+    public var equations: Int
 }
 
 /// `hwp4FindText` 의 `result` — 코어 search_text_native 그대로.
@@ -403,6 +428,10 @@ public struct RhwpReplaceAllResult: Decodable, Sendable {
 public struct RhwpCellInfo: Decodable, Sendable {
     public var paragraphLength: UInt32
     public var paragraphCount: UInt32
+    /// 칸 주소(0부터)와 표의 칸 수 — 4단계 6차.
+    public var row: UInt32?
+    public var col: UInt32?
+    public var cellCount: UInt32?
 }
 
 /// `hwp4CellEdit` — 바뀐 것이 없으면 outcome 이 null 이고 position 은 그대로.

@@ -34,6 +34,8 @@ public final class DocumentEditor {
         public var cellCaret: RhwpTextPosition?
         /// 칸 안 선택(같은 칸). 있으면 selectionRects 가 그 사각형이다.
         public var cellSelection: RhwpTextSelection?
+        /// 칸 주소 "B3" 꼴(상태줄).
+        public var cellAddress: String?
     }
 
     /// 메인 큐에서 부른다.
@@ -170,7 +172,7 @@ public final class DocumentEditor {
 
     // MARK: 4단계 — 글자·문단 모양, 찾기·바꾸기
 
-    public enum CharToggle: String { case bold, italic, underline, strikethrough }
+    public enum CharToggle: String { case bold, italic, underline, strikethrough, superscript, subscriptText = "subscript" }
 
     /// 굵게 등 켜기/끄기. 선택 첫 글자의 모양을 읽어 반대로 입힌다(한글 워드프로세서와 같은 규칙).
     public func toggle(_ key: CharToggle) { finishComposition(); enqueue(.toggleChar(key)) }
@@ -263,7 +265,98 @@ public final class DocumentEditor {
         }, done)
     }
 
+    // MARK: 4단계 6차
+
+    /// 자간을 %씩(−50~50, 모든 언어 같이).
+    public func stepLetterSpacing(_ delta: Int) { finishComposition(); enqueue(.letterSpacing(delta: delta)) }
+    /// 글자 음영색 "#RRGGBB"("#FFFFFF" = 없앰).
+    public func setShadeColor(_ hex: String) { finishComposition(); enqueue(.charFormat(#"{"shadeColor":"\#(hex)"}"#)) }
+    /// 문단 위(before)·아래 간격을 5pt씩.
+    public func stepParaSpacing(before: Bool, _ steps: Int) {
+        finishComposition(); enqueue(.paraAdjust(action: before ? "spaceBefore" : "spaceAfter", value: Int32(steps)))
+    }
+    /// 캐럿 자리에서 쪽 나누기(본문).
+    public func insertPageBreak() { finishComposition(); enqueue(.pageBreak) }
+    /// 표 칸 이동(Tab +1 · Shift+Tab −1). 칸 밖이면 아무 일도 없다.
+    public func stepCell(_ step: Int) { finishComposition(); enqueue(.cellStep(step)) }
+
+    /// 찾기 대소문자 구분.
+    public var matchCase = false {
+        didSet {
+            let value = matchCase, state = self.state
+            engine.async { state.matchCase = value }
+        }
+    }
+
+    /// 모양 복사(글자·문단) — 캐럿(선택 앞쪽) 자리의 모양을 기억한다. 붙이기는 pasteFormat.
+    public private(set) var copiedFormat: (char: String, para: String)?
+    public func copyFormat(_ done: @escaping (Bool) -> Void) {
+        query("copyFormat", nil, { session, state, traceId -> (String, String)? in
+            guard let at = state.cellCaret ?? state.desired.map({ DocumentEditor.ordered($0).0 }) else { return nil }
+            let c = try session.request(.hwp4CharPropertiesAt(position: at), as: RhwpCharProperties.self, traceId: traceId)
+            let p = try session.request(.hwp4ParaPropertiesAt(position: at), as: RhwpParaProperties.self, traceId: traceId)
+            return (DocumentEditor.charPaintJSON(c), DocumentEditor.paraPaintJSON(p))
+        }, { [weak self] format in
+            self?.copiedFormat = format.map { (char: $0.0, para: $0.1) }
+            DiagLog.info(.edit, "format copied", detail: "ok=\(format == nil ? 0 : 1) chars=\(format?.0.count ?? 0)")
+            done(format != nil)
+        })
+    }
+    /// 모양 붙이기. 글자 모양은 선택이 있을 때만(없으면 문단 모양만).
+    public func pasteFormat(char: Bool, para: Bool, hasSelection: Bool) {
+        guard let f = copiedFormat else { return }
+        finishComposition()
+        if char && hasSelection { enqueue(.charFormat(f.char)) }
+        if para { enqueue(.paraFormat(f.para)) }
+    }
+    static func charPaintJSON(_ c: RhwpCharProperties) -> String {
+        var parts: [String] = []
+        if let v = c.fontFamily, !v.isEmpty { parts.append(#""fontName":\#(jsonEscape(v))"#) }
+        if let v = c.fontSize { parts.append(#""fontSize":\#(v)"#) }
+        for (k, v) in [("bold", c.bold), ("italic", c.italic), ("underline", c.underline),
+                       ("strikethrough", c.strikethrough), ("superscript", c.superscript), ("subscript", c.`subscript`)] {
+            if let v { parts.append(#""\#(k)":\#(v)"#) }
+        }
+        if let v = c.textColor { parts.append(#""textColor":"\#(v)""#) }
+        if let v = c.shadeColor { parts.append(#""shadeColor":"\#(v)""#) }
+        if let v = c.spacings, v.count == 7 { parts.append(#""spacings":[\#(v.map(String.init).joined(separator: ","))]"#) }
+        return "{" + parts.joined(separator: ",") + "}"
+    }
+    static func paraPaintJSON(_ p: RhwpParaProperties) -> String {
+        var parts: [String] = []
+        if let v = p.alignment { parts.append(#""alignment":"\#(v)""#) }
+        if let v = p.lineSpacing { parts.append(#""lineSpacing":\#(Int(v.rounded()))"#) }
+        if let v = p.lineSpacingType { parts.append(#""lineSpacingType":"\#(v)""#) }
+        return "{" + parts.joined(separator: ",") + "}"
+    }
+
+    /// 문서 통계 + 고른 글 글자 수(선택이 없으면 nil).
+    public func loadStats(_ done: @escaping ((RhwpDocStats, Int?)?) -> Void) {
+        query("stats", nil, { session, state, traceId -> (RhwpDocStats, Int?)? in
+            let stats = try session.request(.hwp4DocStats, as: RhwpDocStats.self, traceId: traceId)
+            var selected: Int?
+            let sel: RhwpTextSelection? = state.cellSelAnchor.flatMap { a in state.cellCaret.map { RhwpTextSelection(anchor: a, focus: $0) } }
+                ?? state.desired
+            if let sel, sel.anchor != sel.focus {
+                let text = try session.request(.hwp4RangeText(anchor: sel.anchor, focus: sel.focus),
+                                               as: String.self, traceId: traceId)
+                selected = text.filter { $0 != "\n" }.count
+            }
+            DiagLog.info(.edit, "doc stats", traceId: traceId,
+                         detail: "paragraphs=\(stats.paragraphs) chars=\(stats.chars) tables=\(stats.tables) selected=\(selected ?? -1)")
+            return (stats, selected)
+        }, done)
+    }
+    /// 문서 전체 글(txt 내보내기).
+    public func loadPlainText(_ done: @escaping (String?) -> Void) {
+        query("plainText", nil, { session, _, traceId -> String? in
+            try session.request(.hwp4PlainText, as: String.self, traceId: traceId)
+        }, done)
+    }
+
     public private(set) var lastQuery: String?
+    /// 찾기 창을 다시 열 때 넣었던 글을 살린다.
+    public func setLastQuery(_ query: String) { lastQuery = query }
     public func find(_ query: String, forward: Bool = true) {
         guard !query.isEmpty else { return }
         lastQuery = query
@@ -340,6 +433,9 @@ public final class DocumentEditor {
         case paraFormat(String)
         case paraAdjust(action: String, value: Int32)
         case fieldSet(id: UInt32, value: String)
+        case letterSpacing(delta: Int)
+        case pageBreak
+        case cellStep(Int)
         case fieldInsert(guide: String, name: String)
         case find(String, forward: Bool)
         case replaceNext(String, with: String)
@@ -364,6 +460,9 @@ public final class DocumentEditor {
             case .paraFormat: return "paraFormat"
             case .paraAdjust(let action, _): return "para.\(action)"
             case .fieldSet: return "field.set"
+            case .letterSpacing: return "letterSpacing"
+            case .pageBreak: return "pageBreak"
+            case .cellStep: return "cellStep"
             case .fieldInsert: return "field.insert"
             case .find: return "find"
             case .replaceNext: return "replaceNext"
@@ -390,6 +489,8 @@ public final class DocumentEditor {
         var cellCompose: (offset: UInt32, length: UInt32)?
         /// 칸 안 선택의 고정 끝(같은 칸). 움직이는 끝은 cellCaret.
         var cellSelAnchor: RhwpTextPosition?
+        /// 찾기 대소문자 구분(엔진 스레드에서만 읽고 쓴다).
+        var matchCase = false
     }
 
     private struct EngineResult {
@@ -651,7 +752,23 @@ public final class DocumentEditor {
             result.note = "표 \(rows)×\(cols) 만듦"
             return result
 
-        case .toggleChar, .fontSize, .charFormat, .paraFormat, .paraAdjust:
+        case .cellStep:
+            return EngineResult(outcome: nil, copied: nil)   // 칸 밖이면 할 일이 없다
+        case .pageBreak:
+            try ensureEditing()
+            _ = try commitComposition()
+            guard let at = state.synced?.focus else {
+                throw RhwpError.engine(code: RhwpErrorCode.invalidArgument.rawValue, message: "캐럿이 없습니다", op: intent.name)
+            }
+            let r = try rq(RhwpCellEditResult.self) { .hwp4PageBreak(position: at, expectedRevision: $0) }
+            var result = r.outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
+            // 캐럿은 새 쪽 첫 문단 처음으로(엔진 편집기 선택은 다음 편집 때 맞춘다).
+            let caret = RhwpTextSelection(caretAt: r.position)
+            state.desired = caret
+            result.outcome?.selection = caret
+            result.note = "쪽 나눔"
+            return result
+        case .toggleChar, .fontSize, .letterSpacing, .charFormat, .paraFormat, .paraAdjust:
             try ensureEditing()
             _ = try commitComposition()
             state.preferredX = nil
@@ -721,6 +838,19 @@ public final class DocumentEditor {
                                             message: "편집할 수 있는 본문 문단이 없습니다", op: "beginEdit")
     }
 
+    static func spacingJSON(_ props: RhwpCharProperties, _ delta: Int) -> (props: String, value: Int) {
+        let current = props.spacings?.first ?? 0
+        let value = max(-50, min(50, current + delta))
+        return (#"{"spacings":[\#(Array(repeating: String(value), count: 7).joined(separator: ","))]}"#, value)
+    }
+
+    /// 칸 주소 "B3"(칸 글자 + 줄 번호).
+    static func cellAddress(row: UInt32, col: UInt32) -> String {
+        var c = Int(col), letters = ""
+        repeat { letters = String(UnicodeScalar(UInt8(65 + c % 26))) + letters; c = c / 26 - 1 } while c >= 0
+        return "\(letters)\(row + 1)"
+    }
+
     static func sameCell(_ a: RhwpTextPosition, _ b: RhwpTextPosition) -> Bool {
         guard a.cellPath.count == 1, b.cellPath.count == 1 else { return false }
         return a.section == b.section && a.paragraph == b.paragraph
@@ -746,8 +876,15 @@ public final class DocumentEditor {
         case .italic: now = props.italic ?? false
         case .underline: now = props.underline ?? false
         case .strikethrough: now = props.strikethrough ?? false
+        case .superscript: now = props.superscript ?? false
+        case .subscriptText: now = props.`subscript` ?? false
         }
-        return #"{"\#(key.rawValue)":\#(!now)}"#
+        // 위·아래 첨자는 하나만 — 켤 때 반대쪽을 끈다.
+        switch key {
+        case .superscript where !now: return #"{"superscript":true,"subscript":false}"#
+        case .subscriptText where !now: return #"{"subscript":true,"superscript":false}"#
+        default: return #"{"\#(key.rawValue)":\#(!now)}"#
+        }
     }
 
     private static func jsonEscape(_ text: String) -> String {
@@ -776,7 +913,7 @@ public final class DocumentEditor {
         // (search_query.rs 399-410, 원문 확인 — Gemini 치명). 그래서 "정확히 이 자리에서 시작하는 것"은
         // **뒤로** 찾기(offset < from+1)로 가린다.
         func search(_ query: String, from: RhwpTextPosition, forward: Bool) throws -> RhwpFindResult {
-            try session.request(.hwp4FindText(query: query, from: from, forward: forward, caseSensitive: false),
+            try session.request(.hwp4FindText(query: query, from: from, forward: forward, caseSensitive: state.matchCase),
                                 as: RhwpFindResult.self, traceId: traceId)
         }
         /// p 에서 시작하는 찾은 글이 있으면 그 길이.
@@ -817,6 +954,13 @@ public final class DocumentEditor {
                                             as: RhwpCharProperties.self, traceId: traceId)
             let json = DocumentEditor.toggledProps(key, props)
             return adopt(try ed { .hwp4ApplyCharFormat(props: json, expectedRevision: $0) })
+        case .letterSpacing(let delta):
+            let props = try session.request(.hwp4CharPropertiesAt(position: start),
+                                            as: RhwpCharProperties.self, traceId: traceId)
+            let json = DocumentEditor.spacingJSON(props, delta)
+            var r = adopt(try ed { .hwp4ApplyCharFormat(props: json.props, expectedRevision: $0) })
+            r.note = "자간 \(json.value)%"
+            return r
         case .fontSize(let delta):
             let props = try session.request(.hwp4CharPropertiesAt(position: start),
                                             as: RhwpCharProperties.self, traceId: traceId)
@@ -887,7 +1031,7 @@ public final class DocumentEditor {
                     return EngineResult(outcome: nil, copied: nil, note: "‘\(query)’ 없음")
                 }
             }
-            let result = try rq(RhwpReplaceAllResult.self) { .hwp4ReplaceAll(query: query, text: text, caseSensitive: false,
+            let result = try rq(RhwpReplaceAllResult.self) { .hwp4ReplaceAll(query: query, text: text, caseSensitive: state.matchCase,
                                                              expectedRevision: $0) }
             var r = result.outcome.map(adopt) ?? EngineResult(outcome: nil, copied: nil)
             r.note = "모두 바꿈 \(result.count)곳"
@@ -1152,7 +1296,21 @@ public final class DocumentEditor {
             var result = cut ? finishAt(r.position, r.outcome) : keep(nil)
             result.copied = r.text
             return result
-        case .toggleChar, .fontSize, .charFormat:
+        case .pageBreak:
+            throw RhwpError.engine(code: RhwpErrorCode.unsupported.rawValue,
+                                   message: "표 칸 안에서는 쪽을 나눌 수 없습니다", op: intent.name)
+        case .cellStep(let step):
+            state.cellCompose = nil
+            let here = try info(cell)
+            let count = Int(here.cellCount ?? 0)
+            let target = Int(cell.cellPath[0].cell) + step
+            guard count > 0, target >= 0, target < count else { return moved(cell) }
+            var next = cell
+            next.cellPath[0].cell = UInt32(target)
+            next.cellPath[0].paragraph = 0
+            next.scalarOffset = 0
+            return moved(next)
+        case .toggleChar, .fontSize, .letterSpacing, .charFormat:
             state.cellCompose = nil
             let (a, f) = try requireSelection()
             let first = (a.cellPath[0].paragraph, a.scalarOffset) <= (f.cellPath[0].paragraph, f.scalarOffset) ? a : f
@@ -1170,6 +1328,10 @@ public final class DocumentEditor {
                 let size = max(100, min(409_600, current + delta * 100))
                 props = #"{"fontSize":\#(size)}"#
                 note = "글자 크기 \(size / 100)pt"
+            case .letterSpacing(let delta):
+                let json = DocumentEditor.spacingJSON(try propsAtStart(), delta)
+                props = json.props
+                note = "자간 \(json.value)%"
             case .charFormat(let p):
                 props = p
             default:
@@ -1253,6 +1415,11 @@ public final class DocumentEditor {
         update.focusPage = caret?.page ?? focusPage
         update.cellCaret = result.cellCaret
         update.cellSelection = result.cellSelection
+        if let cell = result.cellCaret,
+           let info = try? session.request(.hwp4CellInfo(position: cell), as: RhwpCellInfo.self, traceId: traceId),
+           let row = info.row, let col = info.col {
+            update.cellAddress = DocumentEditor.cellAddress(row: row, col: col)
+        }
         if result.cellSelection != nil {
             DiagLog.debug(.edit, "cell selection", traceId: traceId, detail: "rects=\(rects.count) ms=\(ms)")
         }

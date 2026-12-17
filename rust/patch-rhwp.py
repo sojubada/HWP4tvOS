@@ -402,7 +402,11 @@ pub(crate) fn cell_info(core: &DocumentCore, position: &NativeTextPosition) -> R
     let (s, pp, c, cell, cp, _) = cell_target(position)?;
     let length = core.get_cell_paragraph_length_native(s, pp, c, cell, cp)?;
     let count = core.get_cell_paragraph_count_native(s, pp, c, cell)?;
-    Ok(serde_json::json!({ "paragraphLength": length, "paragraphCount": count }))
+    // 칸 주소(줄·칸, 0부터)와 표의 칸 수 — 상태줄 칸 주소·Tab 칸 이동(4단계 6차).
+    let table = table_at(core, s, pp, c)?;
+    let (row, col) = table.cells.get(cell).map(|x| (x.row, x.col)).unwrap_or((0, 0));
+    Ok(serde_json::json!({ "paragraphLength": length, "paragraphCount": count,
+                           "row": row, "col": col, "cellCount": table.cells.len() }))
 }
 
 /// 칸 글 편집. kind: insert(text) · replace(count 글자를 지우고 text) · deleteBackward · deleteForward · split.
@@ -734,6 +738,8 @@ pub(crate) fn cell_range(
 const PARA_STEP_RAW: i32 = 2000;
 /// 왼쪽 여백 상한 40걸음 = 400pt(A4 폭 595pt 안).
 const PARA_MAX_STEPS: i32 = 40;
+/// 문단 위·아래 간격 한 걸음 = 5pt(원본 HWPUNIT 1배). 상한 40걸음 = 200pt.
+const SPACING_STEP_RAW: i32 = 500;
 
 /// 문단 모양 조정 — 본문 또는 같은 칸 안의 문단 범위. action:
 /// props(코어 JSON 그대로) · lineSpacing(value %) · margin(value 걸음, ±) · indent(value 걸음, 0 = 없앰) ·
@@ -822,6 +828,13 @@ pub(crate) fn para_adjust(
                     need_numbering = doc.doc_info.numberings.is_empty();
                     r#"{"headType":"Number","numberingId":__NUMBER__}"#.to_string()
                 }
+            }
+            "spaceBefore" | "spaceAfter" => {
+                // 문단 간격 원본 값은 HWPUNIT 그대로(상류 표시 = 원본 → px 1배). 한 걸음 5pt = 500.
+                let cur = ps.map(|p| if action == "spaceBefore" { p.spacing_before } else { p.spacing_after }).unwrap_or(0);
+                let next = cur.saturating_add(value.saturating_mul(SPACING_STEP_RAW)).clamp(0, 40 * SPACING_STEP_RAW);
+                let key = if action == "spaceBefore" { "spacingBefore" } else { "spacingAfter" };
+                format!(r#"{{"{}":{}}}"#, key, next)
             }
             other => return Err(NativeHostError::InvalidArgument(format!("unknown para action {}", other))),
         };
@@ -922,6 +935,161 @@ pub(crate) fn doc_fonts(core: &DocumentCore) -> Value {
         }
     }
     serde_json::json!(names)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// 4단계 6차 — 쪽 나누기, 문서·선택 통계, 글 내보내기, 문단 모양 읽기(모양 복사용).
+// ─────────────────────────────────────────────────────────────────────────
+
+/// 캐럿 자리에서 쪽을 나눈다(본문만). 돌려줌: (기록, 새 문단 처음).
+pub(crate) fn page_break(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    position: &NativeTextPosition,
+) -> Result<(NativeEditOutcome, NativeTextPosition), NativeHostError> {
+    if !position.cell_path.is_empty() {
+        return Err(NativeHostError::Unsupported("page break inside a table cell".into()));
+    }
+    let (s, p, off) = (position.section as usize, position.paragraph as usize, position.scalar_offset as usize);
+    let mut after = position.clone();
+    let slot = &mut after;
+    let outcome = editor.hwp4tvos_core_transaction(expected_revision, false, |core| {
+        let raw = core.insert_page_break_native(s, p, off)?;
+        let v = ok_json(&raw, "pageBreak")?;
+        let np = v.get("paraIdx").and_then(Value::as_u64).unwrap_or(p as u64 + 1);
+        slot.paragraph = np as u32;
+        slot.scalar_offset = 0;
+        Ok(())
+    })?;
+    Ok((outcome, after))
+}
+
+fn paragraph_chars(text: &str) -> (usize, usize) {
+    let all = text.chars().filter(|c| !c.is_control()).count();
+    let visible = text.chars().filter(|c| !c.is_control() && !c.is_whitespace()).count();
+    (all, visible)
+}
+
+/// 문서 통계 — 구역·문단·글자(빈칸 포함/제외)·낱말·표·그림·수식. 표 칸 글도 센다(한 단계).
+pub(crate) fn doc_stats(core: &DocumentCore) -> Value {
+    use rhwp_core::model::control::Control;
+    let doc = core.document();
+    let (mut paragraphs, mut chars, mut visible, mut words, mut tables, mut pictures, mut equations) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut count = |text: &str| {
+        let (a, v) = paragraph_chars(text);
+        chars += a;
+        visible += v;
+        words += text.split_whitespace().count();
+    };
+    for section in &doc.sections {
+        for para in &section.paragraphs {
+            paragraphs += 1;
+            count(&para.text);
+            for control in &para.controls {
+                match control {
+                    Control::Table(table) => {
+                        tables += 1;
+                        for cell in &table.cells {
+                            for cp in &cell.paragraphs {
+                                count(&cp.text);
+                            }
+                        }
+                    }
+                    Control::Picture(_) => pictures += 1,
+                    Control::Equation(_) => equations += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    serde_json::json!({
+        "sections": doc.sections.len(), "paragraphs": paragraphs, "chars": chars, "charsNoSpace": visible,
+        "words": words, "tables": tables, "pictures": pictures, "equations": equations,
+    })
+}
+
+/// 고른 범위의 글(본문 또는 같은 칸). 문단 사이는 줄바꿈. 선택 통계(글자 수)용 — 클립보드는 건드리지 않는다.
+pub(crate) fn range_text(
+    core: &DocumentCore,
+    anchor: &NativeTextPosition,
+    focus: &NativeTextPosition,
+) -> Result<String, NativeHostError> {
+    fn slice(text: &str, from: usize, to: Option<usize>) -> String {
+        let chars = text.chars().filter(|c| !c.is_control());
+        match to {
+            Some(to) => chars.skip(from).take(to.saturating_sub(from)).collect(),
+            None => chars.skip(from).collect(),
+        }
+    }
+    let mut out = String::new();
+    if !anchor.cell_path.is_empty() || !focus.cell_path.is_empty() {
+        let (s, pp, c, cell, sp, so, ep, eo) = cell_span(anchor, focus)?;
+        let table = table_at(core, s, pp, c)?;
+        let cell = table.cells.get(cell)
+            .ok_or_else(|| NativeHostError::InvalidArgument("cell out of range".into()))?;
+        for cp in sp..=ep.min(cell.paragraphs.len().saturating_sub(1)) {
+            let text = &cell.paragraphs[cp].text;
+            let from = if cp == sp { so } else { 0 };
+            let to = if cp == ep { Some(eo) } else { None };
+            if cp > sp { out.push('\\n'); }
+            out.push_str(&slice(text, from, to));
+        }
+        return Ok(out);
+    }
+    if anchor.section != focus.section {
+        return Err(NativeHostError::InvalidArgument("selection spans sections".into()));
+    }
+    let a = (anchor.paragraph, anchor.scalar_offset);
+    let f = (focus.paragraph, focus.scalar_offset);
+    let ((sp, so), (ep, eo)) = if a <= f { (a, f) } else { (f, a) };
+    let section = core.document().sections.get(anchor.section as usize)
+        .ok_or_else(|| NativeHostError::InvalidArgument("section out of range".into()))?;
+    for p in sp..=ep {
+        let Some(para) = section.paragraphs.get(p as usize) else { break };
+        let from = if p == sp { so as usize } else { 0 };
+        let to = if p == ep { Some(eo as usize) } else { None };
+        if p > sp { out.push('\\n'); }
+        out.push_str(&slice(&para.text, from, to));
+    }
+    Ok(out)
+}
+
+/// 문서 전체 글(txt 내보내기). 표 칸 글은 칸마다 탭, 줄마다 줄바꿈 대신 칸 순서대로 이어 붙인다.
+pub(crate) fn plain_text(core: &DocumentCore) -> String {
+    use rhwp_core::model::control::Control;
+    let mut out = String::new();
+    for section in &core.document().sections {
+        for para in &section.paragraphs {
+            out.push_str(&para.text.chars().filter(|c| !c.is_control()).collect::<String>());
+            out.push('\\n');
+            for control in &para.controls {
+                if let Control::Table(table) = control {
+                    let mut row = None;
+                    for cell in &table.cells {
+                        if row.is_some() && row != Some(cell.row) { out.push('\\n'); } else if row.is_some() { out.push('\\t'); }
+                        row = Some(cell.row);
+                        let text: Vec<String> = cell.paragraphs.iter()
+                            .map(|cp| cp.text.chars().filter(|c| !c.is_control()).collect()).collect();
+                        out.push_str(&text.join(" "));
+                    }
+                    out.push('\\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 문단 모양 읽기(본문·칸) — 모양 복사용. 코어 JSON 그대로.
+pub(crate) fn para_properties_at(core: &DocumentCore, position: &NativeTextPosition) -> Result<Value, NativeHostError> {
+    let raw = if position.cell_path.is_empty() {
+        core.get_para_properties_at_native(position.section as usize, position.paragraph as usize)?
+    } else {
+        let (s, pp, c, cell, cp, _) = cell_target(position)?;
+        core.get_cell_para_properties_at_native(s, pp, c, cell, cp)?
+    };
+    parse_json(&raw, "paraProperties")
 }
 
 /// 조판 부호가 없는 본문 문단(편집기에 들어갈 수 있는 자리) — 표 칸만 누른 문서에서 beginEdit 자리를 찾는다.
@@ -1227,6 +1395,11 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "    Hwp4FieldSet { field_id: u32, value: String, expected_revision: u64 },\n"
         "    Hwp4FieldInsert { position: NativeTextPosition, guide: String, name: String, expected_revision: u64 },\n"
         "    Hwp4DocFonts {},\n"
+        "    Hwp4PageBreak { position: NativeTextPosition, expected_revision: u64 },\n"
+        "    Hwp4DocStats {},\n"
+        "    Hwp4RangeText { anchor: NativeTextPosition, focus: NativeTextPosition },\n"
+        "    Hwp4PlainText {},\n"
+        "    Hwp4ParaPropertiesAt { position: NativeTextPosition },\n"
     )
     text = text.replace(enum_anchor, enum_anchor + variants, 1)
 
@@ -1262,6 +1435,14 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "                Request::Hwp4FieldSet { field_id, value, expected_revision } => Ok(edit_result(crate::hwp4tvos_ext::field_set(record.editor_mut()?, expected_revision, field_id, &value)?)),\n"
         "                Request::Hwp4FieldInsert { position, guide, name, expected_revision } => Ok(edit_result(crate::hwp4tvos_ext::field_insert(record.editor_mut()?, expected_revision, &position, &guide, &name)?)),\n"
         "                Request::Hwp4DocFonts {} => Ok(json!({\"ok\":true,\"fonts\":crate::hwp4tvos_ext::doc_fonts(session.document())})),\n"
+        "                Request::Hwp4PageBreak { position, expected_revision } => {\n"
+        "                    let (outcome, caret) = crate::hwp4tvos_ext::page_break(record.editor_mut()?, expected_revision, &position)?;\n"
+        "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"position\":caret}))\n"
+        "                }\n"
+        "                Request::Hwp4DocStats {} => Ok(json!({\"ok\":true,\"stats\":crate::hwp4tvos_ext::doc_stats(session.document())})),\n"
+        "                Request::Hwp4RangeText { anchor, focus } => Ok(json!({\"ok\":true,\"text\":crate::hwp4tvos_ext::range_text(session.document(), &anchor, &focus)?})),\n"
+        "                Request::Hwp4PlainText {} => Ok(json!({\"ok\":true,\"text\":crate::hwp4tvos_ext::plain_text(session.document())})),\n"
+        "                Request::Hwp4ParaPropertiesAt { position } => Ok(json!({\"ok\":true,\"properties\":crate::hwp4tvos_ext::para_properties_at(session.document(), &position)?})),\n"
     )
     text = text.replace(arm_anchor, arms + arm_anchor, 1)
     path.write_text(text, encoding="utf-8")

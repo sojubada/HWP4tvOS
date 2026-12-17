@@ -47,6 +47,8 @@ final class LocalDocsViewController: UITableViewController {
         if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
             roots.append((caches.appendingPathComponent("Saved", isDirectory: true), "저장한 사본"))
             roots.append((caches.appendingPathComponent("NasDocs", isDirectory: true), "NAS 내려받음"))
+            // 4단계 6차 — 자동 저장본(복구용)과 원본 덮어쓰기 때 남긴 .bak 은 Saved·NasDocs 옆에서 보인다.
+            roots.append((caches.appendingPathComponent("AutoSave", isDirectory: true), "자동 저장본"))
         }
         roots.append((URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true), "임시"))
         // Documents 는 읽기도 거부된다(2026-12-11 기기: "don't have permission to view it") — 찾지 않는다.

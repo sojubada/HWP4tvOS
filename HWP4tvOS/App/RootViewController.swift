@@ -30,6 +30,7 @@ final class RootViewController: UIViewController {
             ("진단", { self.push(DiagScreenViewController()) }),
             ("입력 탐침", { self.push(KeyProbeViewController()) }),
             ("마우스 설정", { self.showMouseSettings() }),
+            ("캐시 비우기", { self.confirmClearCaches() }),
         ] {
             let b = UIButton(type: .system)
             b.setTitle(t, for: .normal)
@@ -71,6 +72,39 @@ final class RootViewController: UIViewController {
 
     private func push(_ vc: UIViewController) {
         navigationController?.pushViewController(vc, animated: true)
+    }
+
+    /// 캐시 비우기(AP-12) — NAS 에서 내려받은 문서·쪽 그림·임시 파일·내보낸 파일을 지운다.
+    /// 저장한 사본(Saved)과 자동 저장본(AutoSave)·진단 로그(Diag)는 남긴다.
+    private func confirmClearCaches() {
+        let fm = FileManager.default
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+        let keep: Set<String> = ["Saved", "AutoSave", "Diag"]
+        var targets: [URL] = (try? fm.contentsOfDirectory(at: fm.temporaryDirectory, includingPropertiesForKeys: nil)) ?? []
+        if let caches, let items = try? fm.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil) {
+            targets += items.filter { !keep.contains($0.lastPathComponent) }
+        }
+        func size(_ url: URL) -> Int {
+            guard let e = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else {
+                return (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            }
+            var total = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            for case let f as URL in e { total += (try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
+            return total
+        }
+        let bytes = targets.reduce(0) { $0 + size($1) }
+        let ac = UIAlertController(title: "캐시 비우기",
+                                   message: "\(targets.count)개 항목, \(bytes / 1_048_576)MB 를 지웁니다.\n저장한 사본·자동 저장본·진단 로그는 남깁니다.",
+                                   preferredStyle: .alert)
+        ac.addAction(UIAlertAction(title: "지우기", style: .destructive) { _ in
+            var removed = 0, failed = 0
+            for url in targets {
+                do { try fm.removeItem(at: url); removed += 1 } catch { failed += 1 }
+            }
+            DiagLog.info(.storage, "cache cleared", detail: "removed=\(removed) failed=\(failed) bytes=\(bytes)")
+        })
+        ac.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(ac, animated: true)
     }
 
     private func showMouseSettings() {

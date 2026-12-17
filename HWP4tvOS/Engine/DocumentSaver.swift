@@ -20,6 +20,9 @@ public struct NasOrigin {
 /// NAS 에서 온 문서는 같은 NAS 폴더에도 올린다.
 public final class DocumentSaver {
 
+    /// 사본(기본) · 원본 덮어쓰기(hwpx 원본만, 검증 통과 뒤 .bak 를 남기고) · 자동 저장(복구용, 엔진 더티 유지).
+    public enum Mode: String { case copy, overwrite, autosave }
+
     public struct Report {
         public let localURL: URL
         public let bytes: Int
@@ -28,6 +31,14 @@ public final class DocumentSaver {
         /// nil = NAS 출처 없음(올리지 않음)
         public var uploadedPath: String?
         public var uploadError: Error?
+        // 4단계 6차 — 저장 검증 보고(FL-22·AP-05)·저장 경로(AP-06)·ZIP 항목(FL-23)·.bak(FL-24)
+        public var mode: Mode = .copy
+        /// 다시 열어 센 쪽 수(자동 저장은 검증하지 않아 nil).
+        public var verifiedPages: UInt32?
+        public var zip: ZipProbe.Summary?
+        public var backupPath: String?
+        /// 저장 경로 — 엔진은 문서 모델을 hwpx 로 다시 쓴다(원본 바이트 보존이 아님).
+        public var pathNote = "문서 모델 → hwpx 다시 쓰기"
     }
 
     private let session: RhwpSession
@@ -37,11 +48,34 @@ public final class DocumentSaver {
     private let password: String?
     private let engine = RhwpEngineThread.shared
 
-    public init(session: RhwpSession, sourceURL: URL, password: String? = nil, nasOrigin: NasOrigin?) {
+    private let mode: Mode
+
+    public init(session: RhwpSession, sourceURL: URL, password: String? = nil, nasOrigin: NasOrigin?,
+                mode: Mode = .copy) {
         self.session = session
         self.sourceURL = sourceURL
         self.password = password
         self.nasOrigin = nasOrigin
+        self.mode = mode
+    }
+
+    /// 원본 덮어쓰기는 hwpx 원본만(hwp 원본에 hwpx 바이트를 쓰면 형식이 깨진다 — hwp 저장은 6단계).
+    public static func canOverwrite(_ source: URL) -> Bool { source.pathExtension.lowercased() == "hwpx" }
+
+    static func cachesSubdirectory(_ name: String) throws -> URL {
+        let fm = FileManager.default
+        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            throw RhwpError.engine(code: "documentError", message: "Caches 폴더를 찾지 못했습니다", op: "save")
+        }
+        let dir = caches.appendingPathComponent(name, isDirectory: true)
+        if !fm.fileExists(atPath: dir.path) { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        return dir
+    }
+
+    /// 자동 저장본 자리 — Caches/AutoSave/`이름.autosave.hwpx`.
+    public static func autosaveURL(for source: URL) -> URL? {
+        let stem = source.deletingPathExtension().lastPathComponent
+        return try? cachesSubdirectory("AutoSave").appendingPathComponent("\(stem).autosave.hwpx")
     }
 
     /// 사본 이름. 이미 "(편집)" 이면 겹쳐 붙이지 않는다.
@@ -66,7 +100,16 @@ public final class DocumentSaver {
     public func save(completion: @escaping (Result<Report, Error>) -> Void) {
         let session = self.session
         let password = self.password
-        let name = Self.copyName(for: sourceURL)
+        let mode = self.mode
+        let source = self.sourceURL
+        if mode == .overwrite && !Self.canOverwrite(source) {
+            completion(.failure(RhwpError.engine(code: "unsupported",
+                                                 message: "hwp 원본은 덮어쓸 수 없습니다(hwpx 사본으로 저장하십시오)", op: "save")))
+            return
+        }
+        let name = mode == .overwrite ? source.lastPathComponent
+            : (mode == .autosave ? (Self.autosaveURL(for: source)?.lastPathComponent ?? "autosave.hwpx")
+                                 : Self.copyName(for: source))
         let traceId = DiagLog.newTrace()
         let started = Date()
 
@@ -78,21 +121,30 @@ public final class DocumentSaver {
             // 쪽 수 읽기·폴더 만들기 실패가 빠져 있었다). acknowledgeSave 가 끝나면 더는 부르지 않는다.
             let data: Data
             let expected: UInt32
+            var verified: UInt32?
+            var zip: ZipProbe.Summary?
+            var backup: String?
             do {
                 data = try session.takeBuffer(prepared.buffer, byteLength: prepared.byteLength)
 
                 // 검증 1겹 — 다시 열어 쪽 수를 맞춘다.
                 expected = try session.request(.info, as: RhwpInfoResult.self, traceId: traceId).pageCount
+                zip = ZipProbe.summary(data)
                 let reopenedPages: UInt32
-                do {
-                    let probe = try RhwpSession(data: data, password: password, traceId: traceId)
-                    defer { probe.close() }
-                    reopenedPages = try probe.request(.info, as: RhwpInfoResult.self, traceId: traceId).pageCount
-                } catch {
-                    DiagLog.error(.storage, "save verify reopen failed", traceId: traceId, error: error,
-                                  detail: "bytes=\(data.count)")
-                    throw RhwpError.engine(code: "documentError",
-                                           message: "저장본을 다시 열지 못했습니다 — 파일을 쓰지 않았습니다", op: "save")
+                if mode == .autosave {
+                    // 자동 저장은 복구용 — 다시 열기 검증을 건너뛴다(편집을 오래 막지 않게). ZIP 구조만 본다.
+                    reopenedPages = expected
+                } else {
+                    do {
+                        let probe = try RhwpSession(data: data, password: password, traceId: traceId)
+                        defer { probe.close() }
+                        reopenedPages = try probe.request(.info, as: RhwpInfoResult.self, traceId: traceId).pageCount
+                    } catch {
+                        DiagLog.error(.storage, "save verify reopen failed", traceId: traceId, error: error,
+                                      detail: "bytes=\(data.count)")
+                        throw RhwpError.engine(code: "documentError",
+                                               message: "저장본을 다시 열지 못했습니다 — 파일을 쓰지 않았습니다", op: "save")
+                    }
                 }
                 guard reopenedPages == expected else {
                     DiagLog.warn(.storage, "save verify mismatch", traceId: traceId,
@@ -101,26 +153,57 @@ public final class DocumentSaver {
                                            message: "저장본 쪽 수가 다릅니다(\(expected)→\(reopenedPages)) — 파일을 쓰지 않았습니다",
                                            op: "save")
                 }
-                let url = try Self.savedDirectory().appendingPathComponent(name)
+                if let zip, !zip.mimetypeFirstStored {
+                    DiagLog.warn(.storage, "save zip layout", traceId: traceId,
+                                 detail: "entries=\(zip.entries) first=\(zip.names.first ?? "-")")
+                }
+                if mode != .autosave { verified = reopenedPages }
+                let url: URL
+                switch mode {
+                case .copy:
+                    url = try Self.savedDirectory().appendingPathComponent(name)
+                case .autosave:
+                    url = try Self.cachesSubdirectory("AutoSave").appendingPathComponent(name)
+                case .overwrite:
+                    // 덮어쓰기 전에 원본을 `.bak` 으로 남긴다(있으면 바꾼다).
+                    url = source
+                    let bak = source.appendingPathExtension("bak")
+                    let fm = FileManager.default
+                    if fm.fileExists(atPath: bak.path) { try fm.removeItem(at: bak) }
+                    if fm.fileExists(atPath: source.path) { try fm.copyItem(at: source, to: bak) }
+                    backup = bak.path
+                }
                 try data.write(to: url, options: .atomic)      // 임시 파일에 다 쓴 뒤 바꾼다
                 savedURL = url
             } catch {
                 try? session.request(.cancelSave(token: prepared.token), traceId: traceId)
                 throw error
             }
-            try session.request(.acknowledgeSave(token: prepared.token), traceId: traceId)
+            if mode == .autosave {
+                // 자동 저장은 사용자가 저장한 것이 아니다 — 엔진의 '고침' 표시를 그대로 둔다.
+                try? session.request(.cancelSave(token: prepared.token), traceId: traceId)
+            } else {
+                try session.request(.acknowledgeSave(token: prepared.token), traceId: traceId)
+            }
             let url = savedURL!
 
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             let parts: [String] = [
                 "file=\(name)", "bytes=\(data.count)", "pages=\(expected)", "rev=\(prepared.revision)",
                 "caretSaved=\(prepared.caretSaved ? 1 : 0)", "ms=\(ms)",
+                "mode=\(mode.rawValue)", "zipEntries=\(zip?.entries ?? -1)", "zipOK=\(zip?.mimetypeFirstStored == true ? 1 : 0)",
             ]
             DiagLog.info(.storage, "save", traceId: traceId, detail: parts.joined(separator: " "))
-            return Report(localURL: url, bytes: data.count, pages: expected, ms: ms,
-                          uploadedPath: nil, uploadError: nil)
+            var report = Report(localURL: url, bytes: data.count, pages: expected, ms: ms,
+                                uploadedPath: nil, uploadError: nil)
+            report.mode = mode
+            report.verifiedPages = verified
+            report.zip = zip
+            report.backupPath = backup
+            return report
         }, completion: { [nasOrigin] result in
-            guard case .success(var report) = result, let origin = nasOrigin else {
+            // 자동 저장은 NAS 에 올리지 않는다.
+            guard case .success(var report) = result, let origin = nasOrigin, mode != .autosave else {
                 if case .failure(let error) = result {
                     DiagLog.error(.storage, "save failed", traceId: traceId, error: error, detail: "file=\(name)")
                 }
@@ -129,10 +212,24 @@ public final class DocumentSaver {
             }
             // 같은 NAS 폴더에 올린다.
             let folder = (origin.remotePath as NSString).deletingLastPathComponent
-            let remote = (folder as NSString).appendingPathComponent(name)
+            let remote = mode == .overwrite ? origin.remotePath : (folder as NSString).appendingPathComponent(name)
             let upStarted = Date()
-            WebDAVClient(server: origin.server).upload(localPath: report.localURL.path,
-                                                       toRemotePath: remote) { up in
+            let client = WebDAVClient(server: origin.server)
+            // 덮어쓰기면 NAS 원본을 먼저 `.bak` 으로 복사(서버 COPY)한 뒤 올린다. 복사가 실패하면 올리지 않는다.
+            let prepare: (@escaping (Result<Void, Error>) -> Void) -> Void = { next in
+                guard mode == .overwrite else { next(.success(())); return }
+                client.transfer(copy: true, from: origin.remotePath, to: origin.remotePath + ".bak", completion: next)
+            }
+            prepare { backed in
+            if case .failure(let error) = backed {
+                report.uploadError = error
+                DiagLog.error(.storage, "save nas backup failed", traceId: traceId, error: error,
+                              detail: "path=\(DiagLog.safePath(origin.remotePath)) bytes=\(report.bytes)")
+                completion(.success(report))
+                return
+            }
+            if mode == .overwrite { report.backupPath = (report.backupPath.map { $0 + " · " } ?? "") + "NAS " + origin.remotePath + ".bak" }
+            client.upload(localPath: report.localURL.path, toRemotePath: remote) { up in
                 let ms = Int(Date().timeIntervalSince(upStarted) * 1000)
                 switch up {
                 case .success:
@@ -146,6 +243,49 @@ public final class DocumentSaver {
                 }
                 completion(.success(report))
             }
+            }
         })
+    }
+}
+
+/// hwpx(ZIP) 구조 진단 — 중앙 디렉터리를 읽어 항목 수와 `mimetype` 이 첫 항목·무압축인지 본다(FL-23).
+/// 한글은 mimetype 이 첫 항목·무압축이 아니면 열지 않는다.
+public enum ZipProbe {
+    public struct Summary {
+        public let entries: Int
+        public let mimetypeFirstStored: Bool
+        public let names: [String]
+    }
+
+    public static func summary(_ data: Data) -> Summary? {
+        let bytes = [UInt8](data)
+        func u16(_ o: Int) -> Int { o + 2 <= bytes.count ? Int(bytes[o]) | Int(bytes[o + 1]) << 8 : 0 }
+        func u32(_ o: Int) -> Int { o + 4 <= bytes.count ? u16(o) | u16(o + 2) << 16 : 0 }
+        // 끝에서 EOCD(0x06054b50)를 찾는다(주석 최대 64KB).
+        guard bytes.count >= 22 else { return nil }
+        var eocd = -1
+        var i = bytes.count - 22
+        while i >= max(0, bytes.count - 22 - 65_535) {
+            if u32(i) == 0x0605_4b50 { eocd = i; break }
+            i -= 1
+        }
+        guard eocd >= 0 else { return nil }
+        let count = u16(eocd + 10)
+        var offset = u32(eocd + 16)
+        var names: [String] = []
+        var firstStoredMime = false
+        for index in 0..<count {
+            guard u32(offset) == 0x0201_4b50 else { break }
+            let method = u16(offset + 10)
+            let nameLength = u16(offset + 28), extra = u16(offset + 30), comment = u16(offset + 32)
+            let localHeader = u32(offset + 42)
+            let start = offset + 46
+            guard start + nameLength <= bytes.count else { break }
+            let name = String(decoding: bytes[start..<start + nameLength], as: UTF8.self)
+            if index == 0 { firstStoredMime = name == "mimetype" && method == 0 && localHeader == 0 }
+            names.append(name)
+            offset = start + nameLength + extra + comment
+        }
+        return Summary(entries: names.count, mimetypeFirstStored: firstStoredMime, names: names)
     }
 }

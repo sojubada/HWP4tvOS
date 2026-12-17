@@ -53,6 +53,12 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     private let nasOrigin: NasOrigin?
     private var isSaving = false
+    /// 칸 캐럿일 때 칸 주소(상태줄, TB-42).
+    private var cellAddress: String?
+    /// 자동 저장(FL-11) — 마지막 자동 저장 뒤 문서가 바뀌었는가. 2분마다 본다.
+    private var dirtySinceAutosave = false
+    private var autosaveTimer: Timer?
+    private var autosaveOffered = false
 
     public init(fileURL: URL, password: String? = nil, nasOrigin: NasOrigin? = nil) {
         self.fileURL = fileURL
@@ -85,6 +91,9 @@ public final class DocumentViewerViewController: GCEventViewController {
         // 조합 중인 글자를 굳힌 뒤 닫는다. close() 는 부르는 즉시 세션을 "닫힘"으로 표시하므로
         // 메인에서 바로 부르면 큐에 있는 굳히기가 sessionClosed 로 실패한다(Gemini 높음, 원문 확인) —
         // 닫기 자체를 엔진 큐 맨 뒤에 넣는다.
+        autosaveTimer?.invalidate()
+        autosaveTimer = nil
+        ViewMemory.remember(page: page, for: fileURL)
         editor?.finishComposition()
         if editor?.hasBegunEditing == true {
             DiagLog.info(.edit, "close with edits", detail: "hint=저장하지 않은 편집은 버려짐")
@@ -213,7 +222,12 @@ public final class DocumentViewerViewController: GCEventViewController {
 
                 self.refreshRibbon()
                 self.updateStatus()
-                self.load(page: 1)
+                // 보기 상태 기억(VW-13) — 지난번 보던 쪽으로.
+                let remembered = ViewMemory.page(for: self.fileURL).map { min(max(1, $0), self.totalPages) } ?? 1
+                self.page = remembered
+                self.load(page: remembered)
+                if self.editor != nil { self.startAutosave() }
+                self.offerAutosaveRestore()
             }
         })
     }
@@ -281,6 +295,8 @@ public final class DocumentViewerViewController: GCEventViewController {
             return
         }
         if let info = update.info { totalPages = max(1, info.pageCount) }
+        if update.outcome?.documentChanged == true { dirtySinceAutosave = true }
+        cellAddress = update.cellAddress
         // 표 칸 편집 — 캐럿은 칸 안 자리(update.cellCaret), outcome.selection 은 편집기의 본문 자리라 쓰지 않는다.
         if let cell = update.cellCaret {
             if let editor, update.generation != editor.generation {
@@ -425,7 +441,14 @@ public final class DocumentViewerViewController: GCEventViewController {
                 self.toggle("VW-06", on: self.canvas.isNightMode)
             case "FL-10":
                 self.showDocumentInfo()
-            case "FL-03", "FL-04": self.saveDocument()
+            case "FL-03": self.saveDocument()
+            case "FL-04": self.presentSaveMenu()
+            case "FL-08": self.presentExportMenu()
+            case "FL-10", "RV-05": self.presentDocumentInfo()
+            case "ED-28": self.presentGoTo()
+            case "CH-12": self.presentShadeMenu()
+            case "CH-13": self.presentSpacingMenu()
+            case "PG-12": self.editor?.insertPageBreak()
             case "ED-12": self.presentFindDialog(replace: false)
             case "ED-13": self.presentFindDialog(replace: true)
             case "CH-02": self.presentFontSizeMenu()
@@ -494,6 +517,7 @@ public final class DocumentViewerViewController: GCEventViewController {
         let footprint = Int(MachTaskMemory.currentFootprintMB().rounded())
         var line = "\(fileURL.lastPathComponent) · 쪽 \(page)/\(totalPages)"
             + " · \(documentFormat.rawValue.uppercased()) · \(footprint)MB"
+        if let cellAddress { line += " · 칸 \(cellAddress)" }
         if let note { line += " · \(note)" }
         if let editNote { line += " · ⚠︎ \(editNote)" }
         if ribbonMode {
@@ -728,6 +752,23 @@ extension DocumentViewerViewController {
             default: break
             }
         }
+        // 4단계 6차 — 원장 단축키: ⌥⇧] · ⌥⇧[ 자간(CH-13), ⌥C · ⌥V 모양 복사·붙이기(ED-19), ⌘↩ 쪽 나누기(PG-12),
+        // 표 칸 안 Tab · ⇧Tab 칸 이동(TB-03).
+        if option && !command {
+            switch (LatinKeyMap.latin(code: code, shift: false) ?? "", shift) {
+            case ("]", true): editor.stepLetterSpacing(5); return true
+            case ("[", true): editor.stepLetterSpacing(-5); return true
+            case ("c", false): copyFormat(); return true
+            case ("v", false): pasteFormat(); return true
+            default: break
+            }
+        }
+        if command && (code == HIDKey.returnKey || code == HIDKey.keypadEnter) {
+            editor.insertPageBreak(); return true
+        }
+        if code == HIDKey.tab && caretInCell && !command && !option {
+            editor.stepCell(shift ? -1 : 1); return true
+        }
         switch code {
         case HIDKey.escape:
             endTextEditing(); return true
@@ -759,13 +800,14 @@ extension DocumentViewerViewController {
     // MARK: 4단계 — 저장·찾기·모양
 
     /// ⌘S · 리본 저장 — 사본 `이름 (편집).hwpx` 로 저장하고, NAS 에서 연 문서면 같은 폴더에 올린다.
-    fileprivate func saveDocument() {
+    fileprivate func saveDocument(mode: DocumentSaver.Mode = .copy) {
         guard let session, !documentFormat.isPermanentlyReadOnly, !isSaving else { return }
         isSaving = true
         editor?.finishComposition()
         editNote = "저장 중…"
         updateStatus()
-        DocumentSaver(session: session, sourceURL: fileURL, password: password, nasOrigin: nasOrigin).save { [weak self] result in
+        DocumentSaver(session: session, sourceURL: fileURL, password: password, nasOrigin: nasOrigin,
+                      mode: mode).save { [weak self] result in
             guard let self else { return }
             self.isSaving = false
             switch result {
@@ -774,6 +816,9 @@ extension DocumentViewerViewController {
                 if report.uploadedPath != nil { text += " · NAS 올림" }
                 if report.uploadError != nil { text += " · NAS 올리기 실패" }
                 self.editNote = text
+                // 사용자가 저장했으니 자동 저장본은 버린다.
+                self.discardAutosave()
+                self.presentSaveReport(report)
             case .failure(let error):
                 self.editNote = "저장 실패: \(error.localizedDescription)"
             }
@@ -804,8 +849,16 @@ extension DocumentViewerViewController {
                 editor.replaceAll(query(), with: replacement())
             })
         }
+        // 찾기 옵션(ED-14) — 대소문자 구분. 바꾼 뒤 같은 창을 다시 연다.
+        alert.addAction(UIAlertAction(title: editor.matchCase ? "대소문자 구분: 켬 → 끄기" : "대소문자 구분: 끔 → 켜기",
+                                      style: .default) { [weak self] _ in
+            editor.matchCase.toggle()
+            let q = query()
+            if !q.isEmpty { editor.setLastQuery(q) }
+            self?.presentFindDialog(replace: replace)
+        })
         alert.addAction(UIAlertAction(title: "취소", style: .cancel))
-        DiagLog.info(.ui, "find dialog", detail: "replace=\(replace ? 1 : 0)")
+        DiagLog.info(.ui, "find dialog", detail: "replace=\(replace ? 1 : 0) matchCase=\(editor.matchCase ? 1 : 0)")
         present(alert, animated: true)
     }
 
@@ -987,6 +1040,10 @@ extension DocumentViewerViewController {
             ("왼쪽 여백 늘리기", { $0.stepMargin(1) }), ("왼쪽 여백 줄이기", { $0.stepMargin(-1) }),
             ("첫 줄 들여쓰기", { $0.stepIndent(1) }), ("첫 줄 내어쓰기", { $0.stepIndent(-1) }),
             ("첫 줄 모양 없애기", { $0.stepIndent(0) }),
+            ("문단 위 간격 +5pt", { $0.stepParaSpacing(before: true, 1) }),
+            ("문단 위 간격 −5pt", { $0.stepParaSpacing(before: true, -1) }),
+            ("문단 아래 간격 +5pt", { $0.stepParaSpacing(before: false, 1) }),
+            ("문단 아래 간격 −5pt", { $0.stepParaSpacing(before: false, -1) }),
             ("글머리표 켜기/끄기", { $0.toggleBullet() }), ("문단 번호 켜기/끄기", { $0.toggleNumbering() }),
         ])
     }
@@ -1106,6 +1163,12 @@ extension DocumentViewerViewController {
         add("글자 크기…", enabled: hasSelection) { [weak self] in self?.presentFontSizeMenu() }
         add("글자 색…", enabled: hasSelection) { [weak self] in self?.presentColorMenu() }
         add("글꼴…", enabled: hasSelection) { [weak self] in self?.presentFontMenu() }
+        add("글자 모양 더…", enabled: hasSelection) { [weak self] in self?.presentCharMoreMenu() }
+        add("모양 복사 (⌥C)") { [weak self] in self?.copyFormat() }
+        add("모양 붙이기 (⌥V)", enabled: editor.copiedFormat != nil) { [weak self] in self?.pasteFormat() }
+        add("쪽 나누기 (⌘↩)") { editor.insertPageBreak() }
+        add("찾아가기…") { [weak self] in self?.presentGoTo() }
+        add("문서 정보…") { [weak self] in self?.presentDocumentInfo() }
         add("문단 모양…") { [weak self] in self?.presentParagraphMenu() }
         add("누름틀…") { [weak self] in self?.fillFieldAtCaret() }
         add("누름틀 넣기…") { [weak self] in self?.presentInsertField() }
@@ -1183,5 +1246,268 @@ extension DocumentViewerViewController: RemotePressTarget {
 
     func remotePressBegan(_ type: UIPress.PressType) {
         documentModePress(type)
+    }
+}
+
+// MARK: - 4단계 6차 — 글자 모양 더·모양 복사·찾아가기·문서 정보·저장·내보내기·자동 저장
+
+extension DocumentViewerViewController {
+
+    fileprivate func presentCharMoreMenu() {
+        menuSheet("글자 모양", [
+            ("위 첨자 켜기/끄기", { $0.toggle(.superscript) }),
+            ("아래 첨자 켜기/끄기", { $0.toggle(.subscriptText) }),
+            ("음영 색…", { [weak self] _ in self?.presentShadeMenu() }),
+            ("자간 넓게 +5% (⌥⇧])", { $0.stepLetterSpacing(5) }),
+            ("자간 좁게 −5% (⌥⇧[)", { $0.stepLetterSpacing(-5) }),
+        ], message: "선택한 글에 적용합니다")
+    }
+
+    fileprivate func presentShadeMenu() {
+        let colors: [(String, String)] = [("노랑", "#FFFF00"), ("연두", "#C6EFCE"), ("하늘", "#BDD7EE"),
+                                          ("분홍", "#F8CBAD"), ("회색", "#D9D9D9"), ("없애기", "#FFFFFF")]
+        menuSheet("글자 음영", colors.map { name, hex -> (String, (DocumentEditor) -> Void) in (name, { $0.setShadeColor(hex) }) },
+                  message: "선택한 글에 적용합니다")
+    }
+
+    fileprivate func presentSpacingMenu() {
+        menuSheet("자간", [-10, -5, 5, 10].map { d -> (String, (DocumentEditor) -> Void) in
+            (d > 0 ? "넓게 +\(d)%" : "좁게 \(d)%", { $0.stepLetterSpacing(d) })
+        }, message: "선택한 글에 적용합니다(−50~50%)")
+    }
+
+    /// 단추 목록 시트(글자 메뉴 공용).
+    private func menuSheet(_ title: String, _ items: [(String, (DocumentEditor) -> Void)], message: String) {
+        guard let editor else { return }
+        let sheet = UIAlertController(title: title, message: message, preferredStyle: .actionSheet)
+        for (index, (name, run)) in items.enumerated() {
+            sheet.addAction(UIAlertAction(title: name, style: .default) { _ in
+                DiagLog.info(.input, "menu", detail: "menu=\(title) index=\(index)/\(items.count) action=\(name)")
+                run(editor)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    fileprivate func copyFormat() {
+        editor?.copyFormat { [weak self] ok in
+            self?.editNote = ok ? "모양을 복사했습니다 — 붙일 글을 고르고 ⌥V" : "캐럿을 먼저 두십시오"
+            self?.updateStatus()
+        }
+    }
+
+    /// 모양 붙이기(ED-18·ED-19·PA-22) — 글자 모양은 고른 글에, 문단 모양은 캐럿 문단에.
+    fileprivate func pasteFormat() {
+        guard let editor, editor.copiedFormat != nil else {
+            editNote = "먼저 모양을 복사하십시오(⌥C)"
+            updateStatus()
+            return
+        }
+        let hasSelection = caretController?.currentSelection.map { $0.anchor != $0.focus } ?? false
+        let sheet = UIAlertController(title: "모양 붙이기",
+                                      message: hasSelection ? nil : "글자 모양은 글을 골랐을 때만 붙습니다",
+                                      preferredStyle: .actionSheet)
+        for (title, char, para) in [("글자·문단 모양 모두", true, true), ("글자 모양만", true, false),
+                                    ("문단 모양만", false, true)] {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { _ in
+                DiagLog.info(.input, "format paste", detail: "char=\(char ? 1 : 0) para=\(para ? 1 : 0) sel=\(hasSelection ? 1 : 0)")
+                editor.pasteFormat(char: char, para: para, hasSelection: hasSelection)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    /// 찾아가기(ED-28·PG-38) — 쪽 번호.
+    fileprivate func presentGoTo() {
+        let alert = UIAlertController(title: "찾아가기", message: "쪽 1~\(totalPages)", preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "쪽 번호"; $0.keyboardType = .numberPad }
+        alert.addAction(UIAlertAction(title: "가기", style: .default) { [weak alert, weak self] _ in
+            guard let self else { return }
+            let n = UInt32(alert?.textFields?.first?.text ?? "") ?? 0
+            guard (1...self.totalPages).contains(n) else {
+                self.editNote = "쪽 1~\(self.totalPages) 로 넣으십시오"
+                self.updateStatus()
+                return
+            }
+            DiagLog.info(.input, "goto page", detail: "page=\(n)/\(self.totalPages)")
+            self.goToPage(n)
+        })
+        alert.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    /// 문서 정보·통계(FL-10·RV-05·ED-34).
+    fileprivate func presentDocumentInfo() {
+        guard let editor else { return }
+        let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int) ?? 0
+        editor.loadStats { [weak self] result in
+            guard let self else { return }
+            var lines = ["파일: \(self.fileURL.lastPathComponent)",
+                         "크기: \(size / 1024)KB · 형식: \(self.documentFormat.rawValue.uppercased())",
+                         "위치: " + (self.nasOrigin.map { "NAS \($0.remotePath)" }
+                                     ?? self.fileURL.deletingLastPathComponent().lastPathComponent + "/"),
+                         "쪽: \(self.totalPages)"]
+            if let result {
+                let (s, selected) = result
+                lines.append("구역 \(s.sections) · 문단 \(s.paragraphs)")
+                lines.append("글자 \(s.chars)(빈칸 빼고 \(s.charsNoSpace)) · 낱말 \(s.words)")
+                lines.append("표 \(s.tables) · 그림 \(s.pictures) · 수식 \(s.equations)")
+                if let selected { lines.append("고른 글: \(selected)자") }
+            }
+            let alert = UIAlertController(title: "문서 정보", message: lines.joined(separator: "\n"), preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "닫기", style: .cancel))
+            self.present(alert, animated: true)
+        }
+    }
+
+    /// 다른 이름으로 저장(FL-04) — 사본 / 원본 덮어쓰기(FL-13, .bak 남김).
+    fileprivate func presentSaveMenu() {
+        let sheet = UIAlertController(title: "저장", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "사본으로 저장 — \(DocumentSaver.copyName(for: fileURL))",
+                                      style: .default) { [weak self] _ in
+            self?.saveDocument(mode: .copy)
+        })
+        if DocumentSaver.canOverwrite(fileURL) {
+            sheet.addAction(UIAlertAction(title: "원본 덮어쓰기 (원본은 .bak 로 남김)", style: .destructive) { [weak self] _ in
+                self?.saveDocument(mode: .overwrite)
+            })
+        } else {
+            sheet.message = "hwp 원본은 덮어쓸 수 없습니다 — hwpx 사본으로 저장합니다(hwp 저장은 6단계)"
+        }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    /// 저장 검증 보고(FL-22·AP-05)·저장 경로(AP-06)·ZIP 구조(FL-23).
+    fileprivate func presentSaveReport(_ r: DocumentSaver.Report) {
+        var lines = ["파일: \(r.localURL.lastPathComponent) (\(r.bytes / 1024)KB, \(r.ms)ms)",
+                     "방식: " + (r.mode == .overwrite ? "원본 덮어쓰기" : "사본"),
+                     "저장 경로: \(r.pathNote)",
+                     "검증: " + (r.verifiedPages.map { "다시 열어 \($0)쪽 — 편집본 \(r.pages)쪽과 같음" } ?? "건너뜀")]
+        if let zip = r.zip {
+            lines.append("hwpx 구조: 항목 \(zip.entries)개 · mimetype "
+                         + (zip.mimetypeFirstStored ? "첫 항목·무압축(정상)" : "규칙 어긋남(한글이 못 열 수 있음)"))
+        }
+        if let bak = r.backupPath { lines.append("백업: \(bak)") }
+        lines.append("앱 안: \(r.localURL.deletingLastPathComponent().lastPathComponent)/")
+        if let up = r.uploadedPath { lines.append("NAS: \(up)") }
+        if let e = r.uploadError { lines.append("NAS 실패: \(e.localizedDescription)") }
+        let alert = UIAlertController(title: "저장 검증 보고", message: lines.joined(separator: "\n"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "확인", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    /// 내보내기(FL-08) — PDF·글.
+    fileprivate func presentExportMenu() {
+        guard let session else { return }
+        let sheet = UIAlertController(title: "내보내기",
+                                      message: nasOrigin == nil ? "앱 안 Export 폴더에 씁니다"
+                                                                : "앱 안 Export 폴더와 같은 NAS 폴더에 씁니다",
+                                      preferredStyle: .actionSheet)
+        for (title, kind) in [("PDF", DocumentExporter.Kind.pdf), ("글(txt)", DocumentExporter.Kind.txt)] {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                guard let self else { return }
+                self.editor?.finishComposition()
+                self.editNote = "내보내는 중…"
+                self.updateStatus()
+                DocumentExporter(session: session, sourceURL: self.fileURL, nasOrigin: self.nasOrigin)
+                    .export(kind, onProgress: { [weak self] done, total in
+                        self?.editNote = "내보내는 중 \(done)/\(total)쪽"
+                        self?.updateStatus()
+                    }, completion: { [weak self] result in
+                        guard let self else { return }
+                        switch result {
+                        case .success(let r):
+                            var text = "내보냄 \(r.url.lastPathComponent) · \(r.bytes / 1024)KB"
+                            if r.uploadedPath != nil { text += " · NAS 올림" }
+                            if r.uploadError != nil { text += " · NAS 올리기 실패" }
+                            self.editNote = text
+                        case .failure(let error):
+                            self.editNote = "내보내기 실패: \(error.localizedDescription)"
+                        }
+                        self.updateStatus()
+                    })
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    // 자동 저장·복구(FL-11·FL-25·TL-06)
+
+    fileprivate func startAutosave() {
+        autosaveTimer?.invalidate()
+        autosaveTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
+            self?.autosaveTick()
+        }
+    }
+
+    private func autosaveTick() {
+        // 조합 중·저장 중에는 건너뛴다(조합을 억지로 굳히지 않는다).
+        guard dirtySinceAutosave, let session, !isSaving, editor?.isComposing != true else { return }
+        isSaving = true
+        DocumentSaver(session: session, sourceURL: fileURL, password: password, nasOrigin: nil, mode: .autosave)
+            .save { [weak self] result in
+                guard let self else { return }
+                self.isSaving = false
+                switch result {
+                case .success(let r):
+                    self.dirtySinceAutosave = false
+                    self.updateStatus(note: "자동 저장 \(r.bytes / 1024)KB")
+                case .failure(let error):
+                    DiagLog.warn(.storage, "autosave failed", detail: "code=3 error=\(error.localizedDescription)")
+                }
+            }
+    }
+
+    fileprivate func discardAutosave() {
+        guard let url = DocumentSaver.autosaveURL(for: fileURL) else { return }
+        try? FileManager.default.removeItem(at: url)
+        dirtySinceAutosave = false
+    }
+
+    /// 원본보다 새 자동 저장본이 있으면 열지 묻는다.
+    fileprivate func offerAutosaveRestore() {
+        guard !autosaveOffered, editor != nil, let auto = DocumentSaver.autosaveURL(for: fileURL),
+              fileURL.standardizedFileURL != auto.standardizedFileURL else { return }
+        autosaveOffered = true
+        let fm = FileManager.default
+        guard let autoDate = (try? fm.attributesOfItem(atPath: auto.path))?[.modificationDate] as? Date else { return }
+        let sourceDate = (try? fm.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date ?? .distantPast
+        guard autoDate > sourceDate else { return }
+        DiagLog.info(.storage, "autosave found", detail: "ageSec=\(Int(Date().timeIntervalSince(autoDate)))")
+        let alert = UIAlertController(
+            title: "자동 저장본이 있습니다",
+            message: "저장하지 않고 닫았던 편집이 남아 있습니다.\n자동 저장본을 열면 NAS 출처는 이어지지 않습니다.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "자동 저장본 열기", style: .default) { [weak self] _ in
+            guard let self, let presenter = self.presentingViewController else { return }
+            let password = self.password
+            self.dismiss(animated: true) {
+                presenter.present(DocumentViewerViewController(fileURL: auto, password: password), animated: true)
+            }
+        })
+        alert.addAction(UIAlertAction(title: "지우기", style: .destructive) { [weak self] _ in self?.discardAutosave() })
+        alert.addAction(UIAlertAction(title: "그대로 두기", style: .cancel))
+        present(alert, animated: true)
+    }
+}
+
+/// 보기 상태 기억(VW-13) — 문서마다 마지막 쪽. 시스템 환경설정에 작게 둔다(최근 50개).
+enum ViewMemory {
+    private static let key = "view.memory.pages"
+
+    static func page(for url: URL) -> UInt32? {
+        let map = UserDefaults.standard.dictionary(forKey: key) as? [String: Int] ?? [:]
+        return map[url.lastPathComponent].map { UInt32(max(1, $0)) }
+    }
+
+    static func remember(page: UInt32, for url: URL) {
+        var map = UserDefaults.standard.dictionary(forKey: key) as? [String: Int] ?? [:]
+        map[url.lastPathComponent] = Int(page)
+        if map.count > 50 { map.removeValue(forKey: map.keys.sorted().first!) }
+        UserDefaults.standard.set(map, forKey: key)
     }
 }

@@ -79,6 +79,12 @@ public enum RhwpRequest: Encodable {
     case hwp4FieldInsert(position: RhwpTextPosition, guide: String, name: String, expectedRevision: UInt64)
     /// 문서에 등록된 한글 글꼴 이름.
     case hwp4DocFonts
+    /// 4단계 6차. 쪽 나누기(본문) · 문서 통계 · 범위 글 · 문서 전체 글 · 문단 모양 읽기.
+    case hwp4PageBreak(position: RhwpTextPosition, expectedRevision: UInt64)
+    case hwp4DocStats
+    case hwp4RangeText(anchor: RhwpTextPosition, focus: RhwpTextPosition)
+    case hwp4PlainText
+    case hwp4ParaPropertiesAt(position: RhwpTextPosition)
 
     // 되돌리기
     case undo(expectedRevision: UInt64)
@@ -150,6 +156,11 @@ public enum RhwpRequest: Encodable {
         case .hwp4FieldSet:         return "hwp4FieldSet"
         case .hwp4FieldInsert:      return "hwp4FieldInsert"
         case .hwp4DocFonts:         return "hwp4DocFonts"
+        case .hwp4PageBreak:        return "hwp4PageBreak"
+        case .hwp4DocStats:         return "hwp4DocStats"
+        case .hwp4RangeText:        return "hwp4RangeText"
+        case .hwp4PlainText:        return "hwp4PlainText"
+        case .hwp4ParaPropertiesAt: return "hwp4ParaPropertiesAt"
         case .undo:                 return "undo"
         case .redo:                 return "redo"
         case .clearHistory:         return "clearHistory"
@@ -204,6 +215,10 @@ public enum RhwpRequest: Encodable {
         case .hwp4FieldAt:          return "field"
         case .hwp4FieldSet, .hwp4FieldInsert: return "outcome"
         case .hwp4DocFonts:         return "fonts"
+        case .hwp4PageBreak:        return nil   // outcome·position(RhwpCellEditResult 모양)
+        case .hwp4DocStats:         return "stats"
+        case .hwp4RangeText, .hwp4PlainText: return "text"
+        case .hwp4ParaPropertiesAt: return "properties"
         case .beginEdit, .setSelection, .replaceSelection,
              .pasteText, .pasteHtml,
              .beginComposition, .updateComposition, .commitComposition,
@@ -222,7 +237,8 @@ public enum RhwpRequest: Encodable {
              .pageSize, .render, .renderPagePdf, .renderRegion, .renderTiledRegion,
              .isFrameCurrent, .clearCaches, .setRasterCacheLimit, .cacheStats, .rasterCacheStats,
              .copySelection, .prepareSave, .hwp4CharPropertiesAt, .hwp4FindText,
-             .hwp4CellInfo, .hwp4BodyCandidates, .hwp4FieldList, .hwp4FieldAt, .hwp4DocFonts:
+             .hwp4CellInfo, .hwp4BodyCandidates, .hwp4FieldList, .hwp4FieldAt, .hwp4DocFonts,
+             .hwp4DocStats, .hwp4RangeText, .hwp4PlainText, .hwp4ParaPropertiesAt:
             return false
         default:
             return true
@@ -350,8 +366,19 @@ public enum RhwpRequest: Encodable {
             try c.encode(props, forKey: .props)
             try c.encode(rev, forKey: .expectedRevision)
 
-        case .hwp4FieldList, .hwp4DocFonts:
+        case .hwp4FieldList, .hwp4DocFonts, .hwp4DocStats, .hwp4PlainText:
             break
+
+        case let .hwp4PageBreak(position, rev):
+            try c.encode(position, forKey: .position)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .hwp4RangeText(anchor, focus):
+            try c.encode(anchor, forKey: .anchor)
+            try c.encode(focus, forKey: .focus)
+
+        case let .hwp4ParaPropertiesAt(position):
+            try c.encode(position, forKey: .position)
 
         case let .hwp4FieldAt(position):
             try c.encode(position, forKey: .position)
