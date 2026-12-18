@@ -1015,12 +1015,13 @@ pub(crate) fn range_text(
     anchor: &NativeTextPosition,
     focus: &NativeTextPosition,
 ) -> Result<String, NativeHostError> {
+    // 오프셋은 원본 글(조판 부호 문자 포함) 기준이다 — 먼저 자르고 나서 조판 부호를 거른다.
     fn slice(text: &str, from: usize, to: Option<usize>) -> String {
-        let chars = text.chars().filter(|c| !c.is_control());
-        match to {
-            Some(to) => chars.skip(from).take(to.saturating_sub(from)).collect(),
-            None => chars.skip(from).collect(),
-        }
+        let cut: Vec<char> = match to {
+            Some(to) => text.chars().skip(from).take(to.saturating_sub(from)).collect(),
+            None => text.chars().skip(from).collect(),
+        };
+        cut.into_iter().filter(|c| !c.is_control()).collect()
     }
     let mut out = String::new();
     if !anchor.cell_path.is_empty() || !focus.cell_path.is_empty() {
@@ -1315,6 +1316,10 @@ CORE_NUMBERING_HOOK = """    /// [HWP4tvOS 확장 — patch-rhwp.py 가 넣는�
                 attr: 1 << 3,
                 ..Default::default()
             };
+        }
+        // 머리 글자 모양은 '문단 글자 모양을 따름'(u32::MAX) — 상류 기본 번호 만들기와 같게. 0 이면 글자 모양 0번에 묶인다.
+        for head in numbering.heads.iter_mut() {
+            head.char_shape_id = u32::MAX;
         }
         numbering.start_number = 1;
         numbering.level_start_numbers = [1; NUMBERING_LEVELS];

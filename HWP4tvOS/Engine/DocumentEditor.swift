@@ -604,7 +604,17 @@ public final class DocumentEditor {
             }
             if state.synced != desired {
                 _ = try commitComposition()
-                let o = try ed { .setSelection(selection: desired, expectedRevision: $0) }
+                let o: RhwpEditOutcome
+                do {
+                    o = try ed { .setSelection(selection: desired, expectedRevision: $0) }
+                } catch {
+                    // 누름틀 값이 짧아지는 등으로 화면 캐럿이 문단 길이를 넘었을 수 있다 — 그 문단 처음으로 한 번 더.
+                    var fallback = desired.focus
+                    fallback.scalarOffset = 0
+                    DiagLog.warn(.edit, "selection fallback", traceId: traceId,
+                                 detail: "para=\(fallback.paragraph) offset=\(desired.focus.scalarOffset)")
+                    o = try ed { .setSelection(selection: RhwpTextSelection(caretAt: fallback), expectedRevision: $0) }
+                }
                 state.synced = o.selection
                 state.desired = o.selection
             }

@@ -83,7 +83,10 @@ public final class DocumentViewerViewController: GCEventViewController {
         open()
     }
 
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+        autosaveTimer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+    }
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
@@ -439,8 +442,6 @@ public final class DocumentViewerViewController: GCEventViewController {
             case "VW-06":
                 self.canvas.setNightMode(!self.canvas.isNightMode)
                 self.toggle("VW-06", on: self.canvas.isNightMode)
-            case "FL-10":
-                self.showDocumentInfo()
             case "FL-03": self.saveDocument()
             case "FL-04": self.presentSaveMenu()
             case "FL-08": self.presentExportMenu()
@@ -801,7 +802,13 @@ extension DocumentViewerViewController {
 
     /// ⌘S · 리본 저장 — 사본 `이름 (편집).hwpx` 로 저장하고, NAS 에서 연 문서면 같은 폴더에 올린다.
     fileprivate func saveDocument(mode: DocumentSaver.Mode = .copy) {
-        guard let session, !documentFormat.isPermanentlyReadOnly, !isSaving else { return }
+        guard let session, !documentFormat.isPermanentlyReadOnly else { return }
+        guard !isSaving else {
+            editNote = "저장하는 중입니다(자동 저장 포함) — 잠시 뒤 다시 저장하십시오"
+            updateStatus()
+            DiagLog.info(.storage, "save busy", detail: "mode=\(mode.rawValue) busy=1")
+            return
+        }
         isSaving = true
         editor?.finishComposition()
         editNote = "저장 중…"
@@ -816,8 +823,13 @@ extension DocumentViewerViewController {
                 if report.uploadedPath != nil { text += " · NAS 올림" }
                 if report.uploadError != nil { text += " · NAS 올리기 실패" }
                 self.editNote = text
-                // 사용자가 저장했으니 자동 저장본은 버린다.
-                self.discardAutosave()
+                // 사용자가 저장했으니 자동 저장본은 버린다 — 단 NAS 덮어쓰기·올리기가 실패했으면 남긴다
+                // (로컬만 저장된 상태이므로 복구 수단을 지우지 않는다).
+                if report.uploadError == nil {
+                    self.discardAutosave()
+                } else {
+                    self.editNote = text + " — 앱 안에만 저장됨, 자동 저장본은 남겨 둠"
+                }
                 self.presentSaveReport(report)
             case .failure(let error):
                 self.editNote = "저장 실패: \(error.localizedDescription)"
@@ -1340,7 +1352,7 @@ extension DocumentViewerViewController {
 
     /// 문서 정보·통계(FL-10·RV-05·ED-34).
     fileprivate func presentDocumentInfo() {
-        guard let editor else { return }
+        guard let editor else { showDocumentInfo(); return }   // 읽기 전용 문서는 쪽 수 요약만
         let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int) ?? 0
         editor.loadStats { [weak self] result in
             guard let self else { return }
@@ -1474,9 +1486,9 @@ extension DocumentViewerViewController {
               fileURL.standardizedFileURL != auto.standardizedFileURL else { return }
         autosaveOffered = true
         let fm = FileManager.default
+        // 자동 저장본은 사용자가 저장하면 지워지므로, 남아 있다는 것 자체가 저장하지 않은 편집이 있다는 뜻이다.
+        // 수정 시각 비교는 쓰지 않는다 — NAS 문서는 열 때마다 내려받아 로컬 시각이 늘 새로 찍힌다.
         guard let autoDate = (try? fm.attributesOfItem(atPath: auto.path))?[.modificationDate] as? Date else { return }
-        let sourceDate = (try? fm.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date ?? .distantPast
-        guard autoDate > sourceDate else { return }
         DiagLog.info(.storage, "autosave found", detail: "ageSec=\(Int(Date().timeIntervalSince(autoDate)))")
         let alert = UIAlertController(
             title: "자동 저장본이 있습니다",

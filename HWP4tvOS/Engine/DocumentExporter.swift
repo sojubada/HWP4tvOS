@@ -46,32 +46,50 @@ public final class DocumentExporter {
             case .pdf:
                 let total = Int(try session.request(.info, as: RhwpInfoResult.self, traceId: traceId).pageCount)
                 let temp = dir.appendingPathComponent(".\(name).part")
+                guard total > 0 else {
+                    throw RhwpError.engine(code: "documentError", message: "쪽이 없는 문서입니다", op: "export")
+                }
                 var box = CGRect(x: 0, y: 0, width: 595, height: 842)
                 guard let context = CGContext(temp as CFURL, mediaBox: &box, nil) else {
                     throw RhwpError.engine(code: "documentError", message: "PDF 파일을 만들지 못했습니다", op: "export")
                 }
-                for page in 1...max(total, 1) {
-                    let pdfPage = try session.request(
-                        .renderPagePdf(page: UInt32(page), scale: 1, fontPaths: BundledFonts.paths),
-                        as: RhwpPdfPage.self, traceId: traceId)
-                    let data = try session.takeBuffer(pdfPage.buffer, byteLength: pdfPage.byteLength)
-                    guard let provider = CGDataProvider(data: data as CFData),
-                          let doc = CGPDFDocument(provider), let first = doc.page(at: 1) else {
+                // 어떤 길로 빠져나가든 PDF 를 닫고, 다 쓰지 못한 임시 파일은 지운다.
+                var finished = false
+                defer {
+                    if !finished {
                         context.closePDF()
-                        throw RhwpError.engine(code: "documentError", message: "\(page)쪽을 그리지 못했습니다", op: "export")
+                        try? FileManager.default.removeItem(at: temp)
                     }
-                    var media = first.getBoxRect(.mediaBox)
-                    context.beginPage(mediaBox: &media)
-                    context.drawPDFPage(first)
-                    context.endPage()
+                }
+                for page in 1...total {
+                    // 쪽마다 버퍼·CGPDFDocument 를 바로 놓아 준다(큰 문서에서 쌓이지 않게).
+                    try autoreleasepool {
+                        let pdfPage = try session.request(
+                            .renderPagePdf(page: UInt32(page), scale: 1, fontPaths: BundledFonts.paths),
+                            as: RhwpPdfPage.self, traceId: traceId)
+                        let data = try session.takeBuffer(pdfPage.buffer, byteLength: pdfPage.byteLength)
+                        guard let provider = CGDataProvider(data: data as CFData),
+                              let doc = CGPDFDocument(provider), let first = doc.page(at: 1) else {
+                            throw RhwpError.engine(code: "documentError", message: "\(page)쪽을 그리지 못했습니다", op: "export")
+                        }
+                        var media = first.getBoxRect(.mediaBox)
+                        context.beginPage(mediaBox: &media)
+                        context.drawPDFPage(first)
+                        context.endPage()
+                    }
                     pages += 1
                     let done = pages
                     DispatchQueue.main.async { onProgress(done, total) }
                 }
                 context.closePDF()
+                finished = true
+                // 기존 파일은 새 파일이 다 된 뒤에 바꾼다(옮기기 실패 때 기존 내보내기를 잃지 않게).
                 let fm = FileManager.default
-                if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
-                try fm.moveItem(at: temp, to: url)
+                if fm.fileExists(atPath: url.path) {
+                    _ = try fm.replaceItemAt(url, withItemAt: temp)
+                } else {
+                    try fm.moveItem(at: temp, to: url)
+                }
             }
             let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
             let ms = Int(Date().timeIntervalSince(started) * 1000)

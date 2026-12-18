@@ -74,7 +74,9 @@ public final class DocumentSaver {
 
     /// 자동 저장본 자리 — Caches/AutoSave/`이름.autosave.hwpx`.
     public static func autosaveURL(for source: URL) -> URL? {
-        let stem = source.deletingPathExtension().lastPathComponent
+        var stem = source.deletingPathExtension().lastPathComponent
+        // 자동 저장본을 열어 다시 자동 저장해도 이름이 불어나지 않게(`이름.autosave.autosave…` 방지).
+        while stem.hasSuffix(".autosave") { stem = String(stem.dropLast(".autosave".count)) }
         return try? cachesSubdirectory("AutoSave").appendingPathComponent("\(stem).autosave.hwpx")
     }
 
@@ -167,10 +169,20 @@ public final class DocumentSaver {
                 case .overwrite:
                     // 덮어쓰기 전에 원본을 `.bak` 으로 남긴다(있으면 바꾼다).
                     url = source
+                    // 옛 .bak 은 새 백업이 다 만들어진 뒤에만 바꾼다(복사 실패 때 옛 백업까지 잃지 않게).
                     let bak = source.appendingPathExtension("bak")
                     let fm = FileManager.default
-                    if fm.fileExists(atPath: bak.path) { try fm.removeItem(at: bak) }
-                    if fm.fileExists(atPath: source.path) { try fm.copyItem(at: source, to: bak) }
+                    if fm.fileExists(atPath: source.path) {
+                        let temp = source.deletingLastPathComponent()
+                            .appendingPathComponent(".\(source.lastPathComponent).bak.part")
+                        if fm.fileExists(atPath: temp.path) { try fm.removeItem(at: temp) }
+                        try fm.copyItem(at: source, to: temp)
+                        if fm.fileExists(atPath: bak.path) {
+                            _ = try fm.replaceItemAt(bak, withItemAt: temp)
+                        } else {
+                            try fm.moveItem(at: temp, to: bak)
+                        }
+                    }
                     backup = bak.path
                 }
                 try data.write(to: url, options: .atomic)      // 임시 파일에 다 쓴 뒤 바꾼다
@@ -205,7 +217,8 @@ public final class DocumentSaver {
             // 자동 저장은 NAS 에 올리지 않는다.
             guard case .success(var report) = result, let origin = nasOrigin, mode != .autosave else {
                 if case .failure(let error) = result {
-                    DiagLog.error(.storage, "save failed", traceId: traceId, error: error, detail: "file=\(name)")
+                    DiagLog.error(.storage, "save failed", traceId: traceId, error: error,
+                                  detail: "file=\(name) mode=\(mode.rawValue) stage=1")
                 }
                 completion(result)
                 return
@@ -258,7 +271,10 @@ public enum ZipProbe {
     }
 
     public static func summary(_ data: Data) -> Summary? {
-        let bytes = [UInt8](data)
+        data.withUnsafeBytes { raw in summary(raw.bindMemory(to: UInt8.self)) }
+    }
+
+    private static func summary(_ bytes: UnsafeBufferPointer<UInt8>) -> Summary? {
         func u16(_ o: Int) -> Int { o + 2 <= bytes.count ? Int(bytes[o]) | Int(bytes[o + 1]) << 8 : 0 }
         func u32(_ o: Int) -> Int { o + 4 <= bytes.count ? u16(o) | u16(o + 2) << 16 : 0 }
         // 끝에서 EOCD(0x06054b50)를 찾는다(주석 최대 64KB).
@@ -266,7 +282,8 @@ public enum ZipProbe {
         var eocd = -1
         var i = bytes.count - 22
         while i >= max(0, bytes.count - 22 - 65_535) {
-            if u32(i) == 0x0605_4b50 { eocd = i; break }
+            // 주석 길이까지 맞아야 진짜 EOCD(주석 안의 우연한 시그니처 오탐 방지).
+            if u32(i) == 0x0605_4b50 && i + 22 + u16(i + 20) == bytes.count { eocd = i; break }
             i -= 1
         }
         guard eocd >= 0 else { return nil }
