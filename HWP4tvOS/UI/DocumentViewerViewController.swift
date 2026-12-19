@@ -424,6 +424,13 @@ public final class DocumentViewerViewController: GCEventViewController {
             switch item.actionID {
             case "FL-14":
                 self.dismiss(animated: true)
+            case "FL-01", "FL-02":
+                // 열기·최근 문서 — 문서를 닫고 연 자리(기기 안 목록·NAS 목록)로 돌아간다. 고른 문서가 바로 열린다.
+                self.dismiss(animated: true)
+            case "AP-01":
+                self.present(UINavigationController(rootViewController: DiagScreenViewController()), animated: true)
+            case "TL-01":
+                self.present(UINavigationController(rootViewController: KeyboardSetupViewController()), animated: true)
             case "PG-19.fitPage":
                 self.canvas.setFitMode(.fitPage)
                 self.activeToggleActionIDs.remove("PG-19.fitWidth")

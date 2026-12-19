@@ -97,6 +97,11 @@ public final class CapabilitiesStore {
         "TB-01", "TB-05", "TB-06", "TB-07", "TB-08", "TB-09",
     ]
 
+    /// 앱 기능(isAppLocal·2단계 보기 기능) 중 처리기가 아직 없는 것.
+    static let pendingActions: Set<String> = [
+        "FL-09", "FL-15", "FL-16", "FL-18", "TL-02", "TL-04", "TL-05", "VW-03", "VW-07", "VW-09",
+    ]
+
     /// 기능키를 활성으로 그릴 것인가. **비활성이어도 숨기지 않는다**(설계 4.4절 2항).
     public func isEnabled(_ item: RibbonActionItem, context: RibbonContext) -> Bool {
         if item.isDeferredOrOutOfScope { return false }
@@ -106,6 +111,8 @@ public final class CapabilitiesStore {
         if item.requiresObjectSelection, !context.hasObjectSelection { return false }
         // 편집 요청은 beginEdit 뒤에만 된다(계약서 7.1절).
         if item.isMutating, !context.isEditing { return false }
+        // 화면에서 아직 처리하지 않는 앱 기능은 흐리게(눌러도 '미구현' 로그만 남던 것 — 2026-12-19 기기 로그).
+        if Self.pendingActions.contains(item.actionID) { return false }
         if item.isAppLocal { return true }
         // 앱이 이미 구현한 것(3·4단계). 엔진 기능표에 없어도 켠다 — 포크 확장 요청으로 돈다.
         if Self.implemented.contains(item.featureID) { return true }

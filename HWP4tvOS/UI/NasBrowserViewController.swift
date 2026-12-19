@@ -207,7 +207,7 @@ final class NasBrowserViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let reuseID = "NasItemCell"
         let cell = tableView.dequeueReusableCell(withIdentifier: reuseID)
-            ?? UITableViewCell(style: .value1, reuseIdentifier: reuseID)
+            ?? FocusListCell(style: .value1, reuseIdentifier: reuseID)
 
         cell.textLabel?.font = .systemFont(ofSize: 34, weight: .semibold)
         cell.detailTextLabel?.font = .monospacedDigitSystemFont(ofSize: 30, weight: .regular)
@@ -218,6 +218,7 @@ final class NasBrowserViewController: UITableViewController {
             cell.textLabel?.text = "⬆ 상위 폴더"
             cell.detailTextLabel?.text = nil
             cell.accessoryType = .none
+            (cell as? FocusListCell)?.applyColors()
             return cell
         }
 
@@ -233,6 +234,7 @@ final class NasBrowserViewController: UITableViewController {
             cell.detailTextLabel?.text = Self.formatByteSize(item.size)
             cell.accessoryType = .none
         }
+        (cell as? FocusListCell)?.applyColors()
         return cell
     }
 

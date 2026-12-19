@@ -220,7 +220,76 @@ pub(crate) fn render_page_pdf(
                 NativeHostError::InvalidArgument(format!("font load {:?}: {}", p, e))
             })?;
         }
+        // [2026-12-19 글자 빠짐] usvg 는 문서 글꼴 이름(휴먼명조·한양신명조 등)이 없으면 마지막에 일반 글꼴
+        // serif 를 찾는데, fontdb 의 serif 기본 이름이 "Times New Roman" 이라 tvOS 에 없어 그 글 덩어리를
+        // 통째로 버렸다(쪽 PDF 3.5KB, 쪽 번호만 남음). 일반 글꼴 자리를 번들 글꼴의 실제 family 이름으로 채운다.
+        let mut serif: Option<String> = None;
+        let mut sans: Option<String> = None;
+        let mut first: Option<String> = None;
+        for face in db.faces() {
+            let Some(name) = face.families.first().map(|f| f.0.clone()) else { continue };
+            let hint = match &face.source {
+                svg2pdf::usvg::fontdb::Source::File(path) => path.to_string_lossy().to_lowercase(),
+                _ => name.to_lowercase(),
+            };
+            if first.is_none() { first = Some(name.clone()); }
+            if serif.is_none() && (hint.contains("myeongjo") || hint.contains("serif")) { serif = Some(name.clone()); }
+            if sans.is_none() && (hint.contains("pretendard") || hint.contains("gothic") || hint.contains("sans")) { sans = Some(name.clone()); }
+        }
+        let serif = serif.or_else(|| first.clone());
+        let sans = sans.or_else(|| serif.clone());
+        if let Some(name) = &serif {
+            db.set_serif_family(name.as_str());
+            db.set_cursive_family(name.as_str());
+            db.set_fantasy_family(name.as_str());
+        }
+        if let Some(name) = &sans {
+            db.set_sans_serif_family(name.as_str());
+            db.set_monospace_family(name.as_str());
+        }
     }
+    // 이름이 안 맞는 글꼴은 이름으로 고딕(돋움·굴림·맑은·헤드라인…) 계열이면 고딕으로, 아니면 명조로 그린다.
+    options.font_resolver.select_font = Box::new(|font, db| {
+        use svg2pdf::usvg::{fontdb, FontFamily, FontStretch, FontStyle};
+        fn looks_sans(name: &str) -> bool {
+            let n = name.to_lowercase();
+            ["고딕", "돋움", "굴림", "맑은", "헤드라인", "견고딕", "나눔스퀘어", "gothic", "dotum", "gulim",
+             "malgun", "sans", "pretendard", "arial", "helvetica", "verdana", "tahoma"]
+                .iter().any(|k| n.contains(k))
+        }
+        let mut names: Vec<fontdb::Family> = font.families().iter().map(|f| match f {
+            FontFamily::Serif => fontdb::Family::Serif,
+            FontFamily::SansSerif => fontdb::Family::SansSerif,
+            FontFamily::Cursive => fontdb::Family::Cursive,
+            FontFamily::Fantasy => fontdb::Family::Fantasy,
+            FontFamily::Monospace => fontdb::Family::Monospace,
+            FontFamily::Named(s) => fontdb::Family::Name(s.as_str()),
+        }).collect();
+        let sans = font.families().iter().any(|f| match f {
+            FontFamily::SansSerif | FontFamily::Monospace => true,
+            FontFamily::Named(s) => looks_sans(s),
+            _ => false,
+        });
+        names.push(if sans { fontdb::Family::SansSerif } else { fontdb::Family::Serif });
+        names.push(fontdb::Family::Serif);
+        let stretch = match font.stretch() {
+            FontStretch::UltraCondensed => fontdb::Stretch::UltraCondensed,
+            FontStretch::ExtraCondensed => fontdb::Stretch::ExtraCondensed,
+            FontStretch::Condensed => fontdb::Stretch::Condensed,
+            FontStretch::SemiCondensed => fontdb::Stretch::SemiCondensed,
+            FontStretch::Normal => fontdb::Stretch::Normal,
+            FontStretch::SemiExpanded => fontdb::Stretch::SemiExpanded,
+            FontStretch::Expanded => fontdb::Stretch::Expanded,
+            FontStretch::ExtraExpanded => fontdb::Stretch::ExtraExpanded,
+            FontStretch::UltraExpanded => fontdb::Stretch::UltraExpanded,
+        };
+        let style = match font.style() {
+            FontStyle::Normal => fontdb::Style::Normal,
+            FontStyle::Italic => fontdb::Style::Italic,
+            FontStyle::Oblique => fontdb::Style::Oblique,
+        };
+        db.query(&fontdb::Query { families: &names, weight: fontdb::Weight(font.weight()), stretch, style })
+    });
     let tree = svg2pdf::usvg::Tree::from_str(&svg, &options)
         .map_err(|e| NativeHostError::InvalidArgument(format!("usvg parse: {}", e)))?;
 

@@ -107,7 +107,7 @@ final class LocalDocsViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "LocalDoc")
-            ?? UITableViewCell(style: .value1, reuseIdentifier: "LocalDoc")
+            ?? FocusListCell(style: .value1, reuseIdentifier: "LocalDoc")
         let item = items[indexPath.row]
         cell.textLabel?.text = item.url.lastPathComponent
         cell.textLabel?.font = .systemFont(ofSize: 34, weight: .semibold)
@@ -115,6 +115,7 @@ final class LocalDocsViewController: UITableViewController {
         cell.detailTextLabel?.text = "\(Self.size(item.bytes)) · \(Self.date(item.modified)) · \(item.source)"
         cell.detailTextLabel?.font = .monospacedDigitSystemFont(ofSize: 28, weight: .regular)
         cell.detailTextLabel?.textColor = UIColor(white: 0.72, alpha: 1)
+        (cell as? FocusListCell)?.applyColors()
         return cell
     }
 
