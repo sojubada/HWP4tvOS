@@ -1,8 +1,19 @@
 import UIKit
 
 /// 리본 — 위에 13탭, 아래에 선택된 탭의 기능키.
+///
+/// 2026-12-21 개편(Rob): TV 는 가로로 길고 세로가 귀하다. 문서 모드에서는 **탭 줄(40pt)만** 남기고 접고,
+/// 리본 모드(Tab·탭 누름)에서만 기능키 줄을 펼쳐 문서 **위에 덮는다**(문서 크기는 그대로).
+/// 크기: 탭 글자 19pt, 기능키 86×76(아이콘 30, 이름 15pt). 펼쳤을 때 높이 128pt(종전 184pt).
 public final class RibbonBarView: UIView {
+    public static let collapsedHeight: CGFloat = 40
+    public static let expandedHeight: CGFloat = 128
+
     public var onAction: ((RibbonActionItem) -> Void)?
+    /// 탭을 눌렀다(마우스로 접힌 탭 줄을 누르면 펼치기용).
+    public var onTabTapped: ((RibbonTab) -> Void)?
+    public private(set) var isExpanded = false
+    private var heightConstraint: NSLayoutConstraint?
     public private(set) var selectedTab: RibbonTab = .file
 
     private let tabScroll = UIScrollView()
@@ -36,7 +47,7 @@ public final class RibbonBarView: UIView {
         addSubview(tabScroll)
 
         tabStack.axis = .horizontal
-        tabStack.spacing = 12
+        tabStack.spacing = 6
         tabStack.alignment = .center
         tabStack.translatesAutoresizingMaskIntoConstraints = false
         tabScroll.addSubview(tabStack)
@@ -57,36 +68,53 @@ public final class RibbonBarView: UIView {
         addSubview(actionScroll)
 
         actionStack.axis = .horizontal
-        actionStack.spacing = 14
+        actionStack.spacing = 8
         actionStack.alignment = .center
         actionStack.translatesAutoresizingMaskIntoConstraints = false
         actionScroll.addSubview(actionStack)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 184),
-            tabScroll.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            tabScroll.topAnchor.constraint(equalTo: topAnchor, constant: 2),
             tabScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
             tabScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
-            tabScroll.heightAnchor.constraint(equalToConstant: 48),
+            tabScroll.heightAnchor.constraint(equalToConstant: 36),
             tabStack.topAnchor.constraint(equalTo: tabScroll.topAnchor),
             tabStack.bottomAnchor.constraint(equalTo: tabScroll.bottomAnchor),
             tabStack.leadingAnchor.constraint(equalTo: tabScroll.leadingAnchor),
             tabStack.trailingAnchor.constraint(equalTo: tabScroll.trailingAnchor),
             tabStack.heightAnchor.constraint(equalTo: tabScroll.heightAnchor),
-            divider.topAnchor.constraint(equalTo: tabScroll.bottomAnchor, constant: 6),
+            divider.topAnchor.constraint(equalTo: tabScroll.bottomAnchor, constant: 2),
             divider.leadingAnchor.constraint(equalTo: leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: trailingAnchor),
             divider.heightAnchor.constraint(equalToConstant: 1),
-            actionScroll.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 6),
+            actionScroll.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 4),
             actionScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
             actionScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
-            actionScroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            actionScroll.heightAnchor.constraint(equalToConstant: 80),
             actionStack.topAnchor.constraint(equalTo: actionScroll.topAnchor),
             actionStack.bottomAnchor.constraint(equalTo: actionScroll.bottomAnchor),
             actionStack.leadingAnchor.constraint(equalTo: actionScroll.leadingAnchor),
             actionStack.trailingAnchor.constraint(equalTo: actionScroll.trailingAnchor),
             actionStack.heightAnchor.constraint(equalTo: actionScroll.heightAnchor)
         ])
+    }
+
+    /// 펼치기(기능키 줄 보임)·접기(탭 줄만).
+    public func setExpanded(_ expanded: Bool) {
+        if heightConstraint == nil {
+            heightConstraint = heightAnchor.constraint(equalToConstant: Self.collapsedHeight)
+            heightConstraint?.isActive = true
+        }
+        isExpanded = expanded
+        heightConstraint?.constant = expanded ? Self.expandedHeight : Self.collapsedHeight
+        actionScroll.isHidden = !expanded
+        divider.isHidden = !expanded
+        backgroundColor = expanded ? RibbonColors.panelBg : RibbonColors.panelBg.withAlphaComponent(0.92)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = expanded ? 0.5 : 0
+        layer.shadowRadius = 12
+        layer.shadowOffset = CGSize(width: 0, height: 6)
+        superview?.layoutIfNeeded()
     }
 
     public func select(_ tab: RibbonTab) {
@@ -122,7 +150,10 @@ public final class RibbonBarView: UIView {
         }
     }
 
-    @objc private func tabTapped(_ sender: RibbonTabButton) { select(sender.tab) }
+    @objc private func tabTapped(_ sender: RibbonTabButton) {
+        select(sender.tab)
+        onTabTapped?(sender.tab)
+    }
 
     @objc private func actionTapped(_ sender: RibbonActionButton) { onAction?(sender.item) }
 }
@@ -135,13 +166,18 @@ final class RibbonTabButton: UIButton {
         self.tab = tab
         super.init(frame: .zero)
         setTitle(tab.title, for: .normal)
-        titleLabel?.font = .systemFont(ofSize: 22, weight: .bold)
+        titleLabel?.font = .systemFont(ofSize: 19, weight: .semibold)
         configuration = {
             var config = UIButton.Configuration.plain()
-            config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 18, bottom: 6, trailing: 18)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = .systemFont(ofSize: 19, weight: .semibold)
+                return out
+            }
+            config.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14)
             return config
         }()
-        layer.cornerRadius = 10
+        layer.cornerRadius = 8
         restyle()
     }
 

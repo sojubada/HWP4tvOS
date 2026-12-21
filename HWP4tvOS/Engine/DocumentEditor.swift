@@ -383,6 +383,16 @@ public final class DocumentEditor {
         enqueue(.table(action: action, rows: rows, cols: cols))
     }
 
+    /// Esc — 조합 중인 글자를 버린다(굳히지 않는다).
+    public func cancelComposition() {
+        guard composer.isComposing else { return }
+        composer.reset()
+        enqueue(.cancelComposition)
+    }
+
+    /// Esc — 선택을 풀고 캐럿을 움직이던 끝에 둔다(본문·표 칸).
+    public func collapseSelection() { finishComposition(); enqueue(.collapse) }
+
     /// 조합 중인 글자를 굳힌다(다른 키·클릭·화면 닫기 전에).
     public func finishComposition() {
         guard composer.isComposing else { return }
@@ -436,6 +446,7 @@ public final class DocumentEditor {
         case letterSpacing(delta: Int)
         case pageBreak
         case cellStep(Int)
+        case collapse
         case fieldInsert(guide: String, name: String)
         case find(String, forward: Bool)
         case replaceNext(String, with: String)
@@ -463,6 +474,7 @@ public final class DocumentEditor {
             case .letterSpacing: return "letterSpacing"
             case .pageBreak: return "pageBreak"
             case .cellStep: return "cellStep"
+            case .collapse: return "collapse"
             case .fieldInsert: return "field.insert"
             case .find: return "find"
             case .replaceNext: return "replaceNext"
@@ -764,6 +776,12 @@ public final class DocumentEditor {
 
         case .cellStep:
             return EngineResult(outcome: nil, copied: nil)   // 칸 밖이면 할 일이 없다
+        case .collapse:
+            guard let d = state.desired, d.anchor != d.focus else { return EngineResult(outcome: nil, copied: nil) }
+            state.desired = RhwpTextSelection(caretAt: d.focus)
+            try ensureEditing()                               // 엔진 선택을 캐럿으로 맞춘다
+            let o = try ed { .setSelection(selection: RhwpTextSelection(caretAt: d.focus), expectedRevision: $0) }
+            return adopt(o)
         case .pageBreak:
             try ensureEditing()
             _ = try commitComposition()
@@ -1309,6 +1327,9 @@ public final class DocumentEditor {
         case .pageBreak:
             throw RhwpError.engine(code: RhwpErrorCode.unsupported.rawValue,
                                    message: "표 칸 안에서는 쪽을 나눌 수 없습니다", op: intent.name)
+        case .collapse:
+            state.cellCompose = nil
+            return moved(cell)                                 // 늘리기 아님 → 칸 안 선택을 푼다
         case .cellStep(let step):
             state.cellCompose = nil
             let here = try info(cell)

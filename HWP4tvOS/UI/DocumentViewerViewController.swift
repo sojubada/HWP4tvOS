@@ -19,7 +19,13 @@ public final class DocumentViewerViewController: GCEventViewController {
     private var rerenderInFlight = false
     private var rerenderDirty = false
     /// 마지막 편집 결과의 캐럿·선택(쪽이 바뀌어 다시 그릴 때 다시 얹는다).
-    private var lastCaret: RhwpCaretRect?
+    private var lastCaret: RhwpCaretRect? {
+        didSet { if lastCaret != nil { revealCaretPending = true } }
+    }
+    /// 새 캐럿이 오면 한 번 화면 안으로 스크롤한다(사용자가 휠로 움직인 뒤에는 끌어오지 않는다).
+    private var revealCaretPending = false
+    /// 마지막 사용자 저장 뒤 문서가 바뀌었는가 — Esc·닫기 때 확인.
+    private var dirtySinceSave = false
     private var lastSelectionRects: [RhwpSelectionRect] = []
     private var editNote: String?
     /// 화면에 그려져 있는 쪽. 쪽을 바꾼 뒤 새 그림이 오기 전에는 nil — 그동안 캐럿을 얹지 않는다.
@@ -38,6 +44,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     private var ribbonMode = false {
         didSet {
             guard ribbonMode != oldValue else { return }
+            ribbon.setExpanded(ribbonMode)      // 문서 모드 = 탭 줄만, 리본 모드 = 기능키까지(문서 위에 덮음)
             DiagLog.info(.input, "viewer mode", detail: "mode=\(ribbonMode ? "ribbon" : "document")")
             updateStatus()
         }
@@ -119,12 +126,13 @@ public final class DocumentViewerViewController: GCEventViewController {
         view.addSubview(statusBar)
 
         statusLabel.textColor = RibbonColors.glyphNormal
-        statusLabel.font = .monospacedDigitSystemFont(ofSize: 22, weight: .semibold)
+        statusLabel.font = .monospacedDigitSystemFont(ofSize: 18, weight: .medium)
+        statusLabel.lineBreakMode = .byTruncatingMiddle
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusBar.addSubview(statusLabel)
 
         readOnlyLabel.textColor = UIColor(red: 1, green: 0.78, blue: 0.30, alpha: 1)
-        readOnlyLabel.font = .systemFont(ofSize: 20, weight: .bold)
+        readOnlyLabel.font = .systemFont(ofSize: 17, weight: .bold)
         readOnlyLabel.textAlignment = .right
         readOnlyLabel.translatesAutoresizingMaskIntoConstraints = false
         statusBar.addSubview(readOnlyLabel)
@@ -147,25 +155,31 @@ public final class DocumentViewerViewController: GCEventViewController {
             ])
         }
 
+        // 2026-12-21 개편(Rob): 1920×1080 화면에서 위쪽 꾸밈이 240pt(22%)를 차지해 쪽이 작았다.
+        // 위 = 접힌 탭 줄 40pt(리본은 펼치면 문서 위에 덮는다), 아래 = 상태줄 34pt. 문서가 나머지 1,006pt 를 쓴다.
         NSLayoutConstraint.activate([
-            statusBar.topAnchor.constraint(equalTo: view.topAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             statusBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             statusBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            statusBar.heightAnchor.constraint(equalToConstant: 52),
+            statusBar.heightAnchor.constraint(equalToConstant: 34),
             statusLabel.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor, constant: 28),
             statusLabel.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor),
             readOnlyLabel.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor, constant: -28),
             readOnlyLabel.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor),
             readOnlyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: statusLabel.trailingAnchor,
                                                    constant: 20),
-            ribbon.topAnchor.constraint(equalTo: statusBar.bottomAnchor),
+            ribbon.topAnchor.constraint(equalTo: view.topAnchor),
             ribbon.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             ribbon.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            canvas.topAnchor.constraint(equalTo: ribbon.bottomAnchor),
+            canvas.topAnchor.constraint(equalTo: view.topAnchor, constant: RibbonBarView.collapsedHeight),
             canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             canvas.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            canvas.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            canvas.bottomAnchor.constraint(equalTo: statusBar.topAnchor)
         ])
+        view.bringSubviewToFront(ribbon)        // 펼친 리본이 문서 위에 덮이게
+        ribbon.setExpanded(false)
+        // 스크롤하면 캐럿·선택 장식이 쪽을 따라가게(장식 겹은 스크롤 밖이다).
+        canvas.onViewportChange = { [weak self] in self?.drawDecorations() }
     }
 
     // MARK: - 열기
@@ -298,7 +312,7 @@ public final class DocumentViewerViewController: GCEventViewController {
             return
         }
         if let info = update.info { totalPages = max(1, info.pageCount) }
-        if update.outcome?.documentChanged == true { dirtySinceAutosave = true }
+        if update.outcome?.documentChanged == true { dirtySinceAutosave = true; dirtySinceSave = true }
         cellAddress = update.cellAddress
         // 표 칸 편집 — 캐럿은 칸 안 자리(update.cellCaret), outcome.selection 은 편집기의 본문 자리라 쓰지 않는다.
         if let cell = update.cellCaret {
@@ -366,6 +380,11 @@ public final class DocumentViewerViewController: GCEventViewController {
             return
         }
         let caret = lastCaret.flatMap { $0.page == page ? canvas.viewRect(forCaret: $0) : nil }
+        if let caret, revealCaretPending {
+            revealCaretPending = false
+            // 스크롤되면 onViewportChange 로 다시 그려진다. 안 움직였으면 이어서 그린다.
+            if canvas.reveal(viewRect: caret) { return }
+        }
         decorations.updateCaret(viewRect: caret)
         decorations.updateSelection(
             viewRects: lastSelectionRects.filter { $0.page == page }
@@ -407,6 +426,49 @@ public final class DocumentViewerViewController: GCEventViewController {
     }
 
     /// Esc — 편집을 끝낸다(조합을 굳히고 캐럿을 지운다). 문서는 닫지 않는다.
+    /// Esc(편집) — ① 조합 중이면 입력 취소 ② 선택이 있으면 선택 풀기 ③ 아니면 편집 끝(보기 모드).
+    private func escapeInEditing() {
+        guard let editor else { endTextEditing(); return }
+        let hasSelection = caretController?.currentSelection.map { $0.anchor != $0.focus } ?? false
+        let step = editor.isComposing ? 1 : (hasSelection ? 2 : 3)
+        DiagLog.info(.input, "escape", detail: "context=edit step=\(step)")
+        switch step {
+        case 1: editor.cancelComposition()
+        case 2: editor.collapseSelection()
+        default: endTextEditing()
+        }
+        updateStatus()
+    }
+
+    /// Esc(보기) — ① 배율을 직접 바꿨으면 기본 맞춤으로 ② 아니면 문서 닫기(저장 안 한 편집이 있으면 묻는다).
+    private func escapeInView() {
+        if canvas.fitMode.isCustom {
+            DiagLog.info(.input, "escape", detail: "context=view step=1")
+            canvas.setFitMode(PageFitMode.saved)
+            updateStatus()
+            return
+        }
+        DiagLog.info(.input, "escape", detail: "context=view step=2 dirty=\(dirtySinceSave ? 1 : 0)")
+        requestClose()
+    }
+
+    /// 닫기 — 저장하지 않은 편집이 있으면 먼저 묻는다(자동 저장본은 남는다).
+    private func requestClose() {
+        editor?.finishComposition()
+        guard dirtySinceSave, !documentFormat.isPermanentlyReadOnly else { dismiss(animated: true); return }
+        let alert = UIAlertController(title: "저장하지 않은 편집이 있습니다",
+                                      message: "닫으면 마지막 자동 저장본만 남습니다(다시 열 때 복구를 묻습니다).",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "사본으로 저장", style: .default) { [weak self] _ in
+            self?.saveDocument(mode: .copy)
+        })
+        alert.addAction(UIAlertAction(title: "저장하지 않고 닫기", style: .destructive) { [weak self] _ in
+            self?.dismiss(animated: true)
+        })
+        alert.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(alert, animated: true)
+    }
+
     private func endTextEditing() {
         editor?.endEditing()              // 조합을 굳히고 세대를 올린다
         caretController?.clear()
@@ -419,11 +481,12 @@ public final class DocumentViewerViewController: GCEventViewController {
     // MARK: - 리본
 
     private func wireRibbon() {
+        ribbon.onTabTapped = { [weak self] _ in self?.setRibbonMode(true) }   // 접힌 탭 줄을 누르면 펼친다
         ribbon.onAction = { [weak self] item in
             guard let self else { return }
             switch item.actionID {
             case "FL-14":
-                self.dismiss(animated: true)
+                self.requestClose()
             case "FL-01", "FL-02":
                 // 열기·최근 문서 — 문서를 닫고 연 자리(기기 안 목록·NAS 목록)로 돌아간다. 고른 문서가 바로 열린다.
                 self.dismiss(animated: true)
@@ -529,11 +592,12 @@ public final class DocumentViewerViewController: GCEventViewController {
         if let note { line += " · \(note)" }
         if let editNote { line += " · ⚠︎ \(editNote)" }
         if ribbonMode {
-            line += " · [리본] Menu·Esc=문서로"
+            line += " · [리본] Esc·Tab=문서로"
         } else if isTextEditing, let editor {
-            line += " · [편집 \(editor.koreanMode ? "한" : "영")] 한/영·CapsLock 전환 · Esc=편집 끝"
+            line += " · [편집 \(editor.koreanMode ? "한" : "영")] Esc=" + (editor.isComposing ? "입력 취소"
+                : (caretController?.currentSelection.map { $0.anchor != $0.focus } == true ? "선택 풀기" : "편집 끝"))
         } else {
-            line += " · [문서] 클릭=편집 · ▶︎·Tab=리본"
+            line += " · [보기] 클릭=편집 · Tab=리본 · Esc=" + (canvas.fitMode.isCustom ? "맞춤 되돌리기" : "닫기")
         }
         statusLabel.text = line
         readOnlyLabel.text = documentFormat.readOnlyBannerText
@@ -696,11 +760,12 @@ extension DocumentViewerViewController: KeyCommandTarget {
         case HIDKey.home where plain:     goToPage(1)
         case HIDKey.end where plain:      goToPage(totalPages)
         case HIDKey.tab where plain:      setRibbonMode(true)
-        case HIDKey.escape:               dismiss(animated: true)
+        case HIDKey.escape:               escapeInView()
         case HIDKey.equal where command:  canvas.stepZoom(delta: 0.25)
         case HIDKey.minus where command:  canvas.stepZoom(delta: -0.25)
         case HIDKey.zero where command:   canvas.setFitMode(.fitPage)
         case HIDKey.nine where command:   canvas.setFitMode(.fitWidth)
+        case HIDKey.eight where command:  canvas.setFitMode(.fitReading)
         case HIDKey.d where command:
             canvas.setNightMode(!canvas.isNightMode)
             toggle("VW-06", on: canvas.isNightMode)
@@ -779,7 +844,7 @@ extension DocumentViewerViewController {
         }
         switch code {
         case HIDKey.escape:
-            endTextEditing(); return true
+            escapeInEditing(); return true
         case HIDKey.returnKey, HIDKey.keypadEnter:
             editor.splitParagraph(); return true
         case HIDKey.backspace:
@@ -832,6 +897,7 @@ extension DocumentViewerViewController {
                 self.editNote = text
                 // 사용자가 저장했으니 자동 저장본은 버린다 — 단 NAS 덮어쓰기·올리기가 실패했으면 남긴다
                 // (로컬만 저장된 상태이므로 복구 수단을 지우지 않는다).
+                self.dirtySinceSave = false
                 if report.uploadError == nil {
                     self.discardAutosave()
                 } else {

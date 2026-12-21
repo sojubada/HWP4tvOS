@@ -3,7 +3,34 @@ import UIKit
 public enum PageFitMode: Equatable {
     case fitPage
     case fitWidth
+    /// 읽기 폭(기본) — 쪽 폭을 화면 폭 안에서 최대 1,400pt 로 맞춘다. 55인치·3m 에서 10pt 글이
+    /// 화면 글자 약 23pt 로 보인다(쪽 맞춤은 약 13pt). 쪽이 화면보다 길면 위아래로 움직인다.
+    case fitReading
     case customScale(CGFloat)
+
+    /// 마지막으로 고른 맞춤(쪽·폭·읽기 폭). 배율 직접 지정은 기억하지 않는다.
+    static var saved: PageFitMode {
+        get {
+            switch UserDefaults.standard.string(forKey: "view.fitMode") {
+            case "page": return .fitPage
+            case "width": return .fitWidth
+            default: return .fitReading
+            }
+        }
+        set {
+            let key: String?
+            switch newValue {
+            case .fitPage: key = "page"
+            case .fitWidth: key = "width"
+            case .fitReading: key = "reading"
+            case .customScale: key = nil
+            }
+            if let key { UserDefaults.standard.set(key, forKey: "view.fitMode") }
+        }
+    }
+
+    /// 맞춤 모드인가(배율 직접 지정이 아닌가) — Esc 가 "기본 맞춤으로 되돌리기"를 할지 가른다.
+    public var isCustom: Bool { if case .customScale = self { return true } else { return false } }
 }
 
 /// 쪽 보기 화면(배경 겹).
@@ -21,7 +48,9 @@ public final class PageCanvasView: UIView {
     private let spinner = UIActivityIndicatorView(style: .large)
 
     public private(set) var currentPage: RenderedPage?
-    public private(set) var fitMode: PageFitMode = .fitPage
+    public private(set) var fitMode: PageFitMode = PageFitMode.saved
+    /// 스크롤·배치가 바뀌면 부른다 — 캐럿·선택 장식이 쪽을 따라가게(장식은 스크롤 밖 겹이다).
+    public var onViewportChange: (() -> Void)?
     public private(set) var isNightMode = false      // VW-06 기본 끄기
     public private(set) var showPageOutline = true   // VW-05
 
@@ -44,6 +73,7 @@ public final class PageCanvasView: UIView {
         backgroundColor = UIColor(red: 0.08, green: 0.08, blue: 0.10, alpha: 1)
 
         scrollContainer.translatesAutoresizingMaskIntoConstraints = false
+        scrollContainer.delegate = self
         addSubview(scrollContainer)
         scrollContainer.addSubview(pageContainer)
 
@@ -99,9 +129,12 @@ public final class PageCanvasView: UIView {
     public func show(_ page: RenderedPage) {
         spinner.stopAnimating()
         errorLabel.isHidden = true
+        let turned = currentPage?.page != page.page
         currentPage = page
         pageImageView.image = page.image
         relayout()
+        // 쪽을 넘기면 맨 위부터(읽기 폭에서는 쪽이 화면보다 길다).
+        if turned { scrollContainer.setContentOffset(.zero, animated: false) }
     }
 
     public func showError(_ message: String) {
@@ -115,7 +148,22 @@ public final class PageCanvasView: UIView {
 
     public func setFitMode(_ mode: PageFitMode) {
         fitMode = mode
+        PageFitMode.saved = mode
         relayout()
+    }
+
+    /// 화면 사각형(캐럿 등)이 보이도록 필요한 만큼만 스크롤한다.
+    @discardableResult
+    public func reveal(viewRect rect: CGRect, margin: CGFloat = 90) -> Bool {
+        var dx: CGFloat = 0, dy: CGFloat = 0
+        if rect.maxY > bounds.height - margin { dy = rect.maxY - (bounds.height - margin * 2) }
+        else if rect.minY < margin { dy = rect.minY - margin * 2 }
+        if rect.maxX > bounds.width - margin { dx = rect.maxX - (bounds.width - margin * 2) }
+        else if rect.minX < margin { dx = rect.minX - margin * 2 }
+        guard dx != 0 || dy != 0 else { return false }
+        let before = scrollContainer.contentOffset
+        scrollBy(dx: dx, dy: dy)
+        return scrollContainer.contentOffset != before      // 끝에 닿아 못 움직였으면 false
     }
 
     public func stepZoom(delta: CGFloat) {
@@ -196,6 +244,7 @@ public final class PageCanvasView: UIView {
         switch fitMode {
         case .fitPage:            return min(availableWidth / size.width, availableHeight / size.height)
         case .fitWidth:           return availableWidth / size.width
+        case .fitReading:         return min(availableWidth, 1400) / size.width
         case .customScale(let s): return s
         }
     }
@@ -216,6 +265,7 @@ public final class PageCanvasView: UIView {
                                      width: drawWidth, height: drawHeight)
         pageImageView.frame = pageContainer.bounds
         nightOverlay.frame = pageContainer.bounds
+        onViewportChange?()
     }
 
     private func applyOutlineStyle() {
@@ -226,4 +276,9 @@ public final class PageCanvasView: UIView {
         pageContainer.layer.shadowRadius = 14
         pageContainer.layer.shadowOffset = CGSize(width: 0, height: 6)
     }
+}
+
+
+extension PageCanvasView: UIScrollViewDelegate {
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) { onViewportChange?() }
 }

@@ -40,7 +40,7 @@ public final class RibbonActionButton: UIControl {
 
     private func build() {
         translatesAutoresizingMaskIntoConstraints = false
-        plate.layer.cornerRadius = 12
+        plate.layer.cornerRadius = 9
         plate.isUserInteractionEnabled = false
         plate.translatesAutoresizingMaskIntoConstraints = false
         addSubview(plate)
@@ -51,24 +51,24 @@ public final class RibbonActionButton: UIControl {
         plate.addSubview(iconView)
 
         label.text = item.title
-        label.font = .systemFont(ofSize: 20, weight: .bold)
+        label.font = .systemFont(ofSize: 15, weight: .semibold)
         label.textAlignment = .center
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
 
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 112),
-            heightAnchor.constraint(equalToConstant: 108),
-            plate.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            widthAnchor.constraint(equalToConstant: 86),
+            heightAnchor.constraint(equalToConstant: 76),
+            plate.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             plate.centerXAnchor.constraint(equalTo: centerXAnchor),
-            plate.widthAnchor.constraint(equalToConstant: 72),
-            plate.heightAnchor.constraint(equalToConstant: 72),
+            plate.widthAnchor.constraint(equalToConstant: 46),
+            plate.heightAnchor.constraint(equalToConstant: 46),
             iconView.centerXAnchor.constraint(equalTo: plate.centerXAnchor),
             iconView.centerYAnchor.constraint(equalTo: plate.centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 48),
-            iconView.heightAnchor.constraint(equalToConstant: 48),
-            label.topAnchor.constraint(equalTo: plate.bottomAnchor, constant: 6),
+            iconView.widthAnchor.constraint(equalToConstant: 30),
+            iconView.heightAnchor.constraint(equalToConstant: 30),
+            label.topAnchor.constraint(equalTo: plate.bottomAnchor, constant: 4),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2)
         ])
@@ -105,7 +105,7 @@ public final class RibbonActionButton: UIControl {
             plate.layer.shadowColor = UIColor.black.cgColor
             plate.layer.shadowOpacity = 0.5
             plate.layer.shadowRadius = 10
-            plate.layer.shadowOffset = CGSize(width: 0, height: 6)
+            plate.layer.shadowOffset = CGSize(width: 0, height: 3)
             return
         }
         plate.transform = .identity

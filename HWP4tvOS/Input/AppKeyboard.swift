@@ -25,7 +25,7 @@ enum HIDKey {
     static let keypadEnter = 88
     static let capsLock = 57, lang1 = 144, rightAlt = 230, leftAlt = 226
     static let s = 22, f = 9, g = 10, h = 11, f3 = 60
-    static let a = 4, d = 7, w = 26, zero = 39, nine = 38, minus = 45, equal = 46
+    static let a = 4, d = 7, w = 26, zero = 39, nine = 38, eight = 37, minus = 45, equal = 46
 }
 
 /// 앱 전체 키보드.
