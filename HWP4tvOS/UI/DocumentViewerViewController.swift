@@ -237,6 +237,7 @@ public final class DocumentViewerViewController: GCEventViewController {
                     let editor = DocumentEditor(session: opened)
                     editor.onUpdate = { [weak self] update in self?.apply(update) }
                     editor.onModeChange = { [weak self] in self?.updateStatus() }
+                    editor.onObjectsAtRisk = { [weak self] text, proceed in self?.askObjects(text, proceed) }
                     // 적중 판정 결과를 엔진 스레드에서 편집기로 바로 넘긴다(순서 보장).
                     caret.onEngineSelection = { [weak editor] selection in editor?.engineSelect(selection) }
                     self.editor = editor
@@ -302,6 +303,14 @@ public final class DocumentViewerViewController: GCEventViewController {
     /// 편집기 결과. 캐럿·선택을 얹고, 문서가 바뀌었으면 쪽을 다시 그린다.
     private func apply(_ update: DocumentEditor.Update) {
         if let error = update.error {
+            // 넘긴 쪽에 캐럿을 못 두었다 — 편집을 끝낸다. 남겨 두면 보이지 않는 앞 쪽에 글이 들어간다.
+            if update.op == "placePage" {
+                DiagLog.info(.edit, "no caret on page", detail: "page=\(page)")
+                endTextEditing()
+                editNote = "이 쪽에는 캐럿을 둘 글이 없습니다 — 다른 쪽에서 Enter"
+                updateStatus()
+                return
+            }
             let text = (error as? RhwpError).map { e -> String in
                 if case .engine(let code, let message, _) = e {
                     guard code == RhwpErrorCode.unsupported.rawValue else { return message }
@@ -478,7 +487,28 @@ public final class DocumentViewerViewController: GCEventViewController {
         present(alert, animated: true)
     }
 
+    /// 표·그림 등이 함께 지워질 때 묻는다.
+    private func askObjects(_ text: String, _ proceed: @escaping () -> Void) {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(title: "함께 지울까요?",
+                                      message: "지우려는 범위에 든 개체도 함께 지워집니다: \(text)\n(지운 뒤 Ctrl+Z 로 되돌릴 수 있습니다)",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "취소", style: .cancel))
+        alert.addAction(UIAlertAction(title: "함께 지우기", style: .destructive) { _ in
+            DiagLog.info(.input, "objects delete confirmed", detail: "count=1 what=\(text)")
+            proceed()
+        })
+        present(alert, animated: true)
+    }
+
+    /// F3 블록·F5 칸 블록 키 상태를 푼다. 엔진이 든 칸 범위는 두어 리본의 '합치기'가 그대로 되게 한다.
+    private func resetBlockKeys() {
+        blockStage = 0
+        cellBlockMode = false
+    }
+
     private func endTextEditing() {
+        resetBlockKeys()
         editor?.endEditing()              // 조합을 굳히고 세대를 올린다
         caretController?.clear()
         lastCaret = nil
@@ -681,6 +711,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     private func goToPage(_ p: UInt32) {
         let target = min(max(1, p), totalPages)
         guard target != page || canvas.currentPage == nil else { return }
+        resetBlockKeys()
         let editing = isTextEditing
         if editing { lastCaret = nil; lastSelectionRects = [] }
         load(page: target)
@@ -691,6 +722,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     public func mouseDown(atCanvasPoint point: CGPoint) {
         guard let documentPoint = canvas.documentPoint(from: point) else { return }
+        resetBlockKeys()
         editor?.pointerWillPlaceCaret()   // 조합 굳히기가 적중 판정보다 먼저 엔진 큐에 들어가게
         caretController?.beginDrag(page: page, documentPoint: documentPoint)
     }
@@ -753,7 +785,7 @@ extension DocumentViewerViewController: KeyCommandTarget {
     func handleKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
         if KeyboardProfile.isModifierCode(code), !KeyboardProfileStore.shared.isHangulToggle(code) { return true }
         // F10 — 한/글의 메뉴 열기. 리본을 펴고 접는다.
-        if code == HIDKey.f10, modifiers.isEmpty { pendingChord = nil; setRibbonMode(!ribbonMode); return true }
+        if code == HIDKey.f10, modifiers.isEmpty { pendingChord = nil; resetBlockKeys(); setRibbonMode(!ribbonMode); return true }
         if ribbonMode {
             // 리본에서는 방향·Return 을 기본 탐색(FocusDriver)에 맡긴다. 나가는 키만 받는다.
             switch code {
@@ -762,8 +794,11 @@ extension DocumentViewerViewController: KeyCommandTarget {
             default: return false
             }
         }
-        if let first = pendingChord { return finishChord(first, code: code) }
-        if handleHancomCommon(code: code, modifiers: modifiers) { return true }
+        if let first = pendingChord { return finishChord(first, code: code, modifiers: modifiers) }
+        if handleHancomCommon(code: code, modifiers: modifiers) {
+            if pendingChord == nil { resetBlockKeys() }
+            return true
+        }
         if isTextEditing, handleEditKey(code: code, modifiers: modifiers) { return true }
         let command = KeyboardProfileStore.shared.isShortcut(modifiers)
         // 쪽·스크롤 키는 수식키 없이 눌렀을 때만(⌘Space·⌥← 등 다른 조합을 쪽 넘김으로 먹지 않는다).
@@ -816,7 +851,7 @@ extension DocumentViewerViewController: KeyCommandTarget {
         case HIDKey.pageDown where alt:  goToPage(page + 1); return true
         case HIDKey.pageUp where command, HIDKey.pageDown where command:
             let end = code == HIDKey.pageDown
-            if isTextEditing { editor?.jumpToEdge(end: end, extend: shift) } else { goToPage(end ? totalPages : 1) }
+            if isTextEditing { editor?.jumpToEdge(end: end, extend: shift || blockStage > 0) } else { goToPage(end ? totalPages : 1) }
             return true
         case HIDKey.f6 where none, HIDKey.f7 where none, HIDKey.f8 where none, HIDKey.f9 where none:
             let names = [HIDKey.f6: "스타일", HIDKey.f7: "쪽 설정", HIDKey.f8: "맞춤법", HIDKey.f9: "한자 변환"]
@@ -855,13 +890,24 @@ extension DocumentViewerViewController: KeyCommandTarget {
     }
 
     /// 두 번 누르기(겹글쇠) 단축키의 둘째 키 — Ctrl+N,T 등.
-    private func finishChord(_ first: String, code: Int) -> Bool {
+    private func finishChord(_ first: String, code: Int, modifiers: UIKeyModifierFlags) -> Bool {
         pendingChord = nil
+        resetBlockKeys()
         editNote = nil
         let second = LatinKeyMap.latin(code: code, shift: false) ?? ""
         DiagLog.info(.input, "chord", detail: "first=\(first) second=\(second) code=\(code)")
         defer { updateStatus() }
         if code == HIDKey.escape { return true }
+        // Ctrl 을 누른 채 둘째 키를 치는 것은 받되(Ctrl+N, Ctrl+T), 겹글쇠에 없는 조합이면 새 단축키로 본다.
+        let known: [String: String] = ["n": "t", "k": "en", "q": "falid", "g": "pwql", "m": "krbdgycw"]
+        if !modifiers.isEmpty, modifiers != .shift, second.isEmpty || known[first]?.contains(second) != true {
+            return handleKey(code: code, modifiers: modifiers)
+        }
+        // 글을 바꾸는 겹글쇠는 캐럿이 보일 때만(보기 모드에서 숨은 옛 캐럿 자리에 적용되지 않게).
+        if !isTextEditing, first == "m" || (first == "k" && second == "n") {
+            editNote = "캐럿을 먼저 두십시오(Enter)"
+            return true
+        }
         switch (first, second) {
         case ("n", "t"): presentCreateTableMenu()
         case ("k", "e"): fillFieldAtCaret()
@@ -914,16 +960,26 @@ extension DocumentViewerViewController {
         }
 
         // F5 칸 블록 — 화살표로 늘리고 M 합치기 · S 나누기.
-        if code == HIDKey.f5, inCell { cellBlockMode.toggle(); editor.setCellBlock(cellBlockMode); return true }
+        if code == HIDKey.f5, inCell, modifiers.isEmpty {
+            cellBlockMode.toggle()
+            blockStage = 0
+            editor.setCellBlock(cellBlockMode)
+            return true
+        }
+        if cellBlockMode, !inCell { cellBlockMode = false }      // 표 밖으로 나갔다 — 방향키를 삼키지 않는다
         if cellBlockMode {
             let directions: [Int: DocumentEditor.CellDirection] = [HIDKey.up: .up, HIDKey.down: .down,
                                                                    HIDKey.left: .left, HIDKey.right: .right]
-            if let d = directions[code], modifiers.isEmpty || modifiers == .shift { editor.moveCell(d, block: true); return true }
+            let plain = modifiers.isEmpty || modifiers == .shift
+            if let d = directions[code], plain { editor.moveCell(d, block: true); return true }
             cellBlockMode = false
             if modifiers.isEmpty, letter == "m" { editor.table("merge"); return true }
             if modifiers.isEmpty, letter == "s" { editor.table("split"); return true }
             editor.setCellBlock(false)
-            if code == HIDKey.escape { return true }
+            // 글자·지우기 키는 블록만 푼다(칸 글이 뜻밖에 바뀌지 않게). 이동 키와 단축키는 그대로 처리한다.
+            let typing: Set<Int> = [HIDKey.escape, HIDKey.backspace, HIDKey.deleteForward, HIDKey.returnKey,
+                                    HIDKey.keypadEnter, HIDKey.space]
+            if plain, typing.contains(code) || !letter.isEmpty { return true }
         }
 
         // F3 블록 — 한 번: 이동키로 늘리기, 두 번: 낱말, 세 번: 문단, 네 번: 전체.
@@ -937,7 +993,8 @@ extension DocumentViewerViewController {
             }
             return true
         }
-        let moves: Set<Int> = [HIDKey.left, HIDKey.right, HIDKey.up, HIDKey.down, HIDKey.home, HIDKey.end]
+        let moves: Set<Int> = [HIDKey.left, HIDKey.right, HIDKey.up, HIDKey.down, HIDKey.home, HIDKey.end,
+                               HIDKey.pageUp, HIDKey.pageDown]
         let extend = shift || (blockStage > 0 && moves.contains(code))
         if !moves.contains(code), code != HIDKey.escape { blockStage = 0 }
 
@@ -1049,6 +1106,12 @@ extension DocumentViewerViewController {
         case HIDKey.down:  editor.move(.down, extend: extend); return true
         case HIDKey.home:  editor.move(.home, extend: extend); return true
         case HIDKey.end:   editor.move(.end, extend: extend); return true
+        case HIDKey.pageUp where extend:
+            if page > 1 { editor.extendToPage(page - 1) } else { editor.jumpToEdge(end: false, extend: true) }
+            return true
+        case HIDKey.pageDown where extend:
+            if page < totalPages { editor.extendToPage(page + 1) } else { editor.jumpToEdge(end: true, extend: true) }
+            return true
         default: break
         }
         // 글자 — 키 자리에서 읽는다(시스템 입력 언어가 한국어여도 같게).
@@ -1066,7 +1129,7 @@ extension DocumentViewerViewController {
     private func copyOrPasteFormat() {
         let hasSelection = !(caretController?.currentSelection?.isCaret ?? true)
         if hasSelection, editor?.copiedFormat != nil {
-            editor?.pasteFormat(char: true, para: false, hasSelection: true)
+            pasteFormat()                // 모두 · 글자만 · 문단만 고르기
         } else {
             copyFormat()
         }
@@ -1586,8 +1649,10 @@ extension DocumentViewerViewController {
             ("위 첨자 켜기/끄기", { $0.toggle(.superscript) }),
             ("아래 첨자 켜기/끄기", { $0.toggle(.subscriptText) }),
             ("음영 색…", { [weak self] _ in self?.presentShadeMenu() }),
-            ("자간 넓게 +5% (Alt+Shift+W)", { $0.stepLetterSpacing(5) }),
-            ("자간 좁게 −5% (Alt+Shift+N)", { $0.stepLetterSpacing(-5) }),
+            ("자간 넓게 +1% (Alt+Shift+W)", { $0.stepLetterSpacing(1) }),
+            ("자간 좁게 −1% (Alt+Shift+N)", { $0.stepLetterSpacing(-1) }),
+            ("자간 넓게 +5%", { $0.stepLetterSpacing(5) }),
+            ("자간 좁게 −5%", { $0.stepLetterSpacing(-5) }),
         ], message: "선택한 글에 적용합니다")
     }
 
