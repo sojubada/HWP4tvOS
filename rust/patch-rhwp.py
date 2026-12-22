@@ -298,12 +298,17 @@ pub(crate) fn render_page_pdf(
     let height_pt = size.height() as f64;
 
     // ③ PDF 바이트.
-    let pdf = svg2pdf::to_pdf(
-        &tree,
-        svg2pdf::ConversionOptions::default(),
-        svg2pdf::PageOptions::default(),
-    )
-    .map_err(|e| NativeHostError::InvalidArgument(format!("svg2pdf: {}", e)))?;
+    let pdf = match svg2pdf::to_pdf(&tree, svg2pdf::ConversionOptions::default(), svg2pdf::PageOptions::default()) {
+        Ok(pdf) => pdf,
+        // 못 읽는 그림 하나 때문에 쪽 전체가 비지 않게, 그림만 빼고 한 번 더 그린다(엔진 시험 indent_align_matrix).
+        Err(_) => {
+            let bare = svg.replace("<image", "<g").replace("</image>", "</g>");
+            let tree = svg2pdf::usvg::Tree::from_str(&bare, &options)
+                .map_err(|e| NativeHostError::InvalidArgument(format!("usvg parse: {}", e)))?;
+            svg2pdf::to_pdf(&tree, svg2pdf::ConversionOptions::default(), svg2pdf::PageOptions::default())
+                .map_err(|e| NativeHostError::InvalidArgument(format!("svg2pdf: {}", e)))?
+        }
+    };
 
     Ok((pdf, width_pt, height_pt))
 }
@@ -1327,6 +1332,8 @@ pub(crate) fn body_insert(
 pub(crate) fn body_candidates(core: &DocumentCore) -> Value {
     use rhwp_core::model::control::Control;
     let mut found = Vec::new();
+    // 본문이 표만으로 된 서식 — 글 문단이 없으면 표 문단에 편집기를 '세워만' 두고 칸을 고친다(editor.rs 의 parked).
+    let mut parked = Vec::new();
     'outer: for (si, section) in core.document().sections.iter().enumerate() {
         for (pi, paragraph) in section.paragraphs.iter().enumerate() {
             let plain = paragraph
@@ -1336,9 +1343,12 @@ pub(crate) fn body_candidates(core: &DocumentCore) -> Value {
             if plain {
                 found.push(serde_json::json!({ "section": si, "paragraph": pi }));
                 if found.len() >= 64 { break 'outer; }
+            } else if parked.len() < 8 {
+                parked.push(serde_json::json!({ "section": si, "paragraph": pi }));
             }
         }
     }
+    found.extend(parked);
     Value::Array(found)
 }
 
@@ -1598,6 +1608,36 @@ BODY_SPAN_NEW = """            // [HWP4tvOS 확장] 상류는 조판 부호(쪽 
 """
 
 
+PARK_OLD = """        if let Err(error) = Self::validate_selection(&session.core, &selection) {
+            return Err(Box::new((session, error)));
+        }
+"""
+
+PARK_NEW = """        // [HWP4tvOS 확장] 본문이 표만으로 된 서식은 글 문단이 없어 편집을 시작할 수 없었다. 문단 맨 앞 캐럿이면
+        // 개체가 든 문단이라도 시작만 허용한다(parked). 본문 편집은 매번 선택을 다시 검사하므로 거기서 거부된다.
+        let parked = selection.anchor == selection.focus
+            && selection.anchor.cell_path.is_empty()
+            && selection.anchor.scalar_offset == 0
+            && session.core.validate_native_text_position(&selection.anchor).is_ok();
+        if let Err(error) = Self::validate_selection(&session.core, &selection) {
+            if !parked {
+                return Err(Box::new((session, error)));
+            }
+        }
+"""
+
+
+def patch_begin_parked(path: pathlib.Path) -> list[str]:
+    """표만 있는 문서에서도 편집을 시작하게 한다(멱등)."""
+    text = path.read_text(encoding="utf-8")
+    if "let parked = selection.anchor" in text:
+        return ["editor.rs: 표만 있는 문서 편집 시작 이미 열림"]
+    if text.count(PARK_OLD) != 1:
+        raise PatchError("editor.rs 의 try_with_history_capacity 모양이 바뀌었습니다.")
+    path.write_text(text.replace(PARK_OLD, PARK_NEW, 1), encoding="utf-8")
+    return ["editor.rs: 표만 있는 문서 편집 시작 허용"]
+
+
 def patch_body_span(path: pathlib.Path) -> list[str]:
     """조판 부호가 든 문단의 글 편집을 연다(멱등)."""
     text = path.read_text(encoding="utf-8")
@@ -1751,6 +1791,7 @@ def main() -> int:
         (root / "bindings/Native/src/session.rs", patch_session_edit_requests),
         (root / "src/native_host/editor.rs", patch_editor_hook),
         (root / "src/native_host/editor.rs", patch_body_span),
+        (root / "src/native_host/editor.rs", patch_begin_parked),
         (root / "src/document_core/commands/bullet_create.rs", patch_core_numbering),
         (root / "rust-toolchain.toml", patch_toolchain),
         (root / "src/lib.rs", check_cli_not_in_lib),
