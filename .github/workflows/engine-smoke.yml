@@ -33,7 +33,7 @@ jobs:
           printf '\n#[cfg(test)]\nmod hwp4tvos_smoke;\n' >> vendor/rhwp/bindings/Native/src/lib.rs
           mkdir -p out
           export HWP4_SAMPLES="$PWD/vendor/rhwp/samples" HWP4_OUT="$PWD/out"
-          export HWP4_FONTS="$(dirname "$(find . -name 'NanumMyeongjo-Regular.ttf' | head -1)")"
+          export HWP4_FONTS="$PWD/Fonts"; ls -l Fonts; ls vendor/rhwp/samples | wc -l
           export CARGO_TARGET_DIR="$HOME/smoke-target" CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
           cargo +nightly test --release --manifest-path vendor/rhwp/bindings/Native/Cargo.toml --lib open_edit_save_reopen -- --nocapture 2>&1 | tee out/log.txt
       - uses: actions/upload-artifact@v4
