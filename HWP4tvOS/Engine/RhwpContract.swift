@@ -444,6 +444,28 @@ public struct RhwpPlace: Decodable, Sendable {
     public var position: RhwpTextPosition?
 }
 
+/// `hwp4RangeObjects` — 지우면 함께 없어지는 개체 수.
+public struct RhwpRangeObjects: Decodable, Sendable {
+    public var tables: UInt32
+    public var pictures: UInt32
+    public var shapes: UInt32
+    public var fields: UInt32
+    public var others: UInt32
+    /// "표 1개, 그림 2개" — 없으면 빈 글.
+    public var summary: String {
+        [("표", tables), ("그림", pictures), ("그리기 개체", shapes), ("누름틀·필드", fields), ("조판 부호", others)]
+            .filter { $0.1 > 0 }.map { "\($0.0) \($0.1)개" }.joined(separator: ", ")
+    }
+}
+
+/// `hwp4LineEdge` — 문단 안 오프셋. 자동으로 넘어간 줄의 end 는 다음 줄의 start 와 같다.
+public struct RhwpLineEdge: Decodable, Sendable {
+    public var start: UInt32
+    public var end: UInt32
+    public var line: UInt32
+    public var lineCount: UInt32
+}
+
 /// `hwp4ParagraphText` — 오프셋이 엔진과 같은 문단 글과 그 칸·구역의 문단 수.
 public struct RhwpParagraphText: Decodable, Sendable {
     public var text: String
