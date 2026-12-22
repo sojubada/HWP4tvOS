@@ -473,9 +473,15 @@ pub(crate) fn cell_info(core: &DocumentCore, position: &NativeTextPosition) -> R
     let count = core.get_cell_paragraph_count_native(s, pp, c, cell)?;
     // 칸 주소(줄·칸, 0부터)와 표의 칸 수 — 상태줄 칸 주소·Tab 칸 이동(4단계 6차).
     let table = table_at(core, s, pp, c)?;
-    let (row, col) = table.cells.get(cell).map(|x| (x.row, x.col)).unwrap_or((0, 0));
+    let (row, col, rs, cs) = table.cells.get(cell)
+        .map(|x| (x.row, x.col, x.row_span.max(1), x.col_span.max(1))).unwrap_or((0, 0, 1, 1));
+    let up = row.checked_sub(1).and_then(|r| cell_covering(table, r, col));
+    let left = col.checked_sub(1).and_then(|c| cell_covering(table, row, c));
+    let down = cell_covering(table, row + rs, col);
+    let right = cell_covering(table, row, col + cs);
     Ok(serde_json::json!({ "paragraphLength": length, "paragraphCount": count,
-                           "row": row, "col": col, "cellCount": table.cells.len() }))
+                           "row": row, "col": col, "cellCount": table.cells.len(),
+                           "up": up, "down": down, "left": left, "right": right }))
 }
 
 /// 칸 글 편집. kind: insert(text) · replace(count 글자를 지우고 text) · deleteBackward · deleteForward · split.
@@ -866,6 +872,16 @@ pub(crate) fn para_adjust(
         let json = match action {
             "props" => props.to_string(),
             "lineSpacing" => format!(r#"{{"lineSpacing":{},"lineSpacingType":"Percent"}}"#, value.clamp(50, 500)),
+            "lineSpacingStep" => {
+                // 비율(%) 줄 간격만 한 걸음씩. 고정값 등이면 160% 에서 시작한다.
+                let cur = ps.map(|p| p.line_spacing).filter(|v| (50..=500).contains(v)).unwrap_or(160);
+                format!(r#"{{"lineSpacing":{},"lineSpacingType":"Percent"}}"#, cur.saturating_add(value).clamp(50, 500))
+            }
+            "marginRight" => {
+                let cur = ps.map(|p| p.margin_right).unwrap_or(0);
+                let next = cur.saturating_add(value.saturating_mul(PARA_STEP_RAW));
+                format!(r#"{{"marginRight":{}}}"#, next.clamp(0, PARA_MAX_STEPS * PARA_STEP_RAW))
+            }
             "margin" => {
                 let cur = ps.map(|p| p.margin_left).unwrap_or(0);
                 let next = cur.saturating_add(value.saturating_mul(PARA_STEP_RAW));
@@ -1162,6 +1178,150 @@ pub(crate) fn para_properties_at(core: &DocumentCore, position: &NativeTextPosit
     parse_json(&raw, "paraProperties")
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// 키보드만으로 편집(2026-12-22) — 쪽 첫 자리·문서 처음/끝·개체 건너뛰기·문단 글·글자 그대로 넣기.
+// 상류 세션은 글자처럼 놓인 개체(그림·표·각주)가 든 문단에 캐럿을 두지 못한다. 방향키가 거기서 막히지 않게
+// 그 문단을 건너뛰거나, 표면 칸 안으로 들어간다.
+// ─────────────────────────────────────────────────────────────────────────
+
+fn body_position(section: usize, paragraph: usize, offset: usize) -> NativeTextPosition {
+    NativeTextPosition {
+        section: section as u32,
+        paragraph: paragraph as u32,
+        scalar_offset: offset as u32,
+        cell_path: Vec::new(),
+    }
+}
+
+/// 문단 하나에서 캐럿을 둘 자리. 글 문단이면 처음(forward)·끝, 표만 있으면 첫·마지막 칸, 둘 다 아니면 None.
+fn paragraph_stop(core: &DocumentCore, s: usize, p: usize, forward: bool) -> Option<NativeTextPosition> {
+    use rhwp_core::model::control::Control;
+    let para = core.document().sections.get(s)?.paragraphs.get(p)?;
+    let table = para.controls.iter().enumerate().find_map(|(ci, c)| match c {
+        Control::Table(t) if !t.cells.is_empty() => Some((ci, t)),
+        _ => None,
+    });
+    let length = para.text.chars().count();
+    let at = body_position(s, p, if forward { 0 } else { length });
+    if (length > 0 || table.is_none()) && core.check_native_interaction_support(&at).is_ok() {
+        return Some(at);
+    }
+    let (ci, t) = table?;
+    let cell = if forward { 0 } else { t.cells.len() - 1 };
+    let mut q = table_caret(s, p, ci, cell);
+    if !forward {
+        let last = t.cells[cell].paragraphs.len().saturating_sub(1);
+        q = cell_position(&q, last, t.cells[cell].paragraphs.get(last).map(|x| x.text.chars().count()).unwrap_or(0));
+    }
+    core.check_native_interaction_support(&q).ok().map(|_| q)
+}
+
+/// 지금 문단 다음(앞) 문단부터 캐럿을 둘 수 있는 첫 자리. 구역도 넘는다.
+pub(crate) fn navigate(core: &DocumentCore, from: &NativeTextPosition, forward: bool) -> Option<NativeTextPosition> {
+    let sections = &core.document().sections;
+    let (mut s, mut p) = (from.section as usize, from.paragraph as usize);
+    loop {
+        if forward {
+            p += 1;
+            while p >= sections.get(s)?.paragraphs.len() {
+                s += 1;
+                p = 0;
+                if s >= sections.len() { return None; }
+            }
+        } else {
+            while p == 0 {
+                if s == 0 { return None; }
+                s -= 1;
+                p = sections.get(s)?.paragraphs.len();
+            }
+            p -= 1;
+        }
+        if let Some(found) = paragraph_stop(core, s, p, forward) {
+            return Some(found);
+        }
+    }
+}
+
+/// 문서 처음·끝에서 캐럿을 둘 수 있는 자리.
+pub(crate) fn doc_edge(core: &DocumentCore, end: bool) -> Option<NativeTextPosition> {
+    let sections = &core.document().sections;
+    let (s, p) = if end {
+        let s = sections.len().checked_sub(1)?;
+        (s, sections[s].paragraphs.len().checked_sub(1)?)
+    } else {
+        (0, 0)
+    };
+    paragraph_stop(core, s, p, !end).or_else(|| navigate(core, &body_position(s, p, 0), !end))
+}
+
+/// 그 쪽(0부터)에서 시작하는 첫 자리. 캐럿 자리의 쪽은 문단 차례대로 커지므로 이분 탐색한다.
+pub(crate) fn page_start(core: &DocumentCore, page: u32) -> Option<NativeTextPosition> {
+    let mut stops: Vec<(usize, usize)> = Vec::new();
+    for (s, section) in core.document().sections.iter().enumerate() {
+        stops.extend((0..section.paragraphs.len()).map(|p| (s, p)));
+    }
+    // 자리를 못 두는 문단은 뒤쪽 첫 자리로 대신한다.
+    let locate = |mut i: usize| -> Option<(NativeTextPosition, u32)> {
+        while let Some((s, p)) = stops.get(i).copied() {
+            if let Some(at) = paragraph_stop(core, s, p, true) {
+                if let Ok(rect) = core.native_caret_rect(&at) {
+                    return Some((at, rect.page));
+                }
+            }
+            i += 1;
+        }
+        None
+    };
+    let (mut lo, mut hi) = (0usize, stops.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        match locate(mid) {
+            Some((_, at_page)) if at_page < page => lo = mid + 1,
+            _ => hi = mid,
+        }
+    }
+    locate(lo).filter(|(_, at_page)| *at_page == page).map(|(at, _)| at)
+}
+
+/// 문단 글(오프셋이 엔진과 같게 조판 문자는 빈칸으로)과 그 칸·구역의 문단 수. 낱말·문단 이동용.
+pub(crate) fn paragraph_text(core: &DocumentCore, position: &NativeTextPosition) -> Result<Value, NativeHostError> {
+    let (text, count) = if position.cell_path.is_empty() {
+        let section = core.document().sections.get(position.section as usize)
+            .ok_or_else(|| NativeHostError::InvalidArgument("section out of range".into()))?;
+        let para = section.paragraphs.get(position.paragraph as usize)
+            .ok_or_else(|| NativeHostError::InvalidArgument("paragraph out of range".into()))?;
+        (&para.text, section.paragraphs.len())
+    } else {
+        let (s, pp, c, cell, cp, _) = cell_target(position)?;
+        let cell = table_at(core, s, pp, c)?.cells.get(cell)
+            .ok_or_else(|| NativeHostError::InvalidArgument("cell out of range".into()))?;
+        let para = cell.paragraphs.get(cp)
+            .ok_or_else(|| NativeHostError::InvalidArgument("cell paragraph out of range".into()))?;
+        (&para.text, cell.paragraphs.len())
+    };
+    let clean: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    Ok(serde_json::json!({ "text": clean, "paragraphCount": count }))
+}
+
+/// 본문에 글자를 그대로 넣는다 — 탭·강제 줄 나눔처럼 세션 입력(validate_text)이 받지 않는 글자용.
+pub(crate) fn body_insert(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    position: &NativeTextPosition,
+    text: &str,
+) -> Result<(NativeEditOutcome, NativeTextPosition), NativeHostError> {
+    if !position.cell_path.is_empty() {
+        return Err(NativeHostError::InvalidArgument("body position expected".into()));
+    }
+    let (s, p, off) = (position.section as usize, position.paragraph as usize, position.scalar_offset as usize);
+    let owned = text.to_string();
+    let outcome = editor.hwp4tvos_core_transaction(expected_revision, false, move |core| {
+        core.insert_text_native(s, p, off, &owned)?;
+        Ok(())
+    })?;
+    Ok((outcome, body_position(s, p, off + text.chars().count())))
+}
+
 /// 조판 부호가 없는 본문 문단(편집기에 들어갈 수 있는 자리) — 표 칸만 누른 문서에서 beginEdit 자리를 찾는다.
 /// 상류 check_body_text_span 과 같은 규칙(SectionDef·ColumnDef 만 허용). 최대 64곳.
 pub(crate) fn body_candidates(core: &DocumentCore) -> Value {
@@ -1416,6 +1576,42 @@ def patch_core_numbering(path: pathlib.Path) -> list[str]:
     return ["bullet_create.rs: 번호 형식 만들기 창구 추가"]
 
 
+BODY_SPAN_OLD = """            if paragraph.controls.iter().any(|control| {
+                // Blank documents carry these section/column definitions; core
+                // text editing preserves them. Other controls (including fields,
+                // bookmarks, headers and unknown controls) are not plain text.
+                !matches!(control, Control::SectionDef(_) | Control::ColumnDef(_))
+            }) {
+"""
+
+BODY_SPAN_NEW = """            // [HWP4tvOS 확장] 상류는 조판 부호(쪽 번호·머리말·책갈피·누름틀·떠 있는 표·그림)가 하나라도 든
+            // 문단의 글 편집을 모두 거부했다. 코어의 글 넣기·지우기·나누기·합치기는 부호 자리를 지키고 지울 수
+            // 없는 경계는 스스로 거절하며, 편집마다 스냅숏으로 되돌린다. 그래서 처음·끝 문단은 허용하고,
+            // 통째로 사라지는 가운데 문단에 문서 구조 부호가 있을 때만 거부한다.
+            let index = hwp4tvos_index;
+            hwp4tvos_index += 1;
+            if index != 0 && index != (end.paragraph - start.paragraph) as usize
+                && paragraph.controls.iter().any(|control| {
+                matches!(control, Control::SectionDef(_) | Control::ColumnDef(_) | Control::Header(_)
+                    | Control::Footer(_) | Control::PageNumberPos(_) | Control::NewNumber(_))
+            }) {
+"""
+
+
+def patch_body_span(path: pathlib.Path) -> list[str]:
+    """조판 부호가 든 문단의 글 편집을 연다(멱등)."""
+    text = path.read_text(encoding="utf-8")
+    if "hwp4tvos_index" in text:
+        return ["editor.rs: 조판 부호 문단 편집 이미 열림"]
+    head = "        let (start, end) = Self::ordered(selection);\n        for paragraph in &core.document().sections[start.section as usize].paragraphs\n"
+    if text.count(BODY_SPAN_OLD) != 1 or text.count(head) != 1:
+        raise PatchError("editor.rs 의 check_body_text_span 모양이 바뀌었습니다.")
+    text = text.replace(head, head.replace("        for ", "        let mut hwp4tvos_index = 0usize;\n        for ", 1), 1)
+    text = text.replace(BODY_SPAN_OLD, BODY_SPAN_NEW, 1)
+    path.write_text(text, encoding="utf-8")
+    return ["editor.rs: 조판 부호 문단 편집 허용"]
+
+
 def patch_editor_hook(path: pathlib.Path) -> list[str]:
     """NativeEditor 에 hwp4tvos_transaction 공개 창구를 더한다(멱등)."""
     text = path.read_text(encoding="utf-8")
@@ -1474,6 +1670,11 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "    Hwp4RangeText { anchor: NativeTextPosition, focus: NativeTextPosition },\n"
         "    Hwp4PlainText {},\n"
         "    Hwp4ParaPropertiesAt { position: NativeTextPosition },\n"
+        "    Hwp4Navigate { position: NativeTextPosition, forward: bool },\n"
+        "    Hwp4DocEdge { end: bool },\n"
+        "    Hwp4PageStart { page: u32 },\n"
+        "    Hwp4ParagraphText { position: NativeTextPosition },\n"
+        "    Hwp4BodyInsert { position: NativeTextPosition, text: String, expected_revision: u64 },\n"
     )
     text = text.replace(enum_anchor, enum_anchor + variants, 1)
 
@@ -1517,6 +1718,14 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "                Request::Hwp4RangeText { anchor, focus } => Ok(json!({\"ok\":true,\"text\":crate::hwp4tvos_ext::range_text(session.document(), &anchor, &focus)?})),\n"
         "                Request::Hwp4PlainText {} => Ok(json!({\"ok\":true,\"text\":crate::hwp4tvos_ext::plain_text(session.document())})),\n"
         "                Request::Hwp4ParaPropertiesAt { position } => Ok(json!({\"ok\":true,\"properties\":crate::hwp4tvos_ext::para_properties_at(session.document(), &position)?})),\n"
+        "                Request::Hwp4Navigate { position, forward } => Ok(json!({\"ok\":true,\"place\":{\"position\":crate::hwp4tvos_ext::navigate(session.document(), &position, forward)}})),\n"
+        "                Request::Hwp4DocEdge { end } => Ok(json!({\"ok\":true,\"place\":{\"position\":crate::hwp4tvos_ext::doc_edge(session.document(), end)}})),\n"
+        "                Request::Hwp4PageStart { page } => Ok(json!({\"ok\":true,\"place\":{\"position\":crate::hwp4tvos_ext::page_start(session.document(), page)}})),\n"
+        "                Request::Hwp4ParagraphText { position } => Ok(json!({\"ok\":true,\"info\":crate::hwp4tvos_ext::paragraph_text(session.document(), &position)?})),\n"
+        "                Request::Hwp4BodyInsert { position, text, expected_revision } => {\n"
+        "                    let (outcome, caret) = crate::hwp4tvos_ext::body_insert(record.editor_mut()?, expected_revision, &position, &text)?;\n"
+        "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"position\":caret}))\n"
+        "                }\n"
     )
     text = text.replace(arm_anchor, arms + arm_anchor, 1)
     path.write_text(text, encoding="utf-8")
@@ -1541,6 +1750,7 @@ def main() -> int:
         (root / "bindings/Native/src/session.rs", patch_session_request),
         (root / "bindings/Native/src/session.rs", patch_session_edit_requests),
         (root / "src/native_host/editor.rs", patch_editor_hook),
+        (root / "src/native_host/editor.rs", patch_body_span),
         (root / "src/document_core/commands/bullet_create.rs", patch_core_numbering),
         (root / "rust-toolchain.toml", patch_toolchain),
         (root / "src/lib.rs", check_cli_not_in_lib),
