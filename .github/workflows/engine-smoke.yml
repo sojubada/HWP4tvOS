@@ -35,7 +35,7 @@ jobs:
           export HWP4_SAMPLES="$PWD/vendor/rhwp/samples" HWP4_OUT="$PWD/out"
           export HWP4_FONTS="$(dirname "$(find . -name 'NanumMyeongjo-Regular.ttf' | head -1)")"
           export CARGO_TARGET_DIR="$HOME/smoke-target" CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
-          cargo +nightly test --release --manifest-path vendor/rhwp/bindings/Native/Cargo.toml open_edit_save_reopen -- --nocapture 2>&1 | tee out/log.txt
+          cargo +nightly test --release --manifest-path vendor/rhwp/bindings/Native/Cargo.toml --lib open_edit_save_reopen -- --nocapture 2>&1 | tee out/log.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

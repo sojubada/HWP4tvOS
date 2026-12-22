@@ -24,7 +24,8 @@ enum HIDKey {
     static let right = 79, left = 80, down = 81, up = 82
     static let keypadEnter = 88
     static let capsLock = 57, lang1 = 144, rightAlt = 230, leftAlt = 226
-    static let s = 22, f = 9, g = 10, h = 11, f3 = 60
+    static let s = 22, f = 9, g = 10, h = 11
+    static let f1 = 58, f2 = 59, f3 = 60, f4 = 61, f5 = 62, f6 = 63, f7 = 64, f8 = 65, f9 = 66, f10 = 67, insert = 73
     static let a = 4, d = 7, w = 26, zero = 39, nine = 38, eight = 37, minus = 45, equal = 46
 }
 

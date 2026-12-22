@@ -432,6 +432,22 @@ public struct RhwpCellInfo: Decodable, Sendable {
     public var row: UInt32?
     public var col: UInt32?
     public var cellCount: UInt32?
+    /// 이웃 칸 번호(없으면 nil) — 키보드 칸 이동.
+    public var up: UInt32?
+    public var down: UInt32?
+    public var left: UInt32?
+    public var right: UInt32?
+}
+
+/// `hwp4Navigate`·`hwp4DocEdge`·`hwp4PageStart` — 자리가 없으면 position 이 null.
+public struct RhwpPlace: Decodable, Sendable {
+    public var position: RhwpTextPosition?
+}
+
+/// `hwp4ParagraphText` — 오프셋이 엔진과 같은 문단 글과 그 칸·구역의 문단 수.
+public struct RhwpParagraphText: Decodable, Sendable {
+    public var text: String
+    public var paragraphCount: UInt32
 }
 
 /// `hwp4CellEdit` — 바뀐 것이 없으면 outcome 이 null 이고 position 은 그대로.

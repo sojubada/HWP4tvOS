@@ -26,6 +26,11 @@ public final class DocumentViewerViewController: GCEventViewController {
     private var revealCaretPending = false
     /// 마지막 사용자 저장 뒤 문서가 바뀌었는가 — Esc·닫기 때 확인.
     private var dirtySinceSave = false
+    /// 겹글쇠(Ctrl+N,T 등)의 첫 키를 눌러 둔 상태.
+    private var pendingChord: String?
+    /// F3 을 누른 횟수(0 = 블록 아님) · F5 칸 블록 중인가.
+    private var blockStage = 0
+    private var cellBlockMode = false
     private var lastSelectionRects: [RhwpSelectionRect] = []
     private var editNote: String?
     /// 화면에 그려져 있는 쪽. 쪽을 바꾼 뒤 새 그림이 오기 전에는 nil — 그동안 캐럿을 얹지 않는다.
@@ -243,6 +248,8 @@ public final class DocumentViewerViewController: GCEventViewController {
                 let remembered = ViewMemory.page(for: self.fileURL).map { min(max(1, $0), self.totalPages) } ?? 1
                 self.page = remembered
                 self.load(page: remembered)
+                // 열자마자 캐럿을 둔다 — 마우스 없이 키보드로 바로 편집한다(2026-12-22).
+                self.editor?.placeCaret(page: remembered)
                 if self.editor != nil { self.startAutosave() }
                 self.offerAutosaveRestore()
             }
@@ -303,7 +310,7 @@ public final class DocumentViewerViewController: GCEventViewController {
                         return message
                     }
                     return message.contains("nested") ? "편집 불가(표 안의 표는 아직 안 됨)"
-                                                      : "편집 불가(개체·조판 부호가 있는 문단 — 다음 묶음)"
+                                                      : "이 자리는 고칠 수 없습니다(글자처럼 놓인 그림·각주가 든 문단)"
                 }
                 return e.localizedDescription
             } ?? error.localizedDescription
@@ -430,7 +437,9 @@ public final class DocumentViewerViewController: GCEventViewController {
     private func escapeInEditing() {
         guard let editor else { endTextEditing(); return }
         let hasSelection = caretController?.currentSelection.map { $0.anchor != $0.focus } ?? false
-        let step = editor.isComposing ? 1 : (hasSelection ? 2 : 3)
+        let step = editor.isComposing ? 1 : (hasSelection || blockStage > 0 ? 2 : 3)
+        blockStage = 0
+        editNote = nil
         DiagLog.info(.input, "escape", detail: "context=edit step=\(step)")
         switch step {
         case 1: editor.cancelComposition()
@@ -488,8 +497,8 @@ public final class DocumentViewerViewController: GCEventViewController {
             case "FL-14":
                 self.requestClose()
             case "FL-01", "FL-02":
-                // 열기·최근 문서 — 문서를 닫고 연 자리(기기 안 목록·NAS 목록)로 돌아간다. 고른 문서가 바로 열린다.
-                self.dismiss(animated: true)
+                // 열기·최근 문서 — 문서를 닫고 연 자리(기기 안 목록·NAS 목록)로 돌아간다(저장 안 한 편집은 묻는다).
+                self.requestClose()
             case "AP-01":
                 self.present(UINavigationController(rootViewController: DiagScreenViewController()), animated: true)
             case "TL-01":
@@ -570,6 +579,7 @@ public final class DocumentViewerViewController: GCEventViewController {
         ribbon.refresh(context: RibbonContext(
             isReadOnlyDocument: documentFormat.isPermanentlyReadOnly,
             hasTextSelection: selected,
+            isInTable: caretInCell,
             isEditing: isEngineEditing || isTextEditing),
                        activeToggleActionIDs: activeToggleActionIDs)
     }
@@ -596,8 +606,9 @@ public final class DocumentViewerViewController: GCEventViewController {
         } else if isTextEditing, let editor {
             line += " · [편집 \(editor.koreanMode ? "한" : "영")] Esc=" + (editor.isComposing ? "입력 취소"
                 : (caretController?.currentSelection.map { $0.anchor != $0.focus } == true ? "선택 풀기" : "편집 끝"))
+                + " · F10(⇧Tab)=리본 · F1=단축키"
         } else {
-            line += " · [보기] 클릭=편집 · Tab=리본 · Esc=" + (canvas.fitMode.isCustom ? "맞춤 되돌리기" : "닫기")
+            line += " · [보기] Enter=편집 · Tab=리본 · F1=단축키 · Esc=" + (canvas.fitMode.isCustom ? "맞춤 되돌리기" : "닫기")
         }
         statusLabel.text = line
         readOnlyLabel.text = documentFormat.readOnlyBannerText
@@ -654,7 +665,7 @@ public final class DocumentViewerViewController: GCEventViewController {
         case .rightArrow: goToPage(page + 1)
         case .upArrow:    canvas.scrollBy(dx: 0, dy: -160)
         case .downArrow:  canvas.scrollBy(dx: 0, dy: 160)
-        case .menu:       dismiss(animated: true)
+        case .menu:       requestClose()
         case .select, .playPause: setRibbonMode(true)   // 문서에서 누르면 리본으로
         default: break
         }
@@ -670,7 +681,10 @@ public final class DocumentViewerViewController: GCEventViewController {
     private func goToPage(_ p: UInt32) {
         let target = min(max(1, p), totalPages)
         guard target != page || canvas.currentPage == nil else { return }
+        let editing = isTextEditing
+        if editing { lastCaret = nil; lastSelectionRects = [] }
         load(page: target)
+        if editing { editor?.placeCaret(page: target) }      // 캐럿도 새 쪽으로(옛 쪽에서 글이 들어가지 않게)
     }
 
     // MARK: - 마우스 (X1 중계기)
@@ -737,17 +751,21 @@ public final class DocumentViewerViewController: GCEventViewController {
 
 extension DocumentViewerViewController: KeyCommandTarget {
     func handleKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
-        let command = KeyboardProfileStore.shared.isShortcut(modifiers)
+        if KeyboardProfile.isModifierCode(code), !KeyboardProfileStore.shared.isHangulToggle(code) { return true }
+        // F10 — 한/글의 메뉴 열기. 리본을 펴고 접는다.
+        if code == HIDKey.f10, modifiers.isEmpty { pendingChord = nil; setRibbonMode(!ribbonMode); return true }
         if ribbonMode {
             // 리본에서는 방향·Return 을 기본 탐색(FocusDriver)에 맡긴다. 나가는 키만 받는다.
             switch code {
-            // Tab 은 문서↔리본 전환 키(문서 모드의 Tab = 리본으로)와 짝이다. 리본 안 이동은 방향키.
             case HIDKey.escape: setRibbonMode(false); return true
             case HIDKey.tab where modifiers.isEmpty: setRibbonMode(false); return true
             default: return false
             }
         }
+        if let first = pendingChord { return finishChord(first, code: code) }
+        if handleHancomCommon(code: code, modifiers: modifiers) { return true }
         if isTextEditing, handleEditKey(code: code, modifiers: modifiers) { return true }
+        let command = KeyboardProfileStore.shared.isShortcut(modifiers)
         // 쪽·스크롤 키는 수식키 없이 눌렀을 때만(⌘Space·⌥← 등 다른 조합을 쪽 넘김으로 먹지 않는다).
         let plain = modifiers.isEmpty
         switch code {
@@ -759,6 +777,8 @@ extension DocumentViewerViewController: KeyCommandTarget {
         case HIDKey.pageDown where plain, HIDKey.space where plain: goToPage(page + 1)
         case HIDKey.home where plain:     goToPage(1)
         case HIDKey.end where plain:      goToPage(totalPages)
+        case HIDKey.returnKey where plain, HIDKey.keypadEnter where plain:
+            editor?.placeCaret(page: page)          // 보기 → 편집(지금 쪽 첫 자리)
         case HIDKey.tab where plain:      setRibbonMode(true)
         case HIDKey.escape:               escapeInView()
         case HIDKey.equal where command:  canvas.stepZoom(delta: 0.25)
@@ -770,12 +790,7 @@ extension DocumentViewerViewController: KeyCommandTarget {
             canvas.setNightMode(!canvas.isNightMode)
             toggle("VW-06", on: canvas.isNightMode)
             refreshRibbon()
-        case HIDKey.w where command:      dismiss(animated: true)
-        case HIDKey.s where command:      saveDocument()
-        case HIDKey.f where command:      presentFindDialog(replace: false)
-        case HIDKey.h where command:      presentFindDialog(replace: true)
-        case HIDKey.g where command, HIDKey.f3:
-            findNext(forward: !modifiers.contains(.shift))
+        case HIDKey.w where command:      requestClose()
         default:
             // 문서 모드에서 처리하지 않은 키는 삼킨다 — 넘기면 기본 탐색이 포커스된 리본 단추(문서 닫기 등)를
             // 눌러 버린다(Gemini 높음, 원문 확인).
@@ -783,12 +798,101 @@ extension DocumentViewerViewController: KeyCommandTarget {
         }
         return true
     }
+
+    /// 보기·편집 어디서나 같은 한/글 단축키(파일·찾기·쪽 이동·두 번 누르기의 첫 키).
+    private func handleHancomCommon(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
+        let command = KeyboardProfileStore.shared.isShortcut(modifiers)
+        let alt = modifiers.contains(.alternate) && !command
+        let shift = modifiers.contains(.shift)
+        let none = modifiers.isEmpty
+        let letter = LatinKeyMap.latin(code: code, shift: false) ?? ""
+        switch code {
+        case HIDKey.f1 where none:       present(ShortcutHelpViewController(), animated: true); return true
+        case HIDKey.f2 where none:       presentFindDialog(replace: false); return true
+        case HIDKey.f2 where command:    presentFindDialog(replace: true); return true
+        case HIDKey.f3 where alt:        requestClose(); return true
+        case HIDKey.f4 where command:    requestClose(); return true
+        case HIDKey.pageUp where alt:    goToPage(page == 1 ? 1 : page - 1); return true
+        case HIDKey.pageDown where alt:  goToPage(page + 1); return true
+        case HIDKey.pageUp where command, HIDKey.pageDown where command:
+            let end = code == HIDKey.pageDown
+            if isTextEditing { editor?.jumpToEdge(end: end, extend: shift) } else { goToPage(end ? totalPages : 1) }
+            return true
+        case HIDKey.f6 where none, HIDKey.f7 where none, HIDKey.f8 where none, HIDKey.f9 where none:
+            let names = [HIDKey.f6: "스타일", HIDKey.f7: "쪽 설정", HIDKey.f8: "맞춤법", HIDKey.f9: "한자 변환"]
+            notYet(names[code] ?? "기능")
+            return true
+        default: break
+        }
+        if alt && !shift {
+            switch letter {
+            case "s": saveDocument(); return true
+            case "v": presentSaveMenu(); return true
+            case "o", "x": requestClose(); return true
+            case "p": presentExportMenu(); return true
+            case "g": presentGoTo(); return true
+            case "n": notYet("새 문서"); return true
+            default: break
+            }
+        }
+        if command && !modifiers.contains(.alternate) {
+            switch (letter, shift) {
+            case ("s", false): saveDocument(); return true
+            case ("s", true): presentSaveMenu(); return true
+            case ("p", false): presentExportMenu(); return true
+            case ("f", false): presentFindDialog(replace: false); return true
+            case ("h", false): presentFindDialog(replace: true); return true
+            case ("l", false): findNext(forward: true); return true
+            case ("n", false), ("k", false), ("q", false), ("g", false), ("m", false):
+                pendingChord = letter
+                editNote = "Ctrl+\(letter.uppercased()), … 다음 키를 누르십시오(Esc=취소)"
+                updateStatus()
+                return true
+            default: break
+            }
+        }
+        return false
+    }
+
+    /// 두 번 누르기(겹글쇠) 단축키의 둘째 키 — Ctrl+N,T 등.
+    private func finishChord(_ first: String, code: Int) -> Bool {
+        pendingChord = nil
+        editNote = nil
+        let second = LatinKeyMap.latin(code: code, shift: false) ?? ""
+        DiagLog.info(.input, "chord", detail: "first=\(first) second=\(second) code=\(code)")
+        defer { updateStatus() }
+        if code == HIDKey.escape { return true }
+        switch (first, second) {
+        case ("n", "t"): presentCreateTableMenu()
+        case ("k", "e"): fillFieldAtCaret()
+        case ("k", "n"): editor?.toggleNumbering()
+        case ("q", "f"): presentFindDialog(replace: false)
+        case ("q", "a"): presentFindDialog(replace: true)
+        case ("q", "l"): findNext(forward: false)
+        case ("q", "i"), ("q", "d"): presentDocumentInfo()
+        case ("g", "p"): canvas.setFitMode(.fitPage)
+        case ("g", "w"): canvas.setFitMode(.fitWidth)
+        case ("g", "q"): canvas.setFitMode(.customScale(1))
+        case ("g", "l"): canvas.setPageOutline(!canvas.showPageOutline)
+        case ("m", _):
+            let colors = ["k": "#000000", "r": "#FF0000", "b": "#0000FF", "d": "#800080", "g": "#008000",
+                          "y": "#FFFF00", "c": "#00FFFF", "w": "#FFFFFF"]
+            if let hex = colors[second] { editor?.setTextColor(hex) } else { notYet("Ctrl+M, \(second.uppercased())") }
+        default: notYet("Ctrl+\(first.uppercased()), \(second.uppercased())")
+        }
+        return true
+    }
+
+    private func notYet(_ name: String) {
+        editNote = "\(name) — 아직 없는 기능입니다(F1=단축키 도움말)"
+        updateStatus()
+    }
 }
 
-// MARK: - 글 고치기 키 (3단계)
+// MARK: - 글 고치기 키 (한/글 단축키)
 
 extension DocumentViewerViewController {
-    /// 캐럿이 있을 때의 키. 처리했으면 true. 쪽 넘김(PgUp/PgDn)·리본(Tab)·확대(⌘=)는 아래 공통 처리로 넘긴다.
+    /// 캐럿이 있을 때의 키. 처리했으면 true. 확대(Ctrl+=) 등은 아래 공통 처리로 넘긴다.
     fileprivate func handleEditKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
         guard let editor else { return false }
         let profile = KeyboardProfileStore.shared
@@ -797,77 +901,216 @@ extension DocumentViewerViewController {
         let control = modifiers.contains(.control)
         let option = modifiers.contains(.alternate)
         let shift = modifiers.contains(.shift)
+        let letter = LatinKeyMap.latin(code: code, shift: false) ?? ""
+        let inCell = caretInCell
 
-        // 한/영: 설정에서 기억한 한/영 키(+LANG1), ⌃Space. 수식키로 오는 한/영은 AppKeyboard 가 LANG1 로 준다.
+        // 한/영: 설정에서 기억한 한/영 키(+LANG1), ⌃Space, Shift+Space(한/글). 수식키로 오는 한/영은 AppKeyboard 가 LANG1 로 준다.
         // ⌃Space 는 단축키 판정(command)과 상관없이 날 수식키로 본다 — Ctrl 이 단축키인 키보드에서도 되게(Gemini 높음).
         if profile.isHangulToggle(code)
-            || (code == HIDKey.space && control && !modifiers.contains(.command)) {
+            || (code == HIDKey.space && control && !modifiers.contains(.command))
+            || (code == HIDKey.space && modifiers == .shift) {
             editor.toggleKorean()
             return true
         }
-        if command {
-            switch LatinKeyMap.latin(code: code, shift: false) ?? "" {
-            case "l" where shift: editor.align("left"); return true
-            case "c" where shift: editor.align("center"); return true
-            case "r" where shift: editor.align("right"); return true
-            case "j" where shift: editor.align("justify"); return true
-            case "z": shift ? editor.redo() : editor.undo(); return true
-            case "y": editor.redo(); return true
-            case "a": editor.selectAll(); return true
-            case "c": editor.copy(); return true
-            case "x": editor.cut(); return true
-            case "v": editor.paste(); return true
-            case "b": editor.toggle(.bold); return true
-            case "i": editor.toggle(.italic); return true
-            case "u": editor.toggle(.underline); return true
-            case "]": editor.stepFontSize(1); return true
-            case "[": editor.stepFontSize(-1); return true
-            default: break
-            }
+
+        // F5 칸 블록 — 화살표로 늘리고 M 합치기 · S 나누기.
+        if code == HIDKey.f5, inCell { cellBlockMode.toggle(); editor.setCellBlock(cellBlockMode); return true }
+        if cellBlockMode {
+            let directions: [Int: DocumentEditor.CellDirection] = [HIDKey.up: .up, HIDKey.down: .down,
+                                                                   HIDKey.left: .left, HIDKey.right: .right]
+            if let d = directions[code], modifiers.isEmpty || modifiers == .shift { editor.moveCell(d, block: true); return true }
+            cellBlockMode = false
+            if modifiers.isEmpty, letter == "m" { editor.table("merge"); return true }
+            if modifiers.isEmpty, letter == "s" { editor.table("split"); return true }
+            editor.setCellBlock(false)
+            if code == HIDKey.escape { return true }
         }
-        // 4단계 6차 — 원장 단축키: ⌥⇧] · ⌥⇧[ 자간(CH-13), ⌥C · ⌥V 모양 복사·붙이기(ED-19), ⌘↩ 쪽 나누기(PG-12),
-        // 표 칸 안 Tab · ⇧Tab 칸 이동(TB-03).
+
+        // F3 블록 — 한 번: 이동키로 늘리기, 두 번: 낱말, 세 번: 문단, 네 번: 전체.
+        if code == HIDKey.f3, modifiers.isEmpty {
+            blockStage += 1
+            switch blockStage {
+            case 1: editNote = "블록 — 이동키로 늘리십시오(F3 한 번 더: 낱말, 문단, 전체 · Esc=풀기)"; updateStatus()
+            case 2: editor.jump(.wordStart, extend: false); editor.jump(.wordEnd, extend: true)
+            case 3: editor.jump(.paraStart, extend: false); editor.jump(.paraEnd, extend: true)
+            default: editor.selectAll(); blockStage = 0
+            }
+            return true
+        }
+        let moves: Set<Int> = [HIDKey.left, HIDKey.right, HIDKey.up, HIDKey.down, HIDKey.home, HIDKey.end]
+        let extend = shift || (blockStage > 0 && moves.contains(code))
+        if !moves.contains(code), code != HIDKey.escape { blockStage = 0 }
+
         if option && !command {
-            switch (LatinKeyMap.latin(code: code, shift: false) ?? "", shift) {
-            case ("]", true): editor.stepLetterSpacing(5); return true
-            case ("[", true): editor.stepLetterSpacing(-5); return true
-            case ("c", false): copyFormat(); return true
-            case ("v", false): pasteFormat(); return true
+            switch code {
+            case HIDKey.home: editor.jump(.paraStart, extend: extend); return true
+            case HIDKey.end:  editor.jump(.paraEnd, extend: extend); return true
+            case HIDKey.left where inCell:  editor.moveCell(.left, block: false); return true
+            case HIDKey.right where inCell: editor.moveCell(.right, block: false); return true
+            case HIDKey.up where inCell:    editor.moveCell(.up, block: false); return true
+            case HIDKey.down where inCell:  editor.moveCell(.down, block: false); return true
+            case HIDKey.insert where inCell: presentTableRowColumnMenu(delete: false); return true
+            case HIDKey.deleteForward where inCell: presentTableRowColumnMenu(delete: true); return true
             default: break
             }
+            switch (letter, shift) {
+            case ("l", false): presentCharMenu(); return true
+            case ("t", false): presentParagraphMenu(); return true
+            case ("y", false): editor.delete(.lineEnd); return true
+            case ("c", false): copyOrPasteFormat(); return true
+            case ("e", true): editor.stepFontSize(1); return true
+            case ("r", true): editor.stepFontSize(-1); return true
+            case ("w", true), ("]", true): editor.stepLetterSpacing(1); return true
+            case ("n", true), ("[", true): editor.stepLetterSpacing(-1); return true
+            case ("b", true): editor.toggle(.bold); return true
+            case ("i", true): editor.toggle(.italic); return true
+            case ("u", true): editor.toggle(.underline); return true
+            case ("p", true): editor.toggle(.superscript); return true
+            case ("s", true): editor.toggle(.subscriptText); return true
+            case ("f", true), ("g", true): presentFontMenu(); return true
+            case ("z", true): editor.stepLineSpacing(10); return true
+            case ("a", true): editor.stepLineSpacing(-10); return true
+            default: return true                         // 모르는 Alt 조합은 글자로 넣지 않는다
+            }
         }
-        if command && (code == HIDKey.returnKey || code == HIDKey.keypadEnter) {
-            editor.insertPageBreak(); return true
-        }
-        if code == HIDKey.tab && caretInCell && !command && !option {
-            editor.stepCell(shift ? -1 : 1); return true
+        if command {
+            switch code {
+            case HIDKey.left:  editor.jump(.wordLeft, extend: extend); return true
+            case HIDKey.right: editor.jump(.wordRight, extend: extend); return true
+            case HIDKey.up:    editor.jump(.paraUp, extend: extend); return true
+            case HIDKey.down:  editor.jump(.paraDown, extend: extend); return true
+            case HIDKey.returnKey, HIDKey.keypadEnter:
+                if inCell { editor.table("insertRowBelow") } else { editor.insertPageBreak() }
+                return true
+            case HIDKey.backspace:
+                if inCell { editor.table("deleteRow") } else { editor.delete(.wordLeft) }
+                return true
+            case HIDKey.deleteForward: if shift { editor.toggleBullet() } else { editor.delete(.wordRight) }; return true
+            case HIDKey.insert: if shift { editor.toggleNumbering() } else { editor.copy() }; return true
+            case HIDKey.f10: presentSymbolMenu(); return true
+            case HIDKey.f5:  editor.stepIndent(-1); return true
+            case HIDKey.f6:  editor.stepIndent(1); return true
+            case HIDKey.tab where inCell: editor.insertRaw("\t"); return true
+            default: break
+            }
+            switch (letter, shift) {
+            case ("m", true), ("j", true): editor.align("justify"); return true
+            case ("l", true): editor.align("left"); return true
+            case ("c", true): editor.align("center"); return true
+            case ("r", true): editor.align("right"); return true
+            case ("t", true): editor.align("distribute"); return true
+            case ("w", true): editor.stepLineSpacing(10); return true
+            case ("q", true): editor.stepLineSpacing(-10); return true
+            case ("g", true): editor.stepMargin(1); return true
+            case ("e", true): editor.stepMargin(-1); return true
+            case ("d", true): editor.stepRightMargin(1); return true
+            case ("f", true): editor.stepRightMargin(-1); return true
+            case ("i", true): editor.stepIndent(1); return true
+            case ("o", true): editor.stepIndent(-1); return true
+            case ("z", true): editor.redo(); return true
+            case ("z", false): editor.undo(); return true
+            case ("y", false): editor.delete(.line); return true
+            case ("t", false): editor.delete(.wordRight); return true
+            case ("e", false): editor.deleteForward(); return true
+            case ("j", false): editor.insertPageBreak(); return true
+            case ("a", false): editor.selectAll(); return true
+            case ("c", false): editor.copy(); return true
+            case ("x", false): editor.cut(); return true
+            case ("v", _): editor.paste(); return true
+            case ("b", false): editor.toggle(.bold); return true
+            case ("i", false): editor.toggle(.italic); return true
+            case ("u", false): editor.toggle(.underline); return true
+            case ("]", false): editor.stepFontSize(1); return true
+            case ("[", false): editor.stepFontSize(-1); return true
+            default: return false                        // 확대·맞춤·야간 등 공통 처리로
+            }
         }
         switch code {
         case HIDKey.escape:
             escapeInEditing(); return true
+        case HIDKey.tab:
+            // 칸 안: 다음·앞 칸. 본문: 탭 글자, Shift+Tab 은 리본으로(F10 이 없는 키보드용).
+            if inCell { editor.stepCell(shift ? -1 : 1) } else if shift { setRibbonMode(true) } else { editor.insertRaw("\t") }
+            return true
         case HIDKey.returnKey, HIDKey.keypadEnter:
-            editor.splitParagraph(); return true
+            if shift { editor.insertRaw("\n") } else { editor.splitParagraph() }
+            return true
         case HIDKey.backspace:
             editor.backspace(); return true
         case HIDKey.deleteForward:
-            editor.deleteForward(); return true
-        case HIDKey.left where !command && !option:  editor.move(.left, extend: shift); return true
-        case HIDKey.right where !command && !option: editor.move(.right, extend: shift); return true
-        case HIDKey.up where !command && !option:    editor.move(.up, extend: shift); return true
-        case HIDKey.down where !command && !option:  editor.move(.down, extend: shift); return true
-        case HIDKey.home where !command: editor.move(.home, extend: shift); return true
-        case HIDKey.end where !command:  editor.move(.end, extend: shift); return true
+            if shift { editor.cut() } else { editor.deleteForward() }
+            return true
+        case HIDKey.insert:
+            if shift { editor.paste() }
+            return true
+        case HIDKey.left:  editor.move(.left, extend: extend); return true
+        case HIDKey.right: editor.move(.right, extend: extend); return true
+        case HIDKey.up:    editor.move(.up, extend: extend); return true
+        case HIDKey.down:  editor.move(.down, extend: extend); return true
+        case HIDKey.home:  editor.move(.home, extend: extend); return true
+        case HIDKey.end:   editor.move(.end, extend: extend); return true
         default: break
         }
         // 글자 — 키 자리에서 읽는다(시스템 입력 언어가 한국어여도 같게).
         // ⌘·Ctrl·Alt 가 하나라도 눌려 있으면 글자로 넣지 않는다(Ctrl 단축키 키보드에서 ⌘A 가 'a' 로 들어가던 것).
-        if !command, !control, !option, !modifiers.contains(.command),
+        if !control, !option, !modifiers.contains(.command),
            let text = LatinKeyMap.latin(code: code, shift: shift),
            let ch = text.first {
             if ch == " " { editor.insert(" ") } else { editor.typeKey(latin: ch) }
             return true
         }
         return false
+    }
+
+    /// Alt+C — 블록이 없으면 모양 복사, 블록이 있으면 복사해 둔 글자 모양을 입힌다(한/글과 같다).
+    private func copyOrPasteFormat() {
+        let hasSelection = !(caretController?.currentSelection?.isCaret ?? true)
+        if hasSelection, editor?.copiedFormat != nil {
+            editor?.pasteFormat(char: true, para: false, hasSelection: true)
+        } else {
+            copyFormat()
+        }
+    }
+
+    /// Alt+L — 글자 모양 한곳에.
+    private func presentCharMenu() {
+        let sheet = UIAlertController(title: "글자 모양", message: "블록으로 고른 글에 적용합니다", preferredStyle: .actionSheet)
+        let items: [(String, () -> Void)] = [
+            ("글꼴…", { [weak self] in self?.presentFontMenu() }),
+            ("크기…", { [weak self] in self?.presentFontSizeMenu() }),
+            ("색…", { [weak self] in self?.presentColorMenu() }),
+            ("굵게", { [weak self] in self?.editor?.toggle(.bold) }),
+            ("기울임", { [weak self] in self?.editor?.toggle(.italic) }),
+            ("밑줄", { [weak self] in self?.editor?.toggle(.underline) }),
+            ("취소선", { [weak self] in self?.editor?.toggle(.strikethrough) }),
+            ("첨자·음영·자간…", { [weak self] in self?.presentCharMoreMenu() }),
+        ]
+        for (name, run) in items { sheet.addAction(UIAlertAction(title: name, style: .default) { _ in run() }) }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    /// Alt+Insert · Alt+Delete — 줄·칸 추가·지우기.
+    private func presentTableRowColumnMenu(delete: Bool) {
+        guard let editor else { return }
+        let sheet = UIAlertController(title: delete ? "줄·칸 지우기" : "줄·칸 추가하기", message: nil, preferredStyle: .actionSheet)
+        let items = delete ? [("줄 지우기", "deleteRow"), ("칸 지우기", "deleteCol")]
+            : [("위에 줄 추가", "insertRowAbove"), ("아래에 줄 추가", "insertRowBelow"),
+               ("왼쪽에 칸 추가", "insertColLeft"), ("오른쪽에 칸 추가", "insertColRight")]
+        for (name, action) in items { sheet.addAction(UIAlertAction(title: name, style: .default) { _ in editor.table(action) }) }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    /// Ctrl+F10 — 자주 쓰는 기호.
+    private func presentSymbolMenu() {
+        guard let editor else { return }
+        let sheet = UIAlertController(title: "문자표", message: nil, preferredStyle: .actionSheet)
+        for symbol in ["※", "○", "●", "□", "■", "△", "▲", "▶", "→", "⇒", "·", "「」", "『』", "~", "±", "×", "℃", "㎡", "㎥", "①", "②", "③"] {
+            sheet.addAction(UIAlertAction(title: symbol, style: .default) { _ in editor.insert(symbol) })
+        }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        present(sheet, animated: true)
     }
 
     // MARK: 4단계 — 저장·찾기·모양
@@ -1250,7 +1493,7 @@ extension DocumentViewerViewController {
         add("글꼴…", enabled: hasSelection) { [weak self] in self?.presentFontMenu() }
         add("글자 모양 더…", enabled: hasSelection) { [weak self] in self?.presentCharMoreMenu() }
         add("모양 복사 (⌥C)") { [weak self] in self?.copyFormat() }
-        add("모양 붙이기 (⌥V)", enabled: editor.copiedFormat != nil) { [weak self] in self?.pasteFormat() }
+        add("모양 붙이기 (블록 → Alt+C)", enabled: editor.copiedFormat != nil) { [weak self] in self?.pasteFormat() }
         add("쪽 나누기 (⌘↩)") { editor.insertPageBreak() }
         add("찾아가기…") { [weak self] in self?.presentGoTo() }
         add("문서 정보…") { [weak self] in self?.presentDocumentInfo() }
@@ -1343,8 +1586,8 @@ extension DocumentViewerViewController {
             ("위 첨자 켜기/끄기", { $0.toggle(.superscript) }),
             ("아래 첨자 켜기/끄기", { $0.toggle(.subscriptText) }),
             ("음영 색…", { [weak self] _ in self?.presentShadeMenu() }),
-            ("자간 넓게 +5% (⌥⇧])", { $0.stepLetterSpacing(5) }),
-            ("자간 좁게 −5% (⌥⇧[)", { $0.stepLetterSpacing(-5) }),
+            ("자간 넓게 +5% (Alt+Shift+W)", { $0.stepLetterSpacing(5) }),
+            ("자간 좁게 −5% (Alt+Shift+N)", { $0.stepLetterSpacing(-5) }),
         ], message: "선택한 글에 적용합니다")
     }
 
@@ -1377,7 +1620,7 @@ extension DocumentViewerViewController {
 
     fileprivate func copyFormat() {
         editor?.copyFormat { [weak self] ok in
-            self?.editNote = ok ? "모양을 복사했습니다 — 붙일 글을 고르고 ⌥V" : "캐럿을 먼저 두십시오"
+            self?.editNote = ok ? "모양을 복사했습니다 — 붙일 글을 블록으로 고르고 Alt+C" : "캐럿을 먼저 두십시오"
             self?.updateStatus()
         }
     }
@@ -1385,7 +1628,7 @@ extension DocumentViewerViewController {
     /// 모양 붙이기(ED-18·ED-19·PA-22) — 글자 모양은 고른 글에, 문단 모양은 캐럿 문단에.
     fileprivate func pasteFormat() {
         guard let editor, editor.copiedFormat != nil else {
-            editNote = "먼저 모양을 복사하십시오(⌥C)"
+            editNote = "먼저 모양을 복사하십시오(Alt+C)"
             updateStatus()
             return
         }

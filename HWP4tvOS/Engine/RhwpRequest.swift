@@ -85,6 +85,12 @@ public enum RhwpRequest: Encodable {
     case hwp4RangeText(anchor: RhwpTextPosition, focus: RhwpTextPosition)
     case hwp4PlainText
     case hwp4ParaPropertiesAt(position: RhwpTextPosition)
+    /// 키보드 편집(2026-12-22). 캐럿을 둘 수 있는 다음/앞 문단 · 문서 처음/끝 · 쪽 첫 자리 · 문단 글 · 글자 그대로 넣기.
+    case hwp4Navigate(position: RhwpTextPosition, forward: Bool)
+    case hwp4DocEdge(end: Bool)
+    case hwp4PageStart(page: UInt32)
+    case hwp4ParagraphText(position: RhwpTextPosition)
+    case hwp4BodyInsert(position: RhwpTextPosition, text: String, expectedRevision: UInt64)
 
     // 되돌리기
     case undo(expectedRevision: UInt64)
@@ -161,6 +167,11 @@ public enum RhwpRequest: Encodable {
         case .hwp4RangeText:        return "hwp4RangeText"
         case .hwp4PlainText:        return "hwp4PlainText"
         case .hwp4ParaPropertiesAt: return "hwp4ParaPropertiesAt"
+        case .hwp4Navigate:         return "hwp4Navigate"
+        case .hwp4DocEdge:          return "hwp4DocEdge"
+        case .hwp4PageStart:        return "hwp4PageStart"
+        case .hwp4ParagraphText:    return "hwp4ParagraphText"
+        case .hwp4BodyInsert:       return "hwp4BodyInsert"
         case .undo:                 return "undo"
         case .redo:                 return "redo"
         case .clearHistory:         return "clearHistory"
@@ -219,6 +230,9 @@ public enum RhwpRequest: Encodable {
         case .hwp4DocStats:         return "stats"
         case .hwp4RangeText, .hwp4PlainText: return "text"
         case .hwp4ParaPropertiesAt: return "properties"
+        case .hwp4Navigate, .hwp4DocEdge, .hwp4PageStart: return "place"
+        case .hwp4ParagraphText:    return "info"
+        case .hwp4BodyInsert:       return nil   // outcome·position(RhwpCellEditResult 모양)
         case .beginEdit, .setSelection, .replaceSelection,
              .pasteText, .pasteHtml,
              .beginComposition, .updateComposition, .commitComposition,
@@ -238,7 +252,8 @@ public enum RhwpRequest: Encodable {
              .isFrameCurrent, .clearCaches, .setRasterCacheLimit, .cacheStats, .rasterCacheStats,
              .copySelection, .prepareSave, .hwp4CharPropertiesAt, .hwp4FindText,
              .hwp4CellInfo, .hwp4BodyCandidates, .hwp4FieldList, .hwp4FieldAt, .hwp4DocFonts,
-             .hwp4DocStats, .hwp4RangeText, .hwp4PlainText, .hwp4ParaPropertiesAt:
+             .hwp4DocStats, .hwp4RangeText, .hwp4PlainText, .hwp4ParaPropertiesAt,
+             .hwp4Navigate, .hwp4DocEdge, .hwp4PageStart, .hwp4ParagraphText:
             return false
         default:
             return true
@@ -256,7 +271,7 @@ public enum RhwpRequest: Encodable {
         case kind, count, merge
         case action, rows, cols, other
         case anchor, focus, value
-        case fieldId, guide, name
+        case fieldId, guide, name, end
     }
 
     /// 쪽 번호 규약: **Swift(화면·파이프라인·캐시)는 1부터, 엔진 요청은 0부터**(코어 check_page 가 0-based).
@@ -376,6 +391,24 @@ public enum RhwpRequest: Encodable {
         case let .hwp4RangeText(anchor, focus):
             try c.encode(anchor, forKey: .anchor)
             try c.encode(focus, forKey: .focus)
+
+        case let .hwp4Navigate(position, forward):
+            try c.encode(position, forKey: .position)
+            try c.encode(forward, forKey: .forward)
+
+        case let .hwp4DocEdge(end):
+            try c.encode(end, forKey: .end)
+
+        case let .hwp4PageStart(page):
+            try c.encode(Self.wirePage(page), forKey: .page)
+
+        case let .hwp4ParagraphText(position):
+            try c.encode(position, forKey: .position)
+
+        case let .hwp4BodyInsert(position, text, rev):
+            try c.encode(position, forKey: .position)
+            try c.encode(text, forKey: .text)
+            try c.encode(rev, forKey: .expectedRevision)
 
         case let .hwp4ParaPropertiesAt(position):
             try c.encode(position, forKey: .position)
