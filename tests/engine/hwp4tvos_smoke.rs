@@ -88,6 +88,72 @@ fn edit_at(d: &Doc, begun: &mut bool, at: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// 여러 문단을 한 번에 지울 때 예고한 개체만 없어지는가, 되돌리면 그대로인가.
+/// (지운 범위 수, 개체가 든 범위 수, 거부된 수, 어긋난 수)
+fn range_check(d: &Doc, name: &str) -> (u32, u32, u32, u32) {
+    let (mut done, mut with_objects, mut refused, mut wrong) = (0, 0, 0, 0);
+    let stats = |d: &Doc| d.req(json!({"op":"hwp4DocStats"})).unwrap()["stats"].clone();
+    let count = d.req(json!({"op":"hwp4ParagraphText","position":{"section":0,"paragraph":0,"scalarOffset":0,"cellPath":[]}}))
+        .ok().and_then(|v| v["info"]["paragraphCount"].as_u64()).unwrap_or(0);
+    let (mut rich, mut plain, mut tried) = (0, 0, 0);
+    for p in 0..count.saturating_sub(2).min(300) {
+        if (rich >= 4 && plain >= 1) || tried >= 14 { break }
+        // 앞 문단 끝(글이 있으면 두 글자 앞)부터 두 문단 뒤 첫머리까지, 그리고 한 문단 통째로를 번갈아 본다.
+        let at = |q: u64, off: u64| json!({"section":0,"paragraph":q,"scalarOffset":off,"cellPath":[]});
+        let len = |q: u64| d.req(json!({"op":"hwp4ParagraphText","position":at(q, 0)})).ok()
+            .and_then(|v| v["info"]["text"].as_str().map(|s| s.chars().count() as u64)).unwrap_or(0);
+        let (a, f) = if p % 2 == 0 { (at(p, len(p).saturating_sub(2)), at(p + 2, 0)) } else { (at(p, 0), at(p, len(p))) };
+        let o = match d.req(json!({"op":"hwp4RangeObjects","anchor":a,"focus":f,"textLength":0})) {
+            Ok(v) => v["objects"].clone(),
+            Err(e) => { println!("FAIL-OBJECTS {name} p={p}: {e}"); wrong += 1; continue }
+        };
+        let n = |k: &str| o[k].as_u64().unwrap();
+        let total = n("tables") + n("pictures") + n("shapes") + n("fields") + n("others");
+        if a == f || (total == 0 && plain >= 1) || (total > 0 && rich >= 4) { continue }
+        tried += 1;
+        let (before, text) = (stats(d), d.text());
+        if d.edit(json!({"op":"setSelection","selection":{"anchor":a,"focus":f}})).is_err()
+            || d.edit(json!({"op":"replaceSelection","text":""})).is_err() {
+            refused += 1;
+            if stats(d) != before || d.text() != text { wrong += 1; println!("DIFF-REFUSED {name} p={p}") }
+            continue
+        }
+        done += 1;
+        if total > 0 { rich += 1; with_objects += 1 } else { plain += 1 }
+        let after = stats(d);
+        let gone = |k: &str| before[k].as_i64().unwrap() - after[k].as_i64().unwrap();
+        if gone("tables") != n("tables") as i64 || gone("pictures") != n("pictures") as i64 || gone("controls") != total as i64 {
+            wrong += 1;
+            println!("DIFF-RANGE {name} p={p} predicted={o} gone tables={} pictures={} controls={}", gone("tables"), gone("pictures"), gone("controls"));
+        }
+        let _ = d.edit(json!({"op":"undo"}));
+        if stats(d) != before || d.text() != text { wrong += 1; println!("DIFF-RANGE-UNDO {name} p={p}") }
+    }
+    (done, with_objects, refused, wrong)
+}
+
+/// 블록 위에 탭을 넣으면 되돌리기 한 번에 원래 글로 돌아오는가. 줄 처음·끝이 문단 안인가.
+fn tab_and_line_check(d: &Doc, name: &str, stops: &[Value]) -> Option<bool> {
+    for p in stops.iter().filter(|p| !is_cell(p)).take(60) {
+        let info = d.req(json!({"op":"hwp4ParagraphText","position":p})).ok()?;
+        let length = info["info"]["text"].as_str()?.chars().count() as u64;
+        if length < 3 { continue }
+        let line = d.req(json!({"op":"hwp4LineEdge","position":p})).ok()?["line"].clone();
+        let (from, to) = (line["start"].as_u64()?, line["end"].as_u64()?);
+        let text = d.text();
+        let mut a = p.clone(); a["scalarOffset"] = json!(0);
+        let mut f = p.clone(); f["scalarOffset"] = json!(2);
+        if d.edit(json!({"op":"setSelection","selection":{"anchor":a,"focus":f}})).is_err()
+            || d.edit(json!({"op":"replaceSelection","text":""})).is_err() { continue }
+        let put = d.edit(json!({"op":"hwp4BodyInsert","position":a,"text":"\t","merge":true}));
+        let _ = d.edit(json!({"op":"undo"}));
+        let ok = put.is_ok() && d.text() == text && from <= to && to <= length;
+        if !ok { println!("DIFF-TAB {name} put={put:?} line={line} length={length}") }
+        return Some(ok)
+    }
+    None
+}
+
 fn collect(root: &Path, out: &mut Vec<PathBuf>) {
     let Ok(dir) = std::fs::read_dir(root) else { return };
     for e in dir.flatten() {
@@ -117,9 +183,10 @@ fn run() {
         .filter(|(i, p)| i % 9 == 0 || p.to_string_lossy().contains("/basic/")).map(|(_, p)| p.clone()).collect();
     let (mut opened, mut rendered, mut edited, mut saved, mut undone) = (0, 0, 0, 0, 0);
     let (mut eligible, mut control_ok, mut control_all, mut stops_all, mut paras_all) = (0, 0, 0, 0u64, 0u64);
+    let (mut ranges, mut rich, mut refused, mut wrong, mut tabs, mut tab_ok) = (0, 0, 0, 0, 0, 0);
     let started = std::time::Instant::now();
     for path in &picked {
-        if started.elapsed().as_secs() > 1500 { println!("시간 상한 — 여기까지"); break; }
+        if started.elapsed().as_secs() > 2700 { println!("시간 상한 — 여기까지"); break; }
         let name = path.strip_prefix(&samples).unwrap().display().to_string();
         let bytes = std::fs::read(path).unwrap();
         let d = match Doc::open(&bytes) {
@@ -172,6 +239,11 @@ fn run() {
                 Err(e) => println!("FAIL-SPOT {name} {}: {e}", p),
             }
         }
+        if begun {
+            if let Some(ok) = tab_and_line_check(&d, &name, &stops) { tabs += 1; if ok { tab_ok += 1 } }
+            let r = range_check(&d, &name);
+            ranges += r.0; rich += r.1; refused += r.2; wrong += r.3;
+        }
         let (pages, text) = (d.pages(), d.text());
         let stats = d.req(json!({"op":"hwp4DocStats"})).unwrap()["stats"].clone();
         let prepared = match d.req(json!({"op":"prepareSave","format":"hwpx"})) {
@@ -193,7 +265,10 @@ fn run() {
     }
     println!("SUMMARY picked={} opened={opened} rendered={rendered} eligible={eligible} edited={edited} undone={undone} saved={saved} spots={control_ok}/{control_all} stops={stops_all}/{paras_all} sec={}",
              picked.len(), started.elapsed().as_secs());
+    println!("SUMMARY-RANGE deleted={ranges} withObjects={rich} refused={refused} wrong={wrong} tabs={tab_ok}/{tabs}");
     assert!(opened >= 50);
+    assert!(wrong == 0, "range delete");
+    assert!(tab_ok == tabs, "tab undo");
     assert!(edited * 100 >= eligible * 95, "edit rate");
     assert!(saved * 100 >= edited * 90, "save rate");
     assert!(undone * 100 >= edited * 95, "undo rate");

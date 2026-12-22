@@ -1096,6 +1096,8 @@ pub(crate) fn doc_stats(core: &DocumentCore) -> Value {
     serde_json::json!({
         "sections": doc.sections.len(), "paragraphs": paragraphs, "chars": chars, "charsNoSpace": visible,
         "words": words, "tables": tables, "pictures": pictures, "equations": equations,
+        // 본문 조판 부호 전체 수 — 지우기가 예고한 개체만 없애는지 엔진 시험이 본다.
+        "controls": doc.sections.iter().flat_map(|s| &s.paragraphs).map(|p| p.controls.len()).sum::<usize>(),
     })
 }
 
@@ -1314,17 +1316,108 @@ pub(crate) fn body_insert(
     expected_revision: u64,
     position: &NativeTextPosition,
     text: &str,
+    merge: bool,
 ) -> Result<(NativeEditOutcome, NativeTextPosition), NativeHostError> {
     if !position.cell_path.is_empty() {
         return Err(NativeHostError::InvalidArgument("body position expected".into()));
     }
+    // 세션 입력과 같은 규칙 — 글자처럼 놓인 개체·각주가 든 문단(편집기를 세워만 둔 자리 포함)은 거부한다.
+    editor.session().document().check_native_interaction_support(position)
+        .map_err(|error| NativeHostError::Unsupported(error.to_string()))?;
     let (s, p, off) = (position.section as usize, position.paragraph as usize, position.scalar_offset as usize);
     let owned = text.to_string();
-    let outcome = editor.hwp4tvos_core_transaction(expected_revision, false, move |core| {
+    let outcome = editor.hwp4tvos_core_transaction(expected_revision, merge, move |core| {
         core.insert_text_native(s, p, off, &owned)?;
         Ok(())
     })?;
     Ok((outcome, body_position(s, p, off + text.chars().count())))
+}
+
+/// 그 자리가 든 본문 구역 또는 칸의 문단들과 문단 번호.
+fn paragraphs_at<'a>(core: &'a DocumentCore, position: &NativeTextPosition)
+    -> Result<(&'a [rhwp_core::model::paragraph::Paragraph], usize), NativeHostError>
+{
+    if position.cell_path.is_empty() {
+        let section = core.document().sections.get(position.section as usize)
+            .ok_or_else(|| NativeHostError::InvalidArgument("section out of range".into()))?;
+        return Ok((&section.paragraphs, position.paragraph as usize));
+    }
+    let (s, pp, c, cell, cp, _) = cell_target(position)?;
+    let cell = table_at(core, s, pp, c)?.cells.get(cell)
+        .ok_or_else(|| NativeHostError::InvalidArgument("cell out of range".into()))?;
+    Ok((&cell.paragraphs, cp))
+}
+
+/// 이 범위를 지우면 함께 없어지는 개체 수. 코어의 지우기 규칙을 그대로 따른다:
+/// 처음·끝 문단은 범위에 닿은 표·그림만(delete_paragraph_boundary), 가운데 문단은 통째로.
+/// 본문 한 문단 안에서 8자 이하를 8자 이하로 바꿀 때는 개체를 건드리지 않는다(apply_replacement).
+pub(crate) fn range_objects(
+    core: &DocumentCore,
+    anchor: &NativeTextPosition,
+    focus: &NativeTextPosition,
+    text_length: u32,
+) -> Result<Value, NativeHostError> {
+    use rhwp_core::model::control::Control;
+    let (paragraphs, ap) = paragraphs_at(core, anchor)?;
+    let (_, fp) = paragraphs_at(core, focus)?;
+    let body = anchor.cell_path.is_empty();
+    if body != focus.cell_path.is_empty() || anchor.section != focus.section {
+        return Err(NativeHostError::InvalidArgument("selection must stay in one container".into()));
+    }
+    if !body { cell_span(anchor, focus)?; }
+    let (a, f) = ((ap, anchor.scalar_offset as usize), (fp, focus.scalar_offset as usize));
+    let ((sp, so), (ep, eo)) = if a <= f { (a, f) } else { (f, a) };
+    if ep >= paragraphs.len() {
+        return Err(NativeHostError::InvalidArgument("paragraph out of range".into()));
+    }
+    let (mut tables, mut pictures, mut shapes, mut fields, mut others) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let local = body && sp == ep && eo - so <= 8 && text_length <= 8;
+    if (sp, so) != (ep, eo) && !local {
+        for index in sp..=ep {
+            let para = &paragraphs[index];
+            if index > sp && index < ep {
+                for control in &para.controls {
+                    match control {
+                        Control::Table(_) => tables += 1,
+                        Control::Picture(_) => pictures += 1,
+                        Control::Shape(_) => shapes += 1,
+                        Control::Field(_) => fields += 1,
+                        _ => others += 1,
+                    }
+                }
+                continue;
+            }
+            let length = para.text.chars().count();
+            let from = if index == sp { so } else { 0 };
+            let to = if index == ep { eo } else { length };
+            for (control, at) in para.controls.iter().zip(para.control_text_positions()) {
+                if at >= from && (at < to || (at == to && to >= length)) {
+                    match control {
+                        Control::Table(_) => tables += 1,
+                        Control::Picture(_) => pictures += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(serde_json::json!({ "tables": tables, "pictures": pictures, "shapes": shapes, "fields": fields,
+                           "others": others }))
+}
+
+/// 캐럿이 있는 줄의 처음·끝(문단 안 오프셋)과 줄 번호. 세션의 home/end 는 문단 처음·끝이라 따로 둔다.
+pub(crate) fn line_edge(core: &DocumentCore, position: &NativeTextPosition) -> Result<Value, NativeHostError> {
+    let (paragraphs, index) = paragraphs_at(core, position)?;
+    let length = paragraphs.get(index)
+        .ok_or_else(|| NativeHostError::InvalidArgument("paragraph out of range".into()))?
+        .text.chars().count();
+    let cell = position.cell_path.first().map(|e| (e.control as usize, e.cell as usize, e.paragraph as usize));
+    let raw = core.hwp4tvos_line_info(position.section as usize, position.paragraph as usize, cell,
+                                      position.scalar_offset as usize)?;
+    let v = parse_json(&raw, "lineInfo")?;
+    let get = |key: &str| v.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
+    Ok(serde_json::json!({ "start": get("charStart").min(length), "end": get("charEnd").min(length),
+                           "line": get("lineIndex"), "lineCount": get("lineCount").max(1) }))
 }
 
 /// 조판 부호가 없는 본문 문단(편집기에 들어갈 수 있는 자리) — 표 칸만 누른 문서에서 beginEdit 자리를 찾는다.
@@ -1537,7 +1630,23 @@ EDITOR_HOOK = """    /// [HWP4tvOS 확장 — patch-rhwp.py 가 넣는다] 코�
 """
 
 
-CORE_NUMBERING_HOOK = """    /// [HWP4tvOS 확장 — patch-rhwp.py 가 넣는다] 문서에 번호 형식이 없으면 기본 형식 하나를 만들고
+CORE_NUMBERING_HOOK = """    /// [HWP4tvOS 확장] 캐럿이 있는 줄 정보(pub(crate) 조회 둘의 공개 창구). cell = (표, 칸, 칸 문단).
+    pub fn hwp4tvos_line_info(
+        &self,
+        section: usize,
+        paragraph: usize,
+        cell: Option<(usize, usize, usize)>,
+        offset: usize,
+    ) -> Result<String, HwpError> {
+        match cell {
+            None => self.get_line_info_native(section, paragraph, offset),
+            Some((control, index, inner)) => {
+                self.get_line_info_in_cell_native(section, paragraph, control, index, inner, offset)
+            }
+        }
+    }
+
+    /// [HWP4tvOS 확장 — patch-rhwp.py 가 넣는다] 문서에 번호 형식이 없으면 기본 형식 하나를 만들고
     /// 그 번호(1부터)를 돌려준다. 있으면 1. 수준 1·3·5·7 은 아라비아 숫자, 2·4·6 은 가나다(머리 모양
     /// 자동 내어쓰기). DocInfo 를 바꾸므로 raw_stream_dirty 를 세운다(글머리표 만들기와 같은 방식).
     pub fn hwp4tvos_ensure_numbering_native(&mut self) -> u16 {
@@ -1714,7 +1823,9 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "    Hwp4DocEdge { end: bool },\n"
         "    Hwp4PageStart { page: u32 },\n"
         "    Hwp4ParagraphText { position: NativeTextPosition },\n"
-        "    Hwp4BodyInsert { position: NativeTextPosition, text: String, expected_revision: u64 },\n"
+        "    Hwp4BodyInsert { position: NativeTextPosition, text: String, merge: bool, expected_revision: u64 },\n"
+        "    Hwp4RangeObjects { anchor: NativeTextPosition, focus: NativeTextPosition, text_length: u32 },\n"
+        "    Hwp4LineEdge { position: NativeTextPosition },\n"
     )
     text = text.replace(enum_anchor, enum_anchor + variants, 1)
 
@@ -1762,8 +1873,10 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "                Request::Hwp4DocEdge { end } => Ok(json!({\"ok\":true,\"place\":{\"position\":crate::hwp4tvos_ext::doc_edge(session.document(), end)}})),\n"
         "                Request::Hwp4PageStart { page } => Ok(json!({\"ok\":true,\"place\":{\"position\":crate::hwp4tvos_ext::page_start(session.document(), page)}})),\n"
         "                Request::Hwp4ParagraphText { position } => Ok(json!({\"ok\":true,\"info\":crate::hwp4tvos_ext::paragraph_text(session.document(), &position)?})),\n"
-        "                Request::Hwp4BodyInsert { position, text, expected_revision } => {\n"
-        "                    let (outcome, caret) = crate::hwp4tvos_ext::body_insert(record.editor_mut()?, expected_revision, &position, &text)?;\n"
+        "                Request::Hwp4RangeObjects { anchor, focus, text_length } => Ok(json!({\"ok\":true,\"objects\":crate::hwp4tvos_ext::range_objects(session.document(), &anchor, &focus, text_length)?})),\n"
+        "                Request::Hwp4LineEdge { position } => Ok(json!({\"ok\":true,\"line\":crate::hwp4tvos_ext::line_edge(session.document(), &position)?})),\n"
+        "                Request::Hwp4BodyInsert { position, text, merge, expected_revision } => {\n"
+        "                    let (outcome, caret) = crate::hwp4tvos_ext::body_insert(record.editor_mut()?, expected_revision, &position, &text, merge)?;\n"
         "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"position\":caret}))\n"
         "                }\n"
     )
