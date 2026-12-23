@@ -432,7 +432,7 @@ fn run_ops() {
     b.op("memo", body(8,3), body(8,5), json!({"author":"시험","text":"메모 내용"}));
     let v = b.ask("memos", z.clone(), json!({}));
     println!("MEMOS {v}");
-    let id = find(&v, "id").cloned().unwrap_or(json!(0));
+    let id = v[0]["id"].clone();
     b.op("memoReply", z.clone(), z.clone(), json!({"id":id,"author":"답","text":"답글"}));
     b.op("memoText", z.clone(), z.clone(), json!({"id":id,"text":"고친 메모"}));
     b.op("memoShape", z.clone(), z.clone(), json!({"props":{"fillColor":"#FFFFCC"}}));
