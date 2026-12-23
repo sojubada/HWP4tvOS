@@ -633,6 +633,11 @@ fn run_ops() {
     let v = b.ask("object", z.clone(), json!({"obj":pic}));
     b.check("벡터 그림 크기", v["props"]["width"].as_i64() == Some(15000), &v);
     b.op("objDelete", z.clone(), z.clone(), json!({"obj":pic}));
+    let v = b.op("picture", body(3,0), z.clone(), json!({"file":image,"width":3000,"height":2000,"inline":true}));
+    let pic = json!({"s":0,"p":v["paraIdx"],"c":v["controlIdx"]});
+    let v = b.ask("object", z.clone(), json!({"obj":pic}));
+    b.check("정한 크기 그림", v["props"]["width"].as_i64() == Some(3000) && v["props"]["treatAsChar"] == true, &v);
+    b.op("objDelete", z.clone(), z.clone(), json!({"obj":pic}));
     let list = b.ask("paragraphs", z.clone(), json!({}));
     let plain = list.as_array().unwrap().iter().find(|p| p["text"].as_str().is_some_and(|t| t.starts_with("여덟째"))).map_or(body(8,0), |p| p["at"].clone());
     println!("DROPCAP at={plain}");

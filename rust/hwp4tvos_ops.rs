@@ -1741,6 +1741,9 @@ impl DocumentCore {
         let limit = if at.cell_path.is_empty() { ((area.right - area.left) as f64, (area.bottom - area.top) as f64 * 0.8) } else { (14000.0, 14000.0) };
         let scale = (limit.0 / w).min(limit.1 / h).min(1.0);
         w *= scale; h *= scale;
+        // 놓을 크기를 정해 준 경우(수식·차트를 같은 크기의 그림으로 바꾸기).
+        let (fw, fh) = (int(a, "width", 0), int(a, "height", 0));
+        if fw > 0 && fh > 0 { w = fw.min(200_000) as f64; h = fh.min(200_000) as f64; }
         let path = path_of(at);
         let raw = if path.is_empty() {
             self.insert_picture_native(s, p, o, &path, &bytes, w as u32, h as u32, pw, ph, &ext, text(a, "name"), None, None)?
@@ -1748,7 +1751,12 @@ impl DocumentCore {
             self.insert_picture_in_cell_native(s, p, o, &path, &bytes, w as u32, h as u32, pw, ph, &ext, text(a, "name"), None, None)?
         };
         let v = native(raw)?;
-        if path.is_empty() { self.h4_place_at_caret(s, &v, p, &Value::Null)?; }
+        if path.is_empty() {
+            self.h4_place_at_caret(s, &v, p, &Value::Null)?;
+            if flag(a, "inline") {
+                self.h4_object_props(s, int(&v, "paraIdx", p as i64) as usize, int(&v, "controlIdx", 0) as usize, &json!({"treatAsChar": true}).to_string())?;
+            }
+        }
         Ok((v, None))
     }
 

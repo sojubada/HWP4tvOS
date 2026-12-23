@@ -630,7 +630,7 @@ extension DocumentViewerViewController {
             editor.op("objDelete", ["obj": o.ref], quiet: true) { a in
                 guard a != nil else { return }
                 editor.go(to: RhwpTextPosition(section: UInt32(o.section), paragraph: UInt32(o.paragraph)))
-                editor.op("picture", ["file": file.path, "name": o.name, "pw": Int(o.rect.width), "ph": Int(o.rect.height)], scope: .caret, note: "\(o.name)을(를) 그림으로 바꿨습니다(되돌리기 두 번)")
+                editor.op("picture", ["file": file.path, "name": o.name, "width": Int(o.rect.width * 75), "height": Int(o.rect.height * 75), "inline": o.inline], scope: .caret, note: "\(o.name)을(를) 그림으로 바꿨습니다(되돌리기 두 번)")
             }
         }
     }
