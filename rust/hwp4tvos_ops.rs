@@ -33,6 +33,13 @@ type Path = Vec<(usize, usize, usize)>;
 type Out = Result<(Value, Option<Pos>), HwpError>;
 type Rect = (u16, u16, u16, u16);
 
+/// 복사한 칸 하나 — 고른 범위 안에서의 (줄, 칸)과 문단들.
+type CopiedCell = (u16, u16, Vec<Paragraph>);
+thread_local! {
+    /// 칸 복사(TB-29). 엔진은 스레드 하나에서만 돌아 스레드 저장소로 충분하다.
+    static CELL_CLIPBOARD: std::cell::RefCell<Vec<CopiedCell>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn bad(message: impl Into<String>) -> HwpError {
     HwpError::InvalidField(message.into())
 }
@@ -366,6 +373,35 @@ impl DocumentCore {
             }
             // 글자·문단·스타일
             "clearFormat" => self.h4_clear_format(at, to),
+            "charFormat" => {
+                let raw = props(a, "props");
+                let mut n = 0;
+                let mut spans = self.h4_spans(at, to)?;
+                if flag(a, "skipSpaces") {
+                    // 빈칸은 빼고 낱말에만(밑줄·음영이 빈칸에 깔리지 않게).
+                    let mut words = Vec::new();
+                    for (q, from, end) in &spans {
+                        let chars: Vec<char> = self.h4_paragraph(q)?.text.chars().collect();
+                        let mut i = *from;
+                        while i < *end {
+                            if chars[i].is_whitespace() { i += 1; continue; }
+                            let start = i;
+                            while i < *end && !chars[i].is_whitespace() { i += 1; }
+                            words.push((q.clone(), start, i));
+                        }
+                    }
+                    spans = words;
+                }
+                for (q, from, end) in spans {
+                    if end <= from { continue; }
+                    let (s, p, _) = parts(&q);
+                    if q.cell_path.is_empty() { self.apply_char_format_native(s, p, from, end, &raw)?; }
+                    else { self.apply_char_format_in_cell_by_path(s, p, &path_of(&q), from, end, &raw)?; }
+                    n += 1;
+                }
+                if n == 0 { return Err(bad("글을 먼저 고르세요.")); }
+                Ok((json!({"count": n}), None))
+            }
             "langChar" => self.h4_lang_char(at, to, a),
             "recase" => self.h4_recase(at, to, a),
             "replace" => self.h4_replace(at, a),
@@ -394,6 +430,42 @@ impl DocumentCore {
                 let (s, p, c) = self.h4_table_addr(at, a)?;
                 for i in self.h4_block_cells(s, p, c, at, to, a)? { self.set_cell_properties_native(s, p, c, i, &props(a, "props"))?; }
                 Ok((json!({}), None))
+            }
+            "cellsPaste" => {
+                // 칸 복사본을 캐럿 칸부터 붙인다. 표가 모자라면 넘치는 줄·칸은 버리고 몇 칸 붙였는지 알린다.
+                let (s, p, c) = self.h4_table_addr(at, a)?;
+                let i = need(at)?.cell_path.first().map_or(0, |e| e.cell as usize);
+                let table = self.h4_table(s, p, c)?;
+                let origin = table.cells.get(i).map(|x| (x.row, x.col)).ok_or_else(|| bad("칸"))?;
+                let copied = CELL_CLIPBOARD.with(|v| v.borrow().clone());
+                let same = !flag(a, "plain");
+                if copied.is_empty() { return Err(bad("복사한 칸이 없습니다.")); }
+                let mut done = 0;
+                for (r, k, paragraphs) in copied {
+                    let Some(target) = self.h4_table(s, p, c)?.cells.iter().position(|x| x.row == origin.0 + r && x.col == origin.1 + k) else { continue };
+                    let base = self.h4_table(s, p, c)?.cells[target].paragraphs.first().cloned().unwrap_or_default();
+                    let count = paragraphs.len().max(1);
+                    let fresh: Vec<Paragraph> = if same { paragraphs } else {
+                        // 다른 문서에서 온 칸 — 모양 번호가 그 문서 것이라 글만 옮긴다.
+                        paragraphs.iter().map(|x| {
+                            let mut n = base.clone();
+                            n.controls.clear();
+                            let len = cp_len(&n);
+                            n.replace_text_inheriting_char_shapes(0, len, &x.text.replace('\u{fffc}', ""));
+                            n
+                        }).collect()
+                    };
+                    let Control::Table(t) = self.h4_control(s, p, c)? else { return Err(bad("표")) };
+                    if !fresh.is_empty() { t.cells[target].paragraphs = fresh; }
+                    for cp in 0..count {
+                        let mut q = need(at)?.clone();
+                        q.cell_path = vec![NativeCellPathEntry { control: c as u32, cell: target as u32, paragraph: cp as u32 }];
+                        q.scalar_offset = 0;
+                        self.h4_edit(&q, |_| ())?;
+                    }
+                    done += 1;
+                }
+                Ok((json!({"count": done}), None))
             }
             "cellBorder" => self.h4_cell_border(at, to, a),
             "cellFill" => self.h4_cell_fill(at, to, a),
@@ -663,7 +735,22 @@ impl DocumentCore {
             && a.cell_path.iter().zip(&b.cell_path).enumerate().all(|(i, (x, y))| {
                 x.control == y.control && x.cell == y.cell && (i + 1 == a.cell_path.len() || x.paragraph == y.paragraph)
             });
-        if !same { return Err(bad("한 칸 안에서 고른 글만 됩니다.")); }
+        if !same {
+            // 칸 블록(같은 표의 다른 칸까지) — 고른 칸의 모든 문단.
+            let ([e], [f]) = (a.cell_path.as_slice(), b.cell_path.as_slice()) else { return Err(bad("한 표 안에서 고른 칸만 됩니다.")); };
+            if e.control != f.control || a.section != b.section || a.paragraph != b.paragraph { return Err(bad("한 표 안에서 고른 칸만 됩니다.")); }
+            let (s, p, c) = (a.section as usize, a.paragraph as usize, e.control as usize);
+            for i in self.h4_block_cells(s, p, c, Some(a), Some(b), &json!({}))? {
+                for (cp, para) in self.h4_table(s, p, c)?.cells[i].paragraphs.iter().enumerate() {
+                    let mut q = a.clone();
+                    q.cell_path[0].cell = i as u32;
+                    q.cell_path[0].paragraph = cp as u32;
+                    q.scalar_offset = 0;
+                    out.push((q, 0, cp_len(para)));
+                }
+            }
+            return Ok(out);
+        }
         let (first, last) = (a.cell_path.last().unwrap().paragraph, b.cell_path.last().unwrap().paragraph);
         for i in first..=last {
             let mut q = a.clone();
@@ -976,22 +1063,6 @@ impl DocumentCore {
     }
 
     fn h4_para_format(&mut self, at: Option<&Pos>, to: Option<&Pos>, p: &Value) -> Result<usize, HwpError> {
-        // 칸 블록(같은 표의 다른 칸까지) — 고른 칸의 모든 문단에.
-        if let (Some(x), Some(y)) = (at, to) {
-            if let ([e], [f]) = (x.cell_path.as_slice(), y.cell_path.as_slice()) {
-                if e.control == f.control && e.cell != f.cell && x.section == y.section && x.paragraph == y.paragraph {
-                    let (s, pp, c) = (x.section as usize, x.paragraph as usize, e.control as usize);
-                    let raw = p.to_string();
-                    let cells = self.h4_block_cells(s, pp, c, at, to, &json!({}))?;
-                    for i in &cells {
-                        for cp in 0..self.h4_table(s, pp, c)?.cells[*i].paragraphs.len() {
-                            self.apply_para_format_in_cell_native(s, pp, c, *i, cp, &raw)?;
-                        }
-                    }
-                    return Ok(cells.len());
-                }
-            }
-        }
         let spans = self.h4_spans(at, to)?;
         let raw = p.to_string();
         for (q, _, _) in &spans {
@@ -1797,7 +1868,7 @@ impl DocumentCore {
 
     // ───────────── 조회 ─────────────
 
-    pub fn hwp4tvos_query(&self, name: &str, at: Option<&Pos>, _to: Option<&Pos>, a: &Value) -> Result<Value, HwpError> {
+    pub fn hwp4tvos_query(&self, name: &str, at: Option<&Pos>, to: Option<&Pos>, a: &Value) -> Result<Value, HwpError> {
         let read = |raw: String| -> Result<Value, HwpError> { serde_json::from_str(&raw).map_err(|e| bad(e.to_string())) };
         match name {
             "page" => {
@@ -1837,6 +1908,24 @@ impl DocumentCore {
                 let cell = need(at).ok().and_then(|q| q.cell_path.first()).map(|e| e.cell as usize);
                 let cell = match cell { Some(i) if i < t.cells.len() => read(self.get_cell_properties_native(s, p, c, i)?)?, _ => Value::Null };
                 Ok(json!({"rows": t.row_count, "cols": t.col_count, "table": read(self.get_table_properties_native(s, p, c)?)?, "cell": cell}))
+            }
+            "cellsCopy" => {
+                // 고른 칸을 앱 안 클립보드로(글·모양째). 돌려주는 글은 줄=표 줄, 탭=칸.
+                let (s, p, c) = self.h4_table_addr(at, a)?;
+                let r = self.h4_block(s, p, c, at, to, a)?;
+                let table = self.h4_table(s, p, c)?;
+                let mut picked: Vec<&Cell> = table.cells.iter().filter(|x| touches(r, x)).collect();
+                picked.sort_by_key(|x| (x.row, x.col));
+                let mut out = String::new();
+                let mut row = None;
+                for x in &picked {
+                    if let Some(last) = row { out.push(if last == x.row { '\t' } else { '\n' }); }
+                    row = Some(x.row);
+                    out.push_str(&x.paragraphs.iter().map(|q| q.text.replace('\u{fffc}', "")).collect::<Vec<_>>().join(" "));
+                }
+                let kept = picked.iter().map(|x| (x.row - r.0, x.col - r.1, x.paragraphs.clone())).collect();
+                CELL_CLIPBOARD.with(|v| *v.borrow_mut() = kept);
+                Ok(json!({"count": picked.len(), "text": out}))
             }
             "pageObjects" => read(self.get_page_control_layout_native(int(a, "page", 0).max(0) as u32)?),
             "objects" => Ok(Value::Array(self.h4_object_list())),

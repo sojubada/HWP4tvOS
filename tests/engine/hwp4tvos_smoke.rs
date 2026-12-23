@@ -451,6 +451,17 @@ fn run_ops() {
     let (tp, tc) = (table["p"].as_u64().unwrap_or(3) as u32, table["c"].as_u64().unwrap_or(0) as u32);
     let at = |i: u32| cell(tp, tc, i, 0);
     b.check("글 → 표", table["label"] == json!("3줄 3칸"), &table);
+    let v = b.doc.req(json!({"op":"hwp4Query","name":"cellsCopy","position":at(0),"end":at(4),"args":"{}"})).unwrap();
+    println!("CELLS {}", v["result"]);
+    let v = b.op("cellsPaste", at(4), z.clone(), json!({}));
+    b.check("칸 붙이기", v["count"] == json!(4), &v);
+    b.doc.edit(json!({"op":"undo"})).unwrap();
+    b.op("cellsPaste", at(4), z.clone(), json!({"plain":true}));
+    b.doc.edit(json!({"op":"undo"})).unwrap();
+    b.op("charFormat", body(0,0), body(0,12), json!({"props":{"underline":true},"skipSpaces":true}));
+    b.op("paraFormat", at(0), at(4), json!({"props":{"alignment":"center"}}));
+    b.op("charFormat", at(0), at(4), json!({"props":{"bold":true}}));
+    b.op("charFormat!", at(0), z.clone(), json!({"props":{"bold":true}}));
     b.op("cellBorder", at(0), at(4), json!({"which":"outer","type":1,"width":6,"color":"#FF0000"}));
     b.op("cellBorder", at(0), at(8), json!({"which":"inner","type":0,"width":0}));
     b.op("cellFill", at(0), at(2), json!({"color":"#DDEEFF"}));
