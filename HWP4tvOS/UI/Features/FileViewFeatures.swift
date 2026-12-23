@@ -88,7 +88,7 @@ extension DocumentViewerViewController {
             guard let self, let text = Self.readText(url) else { self?.say("글을 읽지 못했습니다"); return }
             self.present(UIAlertController.pick("글 가져오기", message: "\(text.count)자", ["새 문서로", "지금 캐럿 자리에"]) { [weak self] i in
                 guard let self else { return }
-                if i == 0 { self.newDocument(text: text, name: url.deletingPathExtension().lastPathComponent) } else if self.needCaret() { self.editor?.insert(text) }
+                if i == 0 { self.newDocument(text: text, name: url.deletingPathExtension().lastPathComponent) } else if self.needCaret() { self.editor?.pasteText(text) }
             }, animated: true)
         }
     }

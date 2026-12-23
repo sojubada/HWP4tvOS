@@ -301,6 +301,10 @@ impl DocumentCore {
         let result = self.h4_run(name, at, to, args);
         self.batch_mode = was;
         if result.is_ok() {
+            // 쪽마다 새로 세는 각주는 쪽 배정이 끝나야 번호가 나온다 — 묶음 처리 중에는 상류가 건너뛴다.
+            if self.document.sections.iter().any(|s| s.section_def.footnote_shape.numbering == crate::model::footnote::FootnoteNumbering::RestartPage) {
+                self.refresh_footnote_numbers(0);
+            }
             self.h4_number_objects();
             self.paginate_if_needed();
             self.invalidate_page_tree_cache();
@@ -1138,6 +1142,18 @@ impl DocumentCore {
 
     fn h4_para_format(&mut self, at: Option<&Pos>, to: Option<&Pos>, p: &Value) -> Result<usize, HwpError> {
         let spans = self.h4_spans(at, to)?;
+        let mut p = p.clone();
+        // 번호·글머리표를 고르기만 하고 모양을 안 정했으면 문서의 첫 모양(없으면 기본 모양을 만들어)을 쓴다.
+        // 모양 번호가 0 이면 머리가 아예 안 그려진다.
+        if int(&p, "numberingId", 0) == 0 {
+            let id = match text(&p, "headType") {
+                "Number" => self.hwp4tvos_ensure_numbering_native(),
+                "Bullet" if self.document.doc_info.bullets.is_empty() => self.create_bullet_native(&json!({"char": "●"}).to_string(), None)?,
+                "Bullet" => 1,
+                _ => 0,
+            };
+            if id > 0 { p["numberingId"] = json!(id); }
+        }
         let raw = p.to_string();
         for (q, _, _) in &spans {
             let (s, pp, _) = parts(q);
@@ -1833,7 +1849,8 @@ impl DocumentCore {
     }
 
     fn h4_caption(&mut self, at: Option<&Pos>, a: &Value) -> Out {
-        let (s, p, c) = self.h4_objects(at, a)?[0];
+        // 표 칸 안에서는 개체를 고르지 않아도 그 표에 단다.
+        let (s, p, c) = if a.get("obj").is_some() { self.h4_objects(at, a)?[0] } else { self.h4_table_addr(at, a)? };
         let side = text(a, "side").to_string();
         let shown = !flag(a, "remove");
         let direction = match side.as_str() { "top" => CaptionDirection::Top, "left" => CaptionDirection::Left, "right" => CaptionDirection::Right, _ => CaptionDirection::Bottom };
@@ -2187,6 +2204,11 @@ impl DocumentCore {
         self.h4_each_paragraph(&mut |q, para| {
             for (c, ctrl) in para.controls.iter().enumerate() {
                 let Some(mut kind) = object_kind(ctrl) else { continue };
+                // 화면 목록의 순서 값은 종이 기준 개체에만 있다 — 문서에 적힌 값을 함께 준다.
+                let z = match ctrl {
+                    Control::Table(t) => t.common.z_order, Control::Picture(x) => x.common.z_order, Control::Shape(x) => x.common().z_order,
+                    Control::Equation(x) => x.common.z_order, Control::Form(x) => x.common.z_order, _ => 0,
+                };
                 if kind == "ole" && q.cell_path.is_empty() && charts.contains(&(q.section as usize, q.paragraph as usize, c)) { kind = "chart"; }
                 let (w, h, locked, inline, label) = match ctrl {
                     Control::Table(t) => (t.common.width, t.common.height, t.common.locked, t.common.treat_as_char, format!("{}줄 {}칸", t.row_count, t.col_count)),
@@ -2199,7 +2221,7 @@ impl DocumentCore {
                 };
                 out.push(json!({"kind": kind, "s": q.section, "p": q.paragraph, "c": c,
                     "path": path_of(q).iter().map(|x| json!([x.0, x.1, x.2])).collect::<Vec<_>>(), "at": q,
-                    "width": w, "height": h, "locked": locked, "inline": inline, "label": label.chars().take(60).collect::<String>()}));
+                    "width": w, "height": h, "zOrder": z, "locked": locked, "inline": inline, "label": label.chars().take(60).collect::<String>()}));
             }
         });
         out
@@ -2306,7 +2328,50 @@ fn read_image(file: &str) -> Result<(Vec<u8>, String), HwpError> {
 /// 그림의 원래 크기(px). 엔진이 못 읽는 형식은 화면이 잰 값(pw, ph)을 쓴다.
 fn image_size(bytes: &[u8], a: &Value) -> (u32, u32) {
     super::html_table_import::image_pixel_size(bytes).filter(|x| x.0 > 0 && x.1 > 0)
-        .unwrap_or((int(a, "pw", 400).max(1) as u32, int(a, "ph", 300).max(1) as u32))
+        .or_else(|| vector_size(bytes))
+        .or_else(|| Some((int(a, "pw", 0), int(a, "ph", 0))).filter(|x| x.0 > 0 && x.1 > 0).map(|x| (x.0 as u32, x.1 as u32)))
+        .unwrap_or((400, 300))
+}
+
+/// 벡터 그림(EMF·WMF·SVG)의 크기를 96dpi 화소로 읽는다.
+fn vector_size(b: &[u8]) -> Option<(u32, u32)> {
+    let i32_at = |i: usize| b.get(i..i + 4).map(|x| i32::from_le_bytes([x[0], x[1], x[2], x[3]]) as f64);
+    let i16_at = |i: usize| b.get(i..i + 2).map(|x| i16::from_le_bytes([x[0], x[1]]) as f64);
+    let px = |w: f64, h: f64| (w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0 && w < 100_000.0 && h < 100_000.0)
+        .then(|| (w.round() as u32, h.round() as u32));
+    if b.starts_with(&[1, 0, 0, 0]) && b.get(40..44) == Some(b" EMF".as_slice()) {
+        // rclFrame — 0.01mm 단위.
+        return px((i32_at(32)? - i32_at(24)?).abs() * 96.0 / 2540.0, (i32_at(36)? - i32_at(28)?).abs() * 96.0 / 2540.0);
+    }
+    if b.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) {
+        let inch = i16_at(14).filter(|n| *n > 0.0)?;
+        return px((i16_at(10)? - i16_at(6)?).abs() * 96.0 / inch, (i16_at(12)? - i16_at(8)?).abs() * 96.0 / inch);
+    }
+    let head = String::from_utf8_lossy(&b[..b.len().min(64 * 1024)]);
+    let tag = &head[head.find("<svg")?..];
+    let tag = &tag[..tag.find('>')?];
+    let attr = |name: &str| -> Option<&str> {
+        let at = tag.match_indices(name).find(|(i, _)| tag[..*i].ends_with(char::is_whitespace) && tag[i + name.len()..].trim_start().starts_with('='))?.0;
+        let rest = tag[at + name.len()..].trim_start().strip_prefix('=')?.trim_start();
+        let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        rest[1..].split(quote).next()
+    };
+    let length = |v: &str| -> Option<f64> {
+        let v = v.trim();
+        let cut = v.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(v.len());
+        let unit = match v[cut..].trim() { "" | "px" => 1.0, "pt" => 96.0 / 72.0, "pc" => 16.0, "in" => 96.0, "mm" => 96.0 / 25.4, "cm" => 96.0 / 2.54, _ => return None };
+        Some(v[..cut].parse::<f64>().ok()? * unit)
+    };
+    let view: Vec<f64> = attr("viewBox").map(|v| v.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+    let (w, h) = (attr("width").and_then(length), attr("height").and_then(length));
+    let ratio = (view.len() == 4 && view[2] > 0.0 && view[3] > 0.0).then(|| view[3] / view[2]);
+    match (w, h, ratio) {
+        (Some(w), Some(h), _) => px(w, h),
+        (Some(w), None, Some(r)) => px(w, w * r),
+        (None, Some(h), Some(r)) => px(h / r, h),
+        (None, None, Some(_)) => px(view[2], view[3]),
+        _ => None,
+    }
 }
 
 fn open(file: &str, password: &str) -> Result<DocumentCore, HwpError> {

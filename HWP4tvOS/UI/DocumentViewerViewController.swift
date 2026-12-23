@@ -346,8 +346,23 @@ public final class DocumentViewerViewController: GCEventViewController {
         // 편집기에는 엔진 스레드에서 이미 넘어갔다(onEngineSelection).
         if state.selection != nil { offerKeyboardSetupIfNeeded() }
         editNote = nil
+        showCellAddress(of: state.selection?.focus)
         refreshRibbon(hasTextSelection: state.hasTextSelection)
         updateStatus()
+    }
+
+    /// 마우스로 칸을 눌렀을 때도 상태줄에 칸 주소를 보인다(키로 움직일 때는 편집기가 함께 준다).
+    private func showCellAddress(of position: RhwpTextPosition?) {
+        cellAddress = nil
+        guard let position, !position.cellPath.isEmpty, let session else { return }
+        RhwpEngineThread.shared.perform({ () throws -> RhwpCellInfo in
+            try session.request(.hwp4CellInfo(position: position), as: RhwpCellInfo.self)
+        }, completion: { [weak self] result in
+            guard let self, self.caretController?.currentSelection?.focus == position, self.cellAddress == nil,
+                  case .success(let info) = result, let row = info.row, let col = info.col else { return }
+            self.cellAddress = DocumentEditor.cellAddress(row: row, col: col)
+            self.updateStatus()
+        })
     }
 
     /// 편집기 결과. 캐럿·선택을 얹고, 문서가 바뀌었으면 쪽을 다시 그린다.
@@ -1082,7 +1097,8 @@ extension DocumentViewerViewController {
                 resizeCells(dw: d == .left ? -step : (d == .right ? step : 0), dh: d == .up ? -step : (d == .down ? step : 0))
                 return true
             }
-            if modifiers.isEmpty, ["l", "c", "a"].contains(letter) { runAction(["l": "TB-12", "c": "TB-14", "a": "TB-23"][letter]!); return true }
+            // 자동 채우기는 둘 이상 골랐을 때만. 한 칸이면 다른 글자 키처럼 블록만 푼다.
+            if modifiers.isEmpty, ["l", "c", "a"].contains(letter), letter != "a" || lastSelectionRects.count > 1 { runAction(["l": "TB-12", "c": "TB-14", "a": "TB-23"][letter]!); return true }
             if command, letter == "c" { copyCells(); return true }
             if command, letter == "v" { pasteCells(); return true }
             cellBlockMode = false

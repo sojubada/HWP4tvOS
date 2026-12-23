@@ -620,6 +620,19 @@ fn run_ops() {
         b.check("위로 옮기기", v["props"]["vertOffset"].as_i64().is_some_and(|n| n as i32 == -700), &v);
         b.op("objDelete", z.clone(), z.clone(), json!({"obj":curve}));
     }
+    // 순서 값·번호 머리·벡터 그림 크기·고르지 않고 다는 표 캡션·쪽마다 새 각주 번호.
+    let v = b.ask("objects", z.clone(), json!({}));
+    b.check("순서 값", v.as_array().unwrap().iter().any(|o| o["zOrder"].as_i64().unwrap_or(0) != 0), &v);
+    b.op("paraFormat", body(3,0), z.clone(), json!({"props":{"headType":"Number","paraLevel":0}}));
+    let v = b.doc.req(json!({"op":"hwp4ParaPropertiesAt","position":body(3,0)})).unwrap();
+    b.check("번호 모양", v["properties"]["numberingId"].as_i64().unwrap_or(0) > 0, &v);
+    b.op("numbering", body(3,0), z.clone(), json!({"mode":2,"start":5}));
+    std::fs::write(out.join("v.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'><rect width='200' height='100' fill='#c00000'/></svg>").unwrap();
+    let v = b.op("picture", body(3,0), z.clone(), json!({"file":file("v.svg"),"pw":0,"ph":0}));
+    let pic = json!({"s":0,"p":v["paraIdx"],"c":v["controlIdx"]});
+    let v = b.ask("object", z.clone(), json!({"obj":pic}));
+    b.check("벡터 그림 크기", v["props"]["width"].as_i64() == Some(15000), &v);
+    b.op("objDelete", z.clone(), z.clone(), json!({"obj":pic}));
     let list = b.ask("paragraphs", z.clone(), json!({}));
     let plain = list.as_array().unwrap().iter().find(|p| p["text"].as_str().is_some_and(|t| t.starts_with("여덟째"))).map_or(body(8,0), |p| p["at"].clone());
     println!("DROPCAP at={plain}");
@@ -636,6 +649,8 @@ fn run_ops() {
     b.op("sectionMerge", json!({"section":1,"paragraph":0,"scalarOffset":0,"cellPath":[]}), z.clone(), json!({}));
     b.op("columnBreak", body(2,0), z.clone(), json!({}));
     let table_at = { let v = b.ask("objects", z.clone(), json!({})); let t = v.as_array().unwrap().iter().filter(|o| o["kind"] == "table" && o["path"] == json!([])).last().cloned().unwrap(); cell(t["p"].as_u64().unwrap() as u32, t["c"].as_u64().unwrap() as u32, 0, 0) };
+    b.op("objCaption", table_at.clone(), z.clone(), json!({"whole":true,"kind":"table","side":"top","text":"성적"}));
+    b.op("noteShape", body(0,0), z.clone(), json!({"props":{"numbering":"restartPage"}}));
     b.op("tableToText!", table_at.clone(), z.clone(), json!({}));
     // 칸 블록 자리 — 표가 있는 쪽 하나에서는 칸이 나와야 한다.
     let cells: usize = (0..b.doc.pages()).map(|n| b.ask("cellRects", table_at.clone(), json!({"page":n,"whole":true})).as_array().map_or(0, Vec::len)).sum();
@@ -657,6 +672,29 @@ fn run_ops() {
     }
     let v = b.ask("otherParagraphs", z.clone(), json!({"file":file("ops-pw.hwpx"),"password":"pw12"}));
     b.check("다른 파일 읽기", v["paragraphs"].as_array().map_or(0, Vec::len) > 5, &v);
+    // 데이터를 고칠 수 있는 차트 — 목록에 차트로 나오고, 값을 바꾸면 다시 읽어도 바뀌어 있다.
+    match all.iter().find(|p| p.to_string_lossy().ends_with("chart/세로막대형/묶은세로막대형.hwpx")).map(|p| Doc::open(&std::fs::read(p).unwrap())) {
+        Some(Ok(d)) => {
+            let place = d.req(json!({"op":"hwp4PageStart","page":0})).unwrap()["place"]["position"].clone();
+            let begun = d.edit(json!({"op":"beginEdit","selection": caret(&place)}));
+            b.check("차트 문서 편집", begun.is_ok(), format!("{begun:?}"));
+            let keep = std::mem::replace(&mut b.doc, d);
+            let v = b.ask("objects", z.clone(), json!({}));
+            let chart = v.as_array().unwrap().iter().find(|o| o["kind"] == "chart").map(|o| json!({"s":o["s"],"p":o["p"],"c":o["c"]}));
+            b.check("차트 찾기", chart.is_some(), &v);
+            if let Some(chart) = chart {
+                let v = b.ask("chart", z.clone(), json!({"obj":chart}));
+                let mut series = v["series"].clone();
+                series[0]["values"][0] = json!("18");
+                let list: Vec<Value> = series.as_array().unwrap().iter().map(|s| json!({"name":s["name"],"values":s["values"].as_array().unwrap().iter().map(|x| x.as_str().map(String::from).unwrap_or(x.to_string())).collect::<Vec<_>>()})).collect();
+                b.op("chartData", z.clone(), z.clone(), json!({"obj":chart,"data":{"series":list}}));
+                let v = b.ask("chart", z.clone(), json!({"obj":chart}));
+                b.check("차트 값", v["series"][0]["values"][0].to_string().contains("18"), &v);
+            }
+            b.doc = keep;
+        }
+        other => b.check("차트 표본", false, other.is_some()),
+    }
     // 큰 문서에서의 시간 — 쪽이 가장 많은 표본.
     let mut sized: Vec<_> = all.iter().filter_map(|p| std::fs::metadata(p).ok().map(|m| (m.len(), p.clone()))).filter(|x| x.0 < 6_000_000).collect();
     sized.sort_by(|a, b| b.0.cmp(&a.0));

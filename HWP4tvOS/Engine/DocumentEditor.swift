@@ -176,6 +176,12 @@ public final class DocumentEditor {
         finishComposition()
         enqueue(.paste(text))
     }
+    /// 줄이 여럿인 글을 넣는다(글 가져오기). 줄마다 문단이 된다.
+    public func pasteText(_ text: String) {
+        guard !text.isEmpty else { return }
+        finishComposition()
+        enqueue(.paste(text))
+    }
 
     // MARK: 4단계 — 글자·문단 모양, 찾기·바꾸기
 

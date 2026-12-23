@@ -95,6 +95,7 @@ extension DocumentViewerViewController {
                         list[i].locked = o["locked"].bool
                         list[i].inline = o["inline"].bool
                         list[i].label = o["label"].text
+                        list[i].zOrder = o["zOrder"].int ?? list[i].zOrder
                     }
                 }
                 self.adopt(objects: list)
@@ -356,7 +357,7 @@ extension DocumentViewerViewController {
         pickFile(["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "emf", "wmf", "svg", "webp", "heic"], "그림 넣기") { [weak self] url in
             guard let self, let (file, w, h) = Self.usableImage(url) else { self?.say("읽을 수 없는 그림입니다"); return }
             editor.op("picture", ["file": file.path, "name": url.deletingPathExtension().lastPathComponent, "pw": w, "ph": h], scope: .caret,
-                      note: "그림을 넣었습니다(\(w)×\(h))")
+                      note: w > 0 ? "그림을 넣었습니다(\(w)×\(h))" : "그림을 넣었습니다")
         }
     }
 
@@ -606,7 +607,10 @@ extension DocumentViewerViewController {
             let charts = (a?.array ?? []).filter { $0["kind"].string == "chart" }
             guard let self else { return }
             func ref(_ o: JSONValue) -> [String: Any] { ["s": o["s"].int ?? 0, "p": o["p"].int ?? 0, "c": o["c"].int ?? 0] }
-            if charts.isEmpty { self.say("이 문서에는 차트가 없습니다") } else if charts.count == 1 { open(ref(charts[0])) }
+            if charts.isEmpty {
+                let old = (a?.array ?? []).contains { $0["kind"].string == "ole" }
+                self.say(old ? "데이터를 고칠 수 있는 차트가 없습니다 — 옛 방식 차트·OLE 는 그림처럼만 다룹니다" : "이 문서에는 차트가 없습니다")
+            } else if charts.count == 1 { open(ref(charts[0])) }
             else { self.present(UIAlertController.pick("차트", charts.indices.map { "차트 \($0 + 1)" }) { open(ref(charts[$0])) }, animated: true) }
         }
     }

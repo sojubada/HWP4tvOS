@@ -395,7 +395,10 @@ fn svg_pdf(svg: &str, font_paths: &[PathBuf]) -> Result<(Vec<u8>, f64, f64), Nat
              "malgun", "sans", "pretendard", "arial", "helvetica", "verdana", "tahoma"]
                 .iter().any(|k| n.contains(k))
         }
-        let mut names: Vec<fontdb::Family> = font.families().iter().map(|f| match f {
+        // 엔진이 붙이는 대체 글꼴 줄에 Noto Serif KR 이 끼어 있다. 그 글꼴은 한자 채우기용(보통 굵기뿐)이라
+        // 본문에 걸리면 굵은 글이 사라진다. 이름에서 빼고, 빠진 글자만 usvg 의 글자별 대체가 찾아 쓰게 둔다.
+        let filler = |f: &FontFamily| matches!(f, FontFamily::Named(s) if s.starts_with("Noto Serif"));
+        let mut names: Vec<fontdb::Family> = font.families().iter().filter(|f| !filler(*f)).map(|f| match f {
             FontFamily::Serif => fontdb::Family::Serif,
             FontFamily::SansSerif => fontdb::Family::SansSerif,
             FontFamily::Cursive => fontdb::Family::Cursive,
