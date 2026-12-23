@@ -441,8 +441,8 @@ public final class DocumentViewerViewController: GCEventViewController {
         editor != nil && (caretController?.hasCaret ?? false)
     }
 
-    /// Esc — 편집을 끝낸다(조합을 굳히고 캐럿을 지운다). 문서는 닫지 않는다.
-    /// Esc(편집) — ① 조합 중이면 입력 취소 ② 선택이 있으면 선택 풀기 ③ 아니면 편집 끝(보기 모드).
+    /// Esc(편집) — ① 조합 중이면 글자를 굳히고 편집 끝(Rob 2026-12-23: 버리지 않는다)
+    /// ② 선택이 있으면 선택 풀기 ③ 아니면 편집 끝(보기 모드). 문서는 닫지 않는다.
     private func escapeInEditing() {
         guard let editor else { endTextEditing(); return }
         let hasSelection = caretController?.currentSelection.map { $0.anchor != $0.focus } ?? false
@@ -451,9 +451,8 @@ public final class DocumentViewerViewController: GCEventViewController {
         editNote = nil
         DiagLog.info(.input, "escape", detail: "context=edit step=\(step)")
         switch step {
-        case 1: editor.cancelComposition()
         case 2: editor.collapseSelection()
-        default: endTextEditing()
+        default: endTextEditing()          // 조합 중이던 글자는 여기서 굳는다
         }
         updateStatus()
     }
@@ -634,7 +633,7 @@ public final class DocumentViewerViewController: GCEventViewController {
         if ribbonMode {
             line += " · [리본] Esc·Tab=문서로"
         } else if isTextEditing, let editor {
-            line += " · [편집 \(editor.koreanMode ? "한" : "영")] Esc=" + (editor.isComposing ? "입력 취소"
+            line += " · [편집 \(editor.koreanMode ? "한" : "영")] Esc=" + (editor.isComposing ? "굳히고 끝"
                 : (caretController?.currentSelection.map { $0.anchor != $0.focus } == true ? "선택 풀기" : "편집 끝"))
                 + " · F10(⇧Tab)=리본 · F1=단축키"
         } else {
@@ -1592,7 +1591,9 @@ extension DocumentViewerViewController: PointerContentTarget {
     }
 
     func pointerContentContains(_ windowPoint: CGPoint) -> Bool {
-        canvas.bounds.contains(canvasPoint(windowPoint))
+        // 펼친 리본은 문서 위에 덮인다 — 그 자리는 문서가 아니라 리본의 것이다.
+        if ribbon.bounds.contains(ribbon.convert(windowPoint, from: nil)) { return false }
+        return canvas.bounds.contains(canvasPoint(windowPoint))
     }
 
     func pointerDown(at windowPoint: CGPoint) {

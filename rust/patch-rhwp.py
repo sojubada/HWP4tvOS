@@ -193,6 +193,63 @@ use rhwp_core::native_host::NativeHostError;
 use rhwp_core::renderer::svg::FontEmbedMode;
 use rhwp_core::DocumentCore;
 
+/// 상류의 합성 기울임과 같은 값(renderer/text_transform.rs SYNTHETIC_ITALIC_SKEW — 비공개라 옮겨 적는다).
+const ITALIC_SKEW: f64 = -0.333;
+
+/// 기울임 글자를 직접 기울인다. 상류는 기울임을 `font-style="oblique 18.418deg"` 로만 적고 실제 기울이기는
+/// 브라우저에 맡기는데, usvg 는 합성 기울임을 하지 않고 번들 글꼴에는 기울임꼴이 없어 곧게 그려졌다.
+/// 글자 자리(x, y)는 그대로 두고 기준선을 축으로 기울인다.
+fn slant_italic_text(svg: &str) -> String {
+    const MARK: &str = "font-style=\\"oblique";
+    const TRANSFORM: &str = " transform=\\"";
+    if !svg.contains(MARK) {
+        return svg.to_string();
+    }
+    fn number(tag: &str, name: &str) -> f64 {
+        let key = format!(" {}=\\"", name);
+        tag.find(&key)
+            .and_then(|i| tag[i + key.len()..].split('"').next())
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0.0)
+    }
+    let mut out = String::with_capacity(svg.len() + svg.len() / 8);
+    let mut rest = svg;
+    while let Some(start) = rest.find("<text ") {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        // 여는 태그의 끝 — 따옴표 안의 '>' 는 세지 않는다.
+        let mut quoted = false;
+        let Some(end) = rest.bytes().position(|b| {
+            if b == b'"' { quoted = !quoted; }
+            b == b'>' && !quoted
+        }) else { break };
+        let tag = &rest[..end];
+        if tag.contains(MARK) {
+            let (x, y) = (number(tag, "x"), number(tag, "y"));
+            let slant = format!("translate({x},{y}) matrix(1 0 {ITALIC_SKEW} 1 0 0) translate({},{})", -x, -y);
+            if let Some(i) = tag.find(TRANSFORM) {
+                // 있던 변환(자리 옮김·장평)은 바깥에 그대로 두고 안쪽에 더한다.
+                let from = i + TRANSFORM.len();
+                let close = from + tag[from..].find('"').unwrap_or(0);
+                out.push_str(&tag[..close]);
+                out.push(' ');
+                out.push_str(&slant);
+                out.push_str(&tag[close..]);
+            } else {
+                out.push_str("<text transform=\\"");
+                out.push_str(&slant);
+                out.push_str("\\"");
+                out.push_str(&tag["<text".len()..]);
+            }
+        } else {
+            out.push_str(tag);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 쪽 하나를 PDF 바이트로 만든다. 반환: (pdf, widthPt, heightPt).
 ///
 /// `page` 는 0-based(코어 check_page 와 같은 규약). `scale` 은 지금 쓰지 않는다 —
@@ -209,7 +266,7 @@ pub(crate) fn render_page_pdf(
     font_paths: &[PathBuf],
 ) -> Result<(Vec<u8>, f64, f64), NativeHostError> {
     // ① 자족 SVG. 폰트는 usvg 가 fontdb 로 따로 해석하므로 임베딩은 켜지 않는다.
-    let svg = core.render_page_svg_with_fonts(page, FontEmbedMode::None, font_paths)?;
+    let svg = slant_italic_text(&core.render_page_svg_with_fonts(page, FontEmbedMode::None, font_paths)?);
 
     // ② usvg 트리. 번들 폰트를 fontdb 에 적재한다(없으면 글자가 빠진다).
     let mut options = svg2pdf::usvg::Options::default();
@@ -818,8 +875,8 @@ pub(crate) fn cell_range(
 const PARA_STEP_RAW: i32 = 2000;
 /// 왼쪽 여백 상한 40걸음 = 400pt(A4 폭 595pt 안).
 const PARA_MAX_STEPS: i32 = 40;
-/// 문단 위·아래 간격 한 걸음 = 5pt(원본 HWPUNIT 1배). 상한 40걸음 = 200pt.
-const SPACING_STEP_RAW: i32 = 500;
+/// 문단 위·아래 간격 한 걸음 = 5pt. 여백과 같이 원본 값은 HWPUNIT 의 2배다(style_resolver 의 margin_px). 상한 40걸음 = 200pt.
+const SPACING_STEP_RAW: i32 = 1000;
 
 /// 문단 모양 조정 — 본문 또는 같은 칸 안의 문단 범위. action:
 /// props(코어 JSON 그대로) · lineSpacing(value %) · margin(value 걸음, ±) · indent(value 걸음, 0 = 없앰) ·
@@ -920,7 +977,6 @@ pub(crate) fn para_adjust(
                 }
             }
             "spaceBefore" | "spaceAfter" => {
-                // 문단 간격 원본 값은 HWPUNIT 그대로(상류 표시 = 원본 → px 1배). 한 걸음 5pt = 500.
                 let cur = ps.map(|p| if action == "spaceBefore" { p.spacing_before } else { p.spacing_after }).unwrap_or(0);
                 let next = cur.saturating_add(value.saturating_mul(SPACING_STEP_RAW)).clamp(0, 40 * SPACING_STEP_RAW);
                 let key = if action == "spaceBefore" { "spacingBefore" } else { "spacingAfter" };

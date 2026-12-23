@@ -386,13 +386,6 @@ public final class DocumentEditor {
         enqueue(.table(action: action, rows: rows, cols: cols))
     }
 
-    /// Esc — 조합 중인 글자를 버린다(굳히지 않는다).
-    public func cancelComposition() {
-        guard composer.isComposing else { return }
-        composer.reset()
-        enqueue(.cancelComposition)
-    }
-
     /// Esc — 선택을 풀고 캐럿을 움직이던 끝에 둔다(본문·표 칸).
     public func collapseSelection() { finishComposition(); enqueue(.collapse) }
 
@@ -1612,16 +1605,28 @@ public final class DocumentEditor {
                                                           preferredX: x),
                                             as: RhwpVerticalMove.self, traceId: traceId) {
                 state.preferredX = m.preferredX
-                // 늘리기는 같은 칸 안에서만(칸을 넘는 선택은 칸 범위 — 합치기용 끌기).
-                if !m.position.cellPath.isEmpty {
-                    return moved(m.position, extend: extend && DocumentEditor.sameCell(m.position, cell))
+                // 상류는 표의 첫 줄·마지막 줄에서 표 밖으로 나가지 않고 제자리를 돌려준다.
+                let stuck = m.position.cellPath == cell.cellPath && m.position.scalarOffset == cell.scalarOffset
+                let inside = !m.position.cellPath.isEmpty && DocumentEditor.sameCell(m.position, cell)
+                if extend {
+                    if inside, !stuck { return moved(m.position, extend: true) }
+                    // 늘리기는 같은 칸 안에서만(칸을 넘는 선택은 칸 범위 — 합치기용 끌기).
+                    // 첫 줄·마지막 줄에서 더 누르면 칸 글의 처음·끝까지 고른다.
+                    if up { return moved(at(cell, paragraph: 0, offset: 0), extend: true) }
+                    let count = try info(cell).paragraphCount
+                    let last = count > 0 ? count - 1 : 0
+                    let length = try info(at(cell, paragraph: last, offset: 0)).paragraphLength
+                    return moved(at(cell, paragraph: last, offset: length), extend: true)
                 }
-                // 칸 밖(본문)으로 나갔다 — run 이 그 자리에 캐럿을 둔다.
-                leaveCell()
-                state.placeNext = m.position
-                return nil
+                if m.position.cellPath.isEmpty {
+                    // 칸 밖(본문)으로 나갔다 — run 이 그 자리에 캐럿을 둔다.
+                    leaveCell()
+                    state.placeNext = m.position
+                    return nil
+                }
+                if !stuck { return moved(m.position) }
             }
-            // 엔진이 칸 안 세로 이동을 못 하면 문단 단위로.
+            // 엔진이 칸 안 세로 이동을 못 했거나 표 끝에서 멈췄으면 문단·이웃 칸·표 밖 차례로.
             let here = try info(cell)
             // 칸의 맨 위·맨 아래 문단이면 이웃 칸으로, 표의 끝이면 표 밖으로.
             if !extend, up ? paragraph == 0 : paragraph + 1 >= here.paragraphCount {
