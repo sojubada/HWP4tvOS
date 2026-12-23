@@ -402,7 +402,11 @@ extension DocumentViewerViewController {
                                 "props": ["horzRelTo": "Paper", "vertRelTo": "Paper", "horzOffset": Int(box.minX * PageObject.unit), "vertOffset": Int(box.minY * PageObject.unit)]]
         if free {
             let step = max(1, pts.count / 80)
-            a["points"] = stride(from: 0, to: pts.count, by: step).map { [Int((pts[$0].x - box.minX) / box.width * 1000), Int((pts[$0].y - box.minY) / box.height * 1000)] }
+            a["points"] = stride(from: 0, to: pts.count, by: step).map { i -> [Int] in
+                let x = (pts[i].x - box.minX) / box.width * 1000
+                let y = (pts[i].y - box.minY) / box.height * 1000
+                return [Int(x), Int(y)]
+            }
         } else if kind == "line" || kind.hasPrefix("connector") {
             a["flipX"] = last.x < first.x
             a["flipY"] = last.y < first.y
