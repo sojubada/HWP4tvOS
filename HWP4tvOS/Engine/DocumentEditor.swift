@@ -120,8 +120,8 @@ public final class DocumentEditor {
 
     /// 글자 키 하나. 한글 모드이고 자모가 있는 자리면 조합하고, 아니면 그 글자를 넣는다.
     public func typeKey(latin: Character) {
-        if koreanMode, let jamo = HangulComposer.jamo(forLatin: latin) {
-            let settled = composer.input(jamo)
+        if koreanMode, let key = HangulLayout.current.key(latin) {
+            let settled = composer.input(key)
             enqueue(.compose(settled: settled, preedit: composer.composing))
         } else {
             insert(String(latin))
@@ -661,6 +661,19 @@ public final class DocumentEditor {
         var end = position
         end.scalarOffset += length
         enqueue(.goTo(RhwpTextSelection(anchor: position, focus: end)))
+    }
+
+    /// 여러 자리의 캐럿 사각형(표식 그리기). 못 구한 자리는 뺀다.
+    public func loadSpots(_ list: [RhwpTextPosition], _ done: @escaping ([RhwpCaretRect]) -> Void) {
+        query("spots", [], { session, _, traceId in
+            list.compactMap { try? session.request(.caret(position: $0), as: RhwpCaretRect.self, traceId: traceId) }
+        }, done)
+    }
+    /// 여러 범위의 사각형(메모·변경 음영).
+    public func loadRects(_ list: [RhwpTextSelection], _ done: @escaping ([RhwpSelectionRect]) -> Void) {
+        query("rects", [], { session, _, traceId in
+            list.flatMap { (try? session.request(.selectionRects(selection: $0), as: [RhwpSelectionRect].self, traceId: traceId)) ?? [] }
+        }, done)
     }
 
     /// 표 전체를 칸 블록으로.

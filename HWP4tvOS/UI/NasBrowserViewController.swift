@@ -17,10 +17,14 @@ final class NasBrowserViewController: UITableViewController {
     private let spinner = UIActivityIndicatorView(style: .large)
 
     private static let lastFolderKey = "nas.lastFolder"
-    private static let allowedExtensions: Set<String> = ["hwp", "hwpx"]
+    /// 보일 확장자와, 문서를 여는 대신 고른 파일을 돌려줄 곳(그림·글 고르기).
+    private let allowed: Set<String>
+    private let onPick: ((URL) -> Void)?
 
-    init(path: String? = nil) {
+    init(path: String? = nil, allowed: Set<String> = ["hwp", "hwpx", "hml"], onPick: ((URL) -> Void)? = nil) {
         self.currentPath = path
+        self.allowed = allowed
+        self.onPick = onPick
         super.init(style: .plain)
     }
 
@@ -159,7 +163,7 @@ final class NasBrowserViewController: UITableViewController {
                         dirs.append(item)
                     } else {
                         let ext = (item.name as NSString).pathExtension.lowercased()
-                        if Self.allowedExtensions.contains(ext) {
+                        if self.allowed.contains(ext) {
                             docs.append(item)
                         } else {
                             hiddenCount += 1
@@ -171,7 +175,7 @@ final class NasBrowserViewController: UITableViewController {
                 self.tableView.reloadData()
 
                 if self.entries.isEmpty {
-                    self.statusBanner.text = "표시할 hwp · hwpx 문서가 없습니다"
+                    self.statusBanner.text = "표시할 파일이 없습니다(\(self.allowed.sorted().joined(separator: " · ")))"
                     self.statusBanner.isHidden = false
                 }
 
@@ -254,7 +258,7 @@ final class NasBrowserViewController: UITableViewController {
                prev.shownPath == normalizedPath(parentPath) {
                 nav.popViewController(animated: true)
             } else {
-                navigationController?.pushViewController(NasBrowserViewController(path: parentPath), animated: true)
+                navigationController?.pushViewController(NasBrowserViewController(path: parentPath, allowed: allowed, onPick: onPick), animated: true)
             }
             return
         }
@@ -263,7 +267,7 @@ final class NasBrowserViewController: UITableViewController {
         let item = entries[itemIdx]
 
         if item.isDirectory {
-            navigationController?.pushViewController(NasBrowserViewController(path: item.path), animated: true)
+            navigationController?.pushViewController(NasBrowserViewController(path: item.path, allowed: allowed, onPick: onPick), animated: true)
         } else {
             openDocumentItem(item, server: server)
         }
@@ -357,6 +361,10 @@ final class NasBrowserViewController: UITableViewController {
     }
 
     private func presentViewer(fileURL: URL, item: WebDAVItem, server: WebDAVServer) {
+        if let onPick {
+            presentingViewController?.dismiss(animated: true) { onPick(fileURL) }
+            return
+        }
         // 저장한 사본을 같은 NAS 폴더에 올릴 수 있게 출처를 넘긴다(4단계 저장).
         let viewer = DocumentViewerViewController(fileURL: fileURL,
                                                   nasOrigin: NasOrigin(server: server, remotePath: item.path))

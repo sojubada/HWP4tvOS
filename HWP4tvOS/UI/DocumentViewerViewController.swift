@@ -6,47 +6,47 @@ import UIKit
 /// 열기·렌더·캐럿·측정이 모두 **엔진 스레드 하나**로만 들어간다.
 /// `.sheet` 가 아니라 `.fullScreen` 으로 띄운다 — 리모컨 누름이 밖으로 새기 때문이다(설계 8.1절).
 public final class DocumentViewerViewController: GCEventViewController {
-    private let fileURL: URL
-    private let password: String?
+    let fileURL: URL
+    let password: String?
 
-    private var documentFormat: HwpDocumentFormat = .unknown
-    private var session: RhwpSession?
-    private var pipeline: PageRenderPipeline?
-    private var caretController: CaretSelectionController?
+    var documentFormat: HwpDocumentFormat = .unknown
+    var session: RhwpSession?
+    var pipeline: PageRenderPipeline?
+    var caretController: CaretSelectionController?
     /// 3단계 편집 코어. 읽기 전용 문서(HWP 3.0)에서는 만들지 않는다.
-    private var editor: DocumentEditor?
+    var editor: DocumentEditor?
     /// 편집 뒤 다시 그리기 — 한 번에 하나만 돌리고, 도는 동안 들어온 편집은 끝나고 한 번 더 그린다.
-    private var rerenderInFlight = false
-    private var rerenderDirty = false
+    var rerenderInFlight = false
+    var rerenderDirty = false
     /// 마지막 편집 결과의 캐럿·선택(쪽이 바뀌어 다시 그릴 때 다시 얹는다).
-    private var lastCaret: RhwpCaretRect? {
+    var lastCaret: RhwpCaretRect? {
         didSet { if lastCaret != nil { revealCaretPending = true } }
     }
     /// 새 캐럿이 오면 한 번 화면 안으로 스크롤한다(사용자가 휠로 움직인 뒤에는 끌어오지 않는다).
-    private var revealCaretPending = false
+    var revealCaretPending = false
     /// 마지막 사용자 저장 뒤 문서가 바뀌었는가 — Esc·닫기 때 확인.
-    private var dirtySinceSave = false
+    var dirtySinceSave = false
     /// 겹글쇠(Ctrl+N,T 등)의 첫 키를 눌러 둔 상태.
-    private var pendingChord: String?
+    var pendingChord: String?
     /// F3 을 누른 횟수(0 = 블록 아님) · F5 칸 블록 중인가.
-    private var blockStage = 0
-    private var cellBlockMode = false
-    private var lastSelectionRects: [RhwpSelectionRect] = []
-    private var editNote: String?
+    var blockStage = 0
+    var cellBlockMode = false
+    var lastSelectionRects: [RhwpSelectionRect] = []
+    var editNote: String?
     /// 화면에 그려져 있는 쪽. 쪽을 바꾼 뒤 새 그림이 오기 전에는 nil — 그동안 캐럿을 얹지 않는다.
-    private var shownPage: UInt32?
-    private var benchmark: ForegroundBenchmarkHarness?
+    var shownPage: UInt32?
+    var benchmark: ForegroundBenchmarkHarness?
 
-    private var totalPages: UInt32 = 1
-    private var page: UInt32 = 1
-    private var renderScale = 2.0
-    private var activeToggleActionIDs: Set<String> = ["PG-19.fitPage", "VW-05"]
-    private var isEngineEditing = false
+    var totalPages: UInt32 = 1
+    var page: UInt32 = 1
+    var renderScale = 2.0
+    var activeToggleActionIDs: Set<String> = ["PG-19.fitPage", "VW-05"]
+    var isEngineEditing = false
 
     /// 리모컨 조작 대상. false(문서) = 좌우 쪽 넘김·상하 스크롤, true(리본) = 포커스 엔진이 기능키 사이를 옮긴다.
     /// 둘을 가르지 않으면 리모컨 좌우 한 번에 리본 탭 이동과 쪽 넘김이 **같이** 일어난다(2026-12-10 실기기).
     /// 마우스·키보드의 포커스 요청은 모드와 무관하게 통과한다(FocusDriver.isRequesting).
-    private var ribbonMode = false {
+    var ribbonMode = false {
         didSet {
             guard ribbonMode != oldValue else { return }
             ribbon.setExpanded(ribbonMode)      // 문서 모드 = 탭 줄만, 리본 모드 = 기능키까지(문서 위에 덮음)
@@ -55,22 +55,22 @@ public final class DocumentViewerViewController: GCEventViewController {
         }
     }
 
-    private let statusBar = UIView()
-    private let statusLabel = UILabel()
-    private let readOnlyLabel = UILabel()
-    private let ribbon = RibbonBarView()
-    private let canvas = PageCanvasView()
-    private let liveLayer = LiveEditLayerView()
-    private let decorations = DecorationOverlayView()
+    let statusBar = UIView()
+    let statusLabel = UILabel()
+    let readOnlyLabel = UILabel()
+    let ribbon = RibbonBarView()
+    let canvas = PageCanvasView()
+    let liveLayer = LiveEditLayerView()
+    let decorations = DecorationOverlayView()
 
-    private let nasOrigin: NasOrigin?
-    private var isSaving = false
+    let nasOrigin: NasOrigin?
+    var isSaving = false
     /// 칸 캐럿일 때 칸 주소(상태줄, TB-42).
-    private var cellAddress: String?
+    var cellAddress: String?
     /// 자동 저장(FL-11) — 마지막 자동 저장 뒤 문서가 바뀌었는가. 2분마다 본다.
-    private var dirtySinceAutosave = false
-    private var autosaveTimer: Timer?
-    private var autosaveOffered = false
+    var dirtySinceAutosave = false
+    var autosaveTimer: Timer?
+    var autosaveOffered = false
 
     public init(fileURL: URL, password: String? = nil, nasOrigin: NasOrigin? = nil) {
         self.fileURL = fileURL
@@ -125,7 +125,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     // MARK: - 배치
 
-    private func buildLayout() {
+    func buildLayout() {
         statusBar.backgroundColor = RibbonColors.panelBg
         statusBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(statusBar)
@@ -189,7 +189,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     // MARK: - 열기
 
-    private func open() {
+    func open() {
         canvas.showLoading()
         let traceId = DiagLog.newTrace()
 
@@ -257,7 +257,7 @@ public final class DocumentViewerViewController: GCEventViewController {
         })
     }
 
-    private func load(page requested: UInt32) {
+    func load(page requested: UInt32) {
         guard let pipeline else { return }
         page = min(max(1, requested), max(1, totalPages))
         decorations.clearAll()
@@ -289,7 +289,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     }
 
     /// 마우스(클릭·끌기)로 캐럿·선택이 바뀌었다.
-    private func apply(_ state: CaretState) {
+    func apply(_ state: CaretState) {
         lastCaret = state.caret
         lastSelectionRects = state.selectionRects
         drawDecorations()
@@ -301,7 +301,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     }
 
     /// 편집기 결과. 캐럿·선택을 얹고, 문서가 바뀌었으면 쪽을 다시 그린다.
-    private func apply(_ update: DocumentEditor.Update) {
+    func apply(_ update: DocumentEditor.Update) {
         if let error = update.error {
             // 넘긴 쪽에 캐럿을 못 두었다 — 편집을 끝낸다. 남겨 두면 보이지 않는 앞 쪽에 글이 들어간다.
             if update.op == "placePage" {
@@ -389,7 +389,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     }
 
     /// 지금 쪽의 캐럿·선택만 그린다(다른 쪽 것은 숨긴다).
-    private func drawDecorations() {
+    func drawDecorations() {
         guard shownPage == page else {              // 옛 쪽 그림 위에 새 쪽 좌표로 그리지 않는다
             decorations.updateCaret(viewRect: nil)
             decorations.updateSelection(viewRects: [])
@@ -409,7 +409,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     /// 편집 뒤 지금 쪽을 다시 그린다. 화면을 비우지 않고(깜박임 없이) 새 그림으로 바꾼다.
     /// 캐시 키에 리비전이 들어 있어 옛 그림은 맞지 않는다.
-    private func rerenderCurrentPage() {
+    func rerenderCurrentPage() {
         guard let pipeline else { return }
         if rerenderInFlight { rerenderDirty = true; return }
         rerenderInFlight = true
@@ -437,13 +437,13 @@ public final class DocumentViewerViewController: GCEventViewController {
     }
 
     /// 문서 위에 캐럿이 있어 키보드가 글을 고치는 상태인가.
-    private var isTextEditing: Bool {
+    var isTextEditing: Bool {
         editor != nil && (caretController?.hasCaret ?? false)
     }
 
     /// Esc(편집) — ① 조합 중이면 글자를 굳히고 편집 끝(Rob 2026-12-23: 버리지 않는다)
     /// ② 선택이 있으면 선택 풀기 ③ 아니면 편집 끝(보기 모드). 문서는 닫지 않는다.
-    private func escapeInEditing() {
+    func escapeInEditing() {
         guard let editor else { endTextEditing(); return }
         let hasSelection = caretController?.currentSelection.map { $0.anchor != $0.focus } ?? false
         let step = editor.isComposing ? 1 : (hasSelection || blockStage > 0 ? 2 : 3)
@@ -458,7 +458,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     }
 
     /// Esc(보기) — ① 배율을 직접 바꿨으면 기본 맞춤으로 ② 아니면 문서 닫기(저장 안 한 편집이 있으면 묻는다).
-    private func escapeInView() {
+    func escapeInView() {
         if canvas.fitMode.isCustom {
             DiagLog.info(.input, "escape", detail: "context=view step=1")
             canvas.setFitMode(PageFitMode.saved)
@@ -470,7 +470,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     }
 
     /// 닫기 — 저장하지 않은 편집이 있으면 먼저 묻는다(자동 저장본은 남는다).
-    private func requestClose() {
+    func requestClose() {
         editor?.finishComposition()
         guard dirtySinceSave, !documentFormat.isPermanentlyReadOnly else { dismiss(animated: true); return }
         let alert = UIAlertController(title: "저장하지 않은 편집이 있습니다",
@@ -487,7 +487,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     }
 
     /// 표·그림 등이 함께 지워질 때 묻는다.
-    private func askObjects(_ text: String, _ proceed: @escaping () -> Void) {
+    func askObjects(_ text: String, _ proceed: @escaping () -> Void) {
         guard presentedViewController == nil else { return }
         let alert = UIAlertController(title: "함께 지울까요?",
                                       message: "지우려는 범위에 든 개체도 함께 지워집니다: \(text)\n(지운 뒤 Ctrl+Z 로 되돌릴 수 있습니다)",
@@ -501,12 +501,12 @@ public final class DocumentViewerViewController: GCEventViewController {
     }
 
     /// F3 블록·F5 칸 블록 키 상태를 푼다. 엔진이 든 칸 범위는 두어 리본의 '합치기'가 그대로 되게 한다.
-    private func resetBlockKeys() {
+    func resetBlockKeys() {
         blockStage = 0
         cellBlockMode = false
     }
 
-    private func endTextEditing() {
+    func endTextEditing() {
         resetBlockKeys()
         editor?.endEditing()              // 조합을 굳히고 세대를 올린다
         caretController?.clear()
@@ -518,7 +518,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     // MARK: - 리본
 
-    private func wireRibbon() {
+    func wireRibbon() {
         ribbon.onTabTapped = { [weak self] _ in self?.setRibbonMode(true) }   // 접힌 탭 줄을 누르면 펼친다
         ribbon.onAction = { [weak self] item in
             guard let self else { return }
@@ -598,12 +598,12 @@ public final class DocumentViewerViewController: GCEventViewController {
         }
     }
 
-    private func toggle(_ actionID: String, on: Bool) {
+    func toggle(_ actionID: String, on: Bool) {
         if on { activeToggleActionIDs.insert(actionID) } else { activeToggleActionIDs.remove(actionID) }
     }
 
     /// 선택 여부를 주지 않으면 지금 선택을 본다 — 기본값 false 로 두면 다른 갱신이 복사·오려두기를 꺼 버린다(Gemini 높음).
-    private func refreshRibbon(hasTextSelection: Bool? = nil) {
+    func refreshRibbon(hasTextSelection: Bool? = nil) {
         let selected = hasTextSelection ?? !(caretController?.currentSelection?.isCaret ?? true)
         ribbon.refresh(context: RibbonContext(
             isReadOnlyDocument: documentFormat.isPermanentlyReadOnly,
@@ -613,7 +613,7 @@ public final class DocumentViewerViewController: GCEventViewController {
                        activeToggleActionIDs: activeToggleActionIDs)
     }
 
-    private func showDocumentInfo() {
+    func showDocumentInfo() {
         guard let session else { return }
         RhwpEngineThread.shared.perform({
             try session.request(.info, as: RhwpInfoResult.self)
@@ -623,7 +623,7 @@ public final class DocumentViewerViewController: GCEventViewController {
         })
     }
 
-    private func updateStatus(note: String? = nil) {
+    func updateStatus(note: String? = nil) {
         let footprint = Int(MachTaskMemory.currentFootprintMB().rounded())
         var line = "\(fileURL.lastPathComponent) · 쪽 \(page)/\(totalPages)"
             + " · \(documentFormat.rawValue.uppercased()) · \(footprint)MB"
@@ -676,7 +676,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     /// began 을 시스템에 넘긴 누름만 ended·cancelled 도 넘긴다. 모드를 바꾼 누름(문서에서 선택 → 리본)의
     /// ended 만 시스템에 가면 포커스된 리본 단추가 **같은 누름으로** 눌린다 — 그래서 짝을 기억한다.
-    private var passedPresses: Set<ObjectIdentifier> = []
+    var passedPresses: Set<ObjectIdentifier> = []
 
     public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let pass = presses.filter { passedPresses.remove(ObjectIdentifier($0)) != nil }
@@ -688,7 +688,7 @@ public final class DocumentViewerViewController: GCEventViewController {
         if !pass.isEmpty { super.pressesCancelled(pass, with: event) }
     }
 
-    private func documentModePress(_ type: UIPress.PressType) {
+    func documentModePress(_ type: UIPress.PressType) {
         switch type {
         case .leftArrow:  goToPage(page == 1 ? 1 : page - 1)
         case .rightArrow: goToPage(page + 1)
@@ -700,14 +700,14 @@ public final class DocumentViewerViewController: GCEventViewController {
         }
     }
 
-    private func setRibbonMode(_ on: Bool) {
+    func setRibbonMode(_ on: Bool) {
         ribbonMode = on
         if on, FocusDriver.shared.focusedView == nil || !(FocusDriver.shared.focusedView?.isDescendant(of: ribbon) ?? false) {
             FocusDriver.shared.moveFocusSequential(forward: true)
         }
     }
 
-    private func goToPage(_ p: UInt32) {
+    func goToPage(_ p: UInt32) {
         let target = min(max(1, p), totalPages)
         guard target != page || canvas.currentPage == nil else { return }
         resetBlockKeys()
@@ -834,7 +834,7 @@ extension DocumentViewerViewController: KeyCommandTarget {
     }
 
     /// 보기·편집 어디서나 같은 한/글 단축키(파일·찾기·쪽 이동·두 번 누르기의 첫 키).
-    private func handleHancomCommon(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
+    func handleHancomCommon(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
         let command = KeyboardProfileStore.shared.isShortcut(modifiers)
         let alt = modifiers.contains(.alternate) && !command
         let shift = modifiers.contains(.shift)
@@ -889,7 +889,7 @@ extension DocumentViewerViewController: KeyCommandTarget {
     }
 
     /// 두 번 누르기(겹글쇠) 단축키의 둘째 키 — Ctrl+N,T 등.
-    private func finishChord(_ first: String, code: Int, modifiers: UIKeyModifierFlags) -> Bool {
+    func finishChord(_ first: String, code: Int, modifiers: UIKeyModifierFlags) -> Bool {
         pendingChord = nil
         resetBlockKeys()
         editNote = nil
@@ -928,7 +928,7 @@ extension DocumentViewerViewController: KeyCommandTarget {
         return true
     }
 
-    private func notYet(_ name: String) {
+    func notYet(_ name: String) {
         editNote = "\(name) — 아직 없는 기능입니다(F1=단축키 도움말)"
         updateStatus()
     }
@@ -938,7 +938,7 @@ extension DocumentViewerViewController: KeyCommandTarget {
 
 extension DocumentViewerViewController {
     /// 캐럿이 있을 때의 키. 처리했으면 true. 확대(Ctrl+=) 등은 아래 공통 처리로 넘긴다.
-    fileprivate func handleEditKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
+    func handleEditKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
         guard let editor else { return false }
         let profile = KeyboardProfileStore.shared
         // 단축키 수식키는 키보드 설정에서 기억한 것(윈도우 배열 Ctrl · 맥 배열 ⌘).
@@ -1125,7 +1125,7 @@ extension DocumentViewerViewController {
     }
 
     /// Alt+C — 블록이 없으면 모양 복사, 블록이 있으면 복사해 둔 글자 모양을 입힌다(한/글과 같다).
-    private func copyOrPasteFormat() {
+    func copyOrPasteFormat() {
         let hasSelection = !(caretController?.currentSelection?.isCaret ?? true)
         if hasSelection, editor?.copiedFormat != nil {
             pasteFormat()                // 모두 · 글자만 · 문단만 고르기
@@ -1135,7 +1135,7 @@ extension DocumentViewerViewController {
     }
 
     /// Alt+L — 글자 모양 한곳에.
-    private func presentCharMenu() {
+    func presentCharMenu() {
         let sheet = UIAlertController(title: "글자 모양", message: "블록으로 고른 글에 적용합니다", preferredStyle: .actionSheet)
         let items: [(String, () -> Void)] = [
             ("글꼴…", { [weak self] in self?.presentFontMenu() }),
@@ -1153,7 +1153,7 @@ extension DocumentViewerViewController {
     }
 
     /// Alt+Insert · Alt+Delete — 줄·칸 추가·지우기.
-    private func presentTableRowColumnMenu(delete: Bool) {
+    func presentTableRowColumnMenu(delete: Bool) {
         guard let editor else { return }
         let sheet = UIAlertController(title: delete ? "줄·칸 지우기" : "줄·칸 추가하기", message: nil, preferredStyle: .actionSheet)
         let items = delete ? [("줄 지우기", "deleteRow"), ("칸 지우기", "deleteCol")]
@@ -1165,7 +1165,7 @@ extension DocumentViewerViewController {
     }
 
     /// Ctrl+F10 — 자주 쓰는 기호.
-    private func presentSymbolMenu() {
+    func presentSymbolMenu() {
         guard let editor else { return }
         let sheet = UIAlertController(title: "문자표", message: nil, preferredStyle: .actionSheet)
         for symbol in ["※", "○", "●", "□", "■", "△", "▲", "▶", "→", "⇒", "·", "「」", "『』", "~", "±", "×", "℃", "㎡", "㎥", "①", "②", "③"] {
@@ -1178,7 +1178,7 @@ extension DocumentViewerViewController {
     // MARK: 4단계 — 저장·찾기·모양
 
     /// ⌘S · 리본 저장 — 사본 `이름 (편집).hwpx` 로 저장하고, NAS 에서 연 문서면 같은 폴더에 올린다.
-    fileprivate func saveDocument(mode: DocumentSaver.Mode = .copy) {
+    func saveDocument(mode: DocumentSaver.Mode = .copy) {
         guard let session, !documentFormat.isPermanentlyReadOnly else { return }
         guard !isSaving else {
             editNote = "저장하는 중입니다(자동 저장 포함) — 잠시 뒤 다시 저장하십시오"
@@ -1217,7 +1217,7 @@ extension DocumentViewerViewController {
     }
 
     /// 찾기(·바꾸기) 창. 글은 시스템 입력 창으로 받는다(한글 입력이 되는 곳).
-    fileprivate func presentFindDialog(replace: Bool) {
+    func presentFindDialog(replace: Bool) {
         guard let editor else { return }
         editor.finishComposition()
         let alert = UIAlertController(title: replace ? "찾아 바꾸기" : "찾기", message: nil, preferredStyle: .alert)
@@ -1253,13 +1253,13 @@ extension DocumentViewerViewController {
     }
 
     /// ⌘G · F3 — 마지막 찾은 글로 다시 찾는다.
-    fileprivate func findNext(forward: Bool) {
+    func findNext(forward: Bool) {
         guard let editor else { return }
         guard let query = editor.lastQuery else { presentFindDialog(replace: false); return }
         editor.find(query, forward: forward)
     }
 
-    fileprivate func presentFontSizeMenu() {
+    func presentFontSizeMenu() {
         guard let editor else { return }
         let sheet = UIAlertController(title: "글자 크기", message: "선택한 글에 적용합니다", preferredStyle: .actionSheet)
         for (title, delta) in [("+1pt  (⌘])", 1), ("+2pt", 2), ("−1pt  (⌘[)", -1), ("−2pt", -2)] {
@@ -1269,7 +1269,7 @@ extension DocumentViewerViewController {
         present(sheet, animated: true)
     }
 
-    fileprivate func presentColorMenu() {
+    func presentColorMenu() {
         guard let editor else { return }
         let sheet = UIAlertController(title: "글자 색", message: "선택한 글에 적용합니다", preferredStyle: .actionSheet)
         let colors: [(String, String)] = [("검정", "#000000"), ("빨강", "#C00000"), ("파랑", "#0070C0"),
@@ -1284,7 +1284,7 @@ extension DocumentViewerViewController {
     // MARK: 글꼴
 
     /// 글꼴 — 문서에 등록된 한글 글꼴 + 앱에 든 글꼴. 고른 글에 입힌다.
-    fileprivate func presentFontMenu() {
+    func presentFontMenu() {
         guard let editor else { return }
         editor.loadFonts { [weak self] docFonts in
             guard let self, self.editor === editor else { return }
@@ -1306,7 +1306,7 @@ extension DocumentViewerViewController {
     // MARK: 누름틀
 
     /// 리본 '누름틀' — 캐럿이 누름틀 안이면 그 값을 넣고, 아니면 목록을 보인다.
-    fileprivate func fillFieldAtCaret() {
+    func fillFieldAtCaret() {
         guard let editor else { return }
         editor.fieldAtCaret { [weak self] field in
             guard let self, self.editor === editor else { return }
@@ -1315,7 +1315,7 @@ extension DocumentViewerViewController {
     }
 
     /// 문서의 누름틀 목록 — 골라서 값을 넣는다(서식 문서 채우기).
-    fileprivate func presentFieldList() {
+    func presentFieldList() {
         guard let editor else { return }
         editor.loadFields { [weak self] fields in
             guard let self, self.editor === editor else { return }
@@ -1338,7 +1338,7 @@ extension DocumentViewerViewController {
         }
     }
 
-    fileprivate func presentFieldValue(_ field: RhwpFieldEntry) {
+    func presentFieldValue(_ field: RhwpFieldEntry) {
         guard let editor else { return }
         let title = field.name.isEmpty ? "누름틀" : field.name
         let alert = UIAlertController(title: title, message: field.guide.isEmpty ? nil : "안내: \(field.guide)",
@@ -1357,7 +1357,7 @@ extension DocumentViewerViewController {
     }
 
     /// 캐럿 자리에 누름틀을 새로 넣는다(안내문 필수, 이름은 골라서).
-    fileprivate func presentInsertField() {
+    func presentInsertField() {
         guard let editor else { return }
         guard caretController?.hasCaret == true else {
             editNote = "누름틀을 넣을 자리를 먼저 누르십시오"
@@ -1384,7 +1384,7 @@ extension DocumentViewerViewController {
 
     // MARK: 문단 모양
 
-    private func paragraphSheet(_ title: String,
+    func paragraphSheet(_ title: String,
                                 _ items: [(String, (DocumentEditor) -> Void)]) {
         guard let editor else { return }
         let sheet = UIAlertController(title: title, message: "고른 문단(없으면 캐럿이 있는 문단)에 적용합니다",
@@ -1400,20 +1400,20 @@ extension DocumentViewerViewController {
         present(sheet, animated: true)
     }
 
-    fileprivate func presentLineSpacingMenu() {
+    func presentLineSpacingMenu() {
         paragraphSheet("줄 간격", [100, 130, 160, 180, 200, 250, 300].map { v in
             (v == 160 ? "\(v)% (기본)" : "\(v)%", { $0.setLineSpacing(v) })
         })
     }
 
-    fileprivate func presentMarginMenu() {
+    func presentMarginMenu() {
         paragraphSheet("왼쪽 여백", [
             ("늘리기 (+10pt)", { $0.stepMargin(1) }),
             ("줄이기 (−10pt)", { $0.stepMargin(-1) }),
         ])
     }
 
-    fileprivate func presentIndentMenu() {
+    func presentIndentMenu() {
         paragraphSheet("첫 줄", [
             ("들여쓰기 (+10pt)", { $0.stepIndent(1) }),
             ("내어쓰기 (−10pt)", { $0.stepIndent(-1) }),
@@ -1422,7 +1422,7 @@ extension DocumentViewerViewController {
     }
 
     /// 오른쪽 클릭 메뉴의 "문단 모양…" — 정렬·줄 간격·여백·첫 줄·글머리표·번호를 한곳에.
-    fileprivate func presentParagraphMenu() {
+    func presentParagraphMenu() {
         paragraphSheet("문단 모양", [
             ("왼쪽 정렬", { $0.align("left") }), ("가운데 정렬", { $0.align("center") }),
             ("오른쪽 정렬", { $0.align("right") }), ("양쪽 정렬", { $0.align("justify") }),
@@ -1441,12 +1441,12 @@ extension DocumentViewerViewController {
     // MARK: 표
 
     /// 캐럿이 표 칸 안에 있는가.
-    fileprivate var caretInCell: Bool {
+    var caretInCell: Bool {
         !(caretController?.currentSelection?.focus.cellPath.isEmpty ?? true)
     }
 
     /// 표 만들기 — 자주 쓰는 크기 + 직접 입력. 본문 캐럿 자리에 넣고 첫 칸으로 들어간다.
-    fileprivate func presentCreateTableMenu() {
+    func presentCreateTableMenu() {
         guard let editor else { return }
         guard isTextEditing, !caretInCell else {
             editNote = caretInCell ? "표 안에 표는 아직 안 됩니다" : "표를 넣을 자리를 먼저 누르십시오"
@@ -1466,7 +1466,7 @@ extension DocumentViewerViewController {
         present(sheet, animated: true)
     }
 
-    fileprivate func presentCustomTableSize() {
+    func presentCustomTableSize() {
         guard let editor else { return }
         let alert = UIAlertController(title: "표 크기", message: "줄 1~64, 칸 1~32", preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "줄 수"; $0.keyboardType = .numberPad }
@@ -1485,7 +1485,7 @@ extension DocumentViewerViewController {
         present(alert, animated: true)
     }
 
-    fileprivate func presentTableInsertMenu(rows: Bool) {
+    func presentTableInsertMenu(rows: Bool) {
         guard let editor else { return }
         guard caretInCell else {
             editNote = "표 칸을 먼저 누르십시오"
@@ -1505,7 +1505,7 @@ extension DocumentViewerViewController {
     }
 
     /// 처음 편집을 시작할 때 키보드 설정이 없으면 한 번 권한다(Rob 2026-12-11).
-    fileprivate func offerKeyboardSetupIfNeeded() {
+    func offerKeyboardSetupIfNeeded() {
         let key = "keyboard.setupOffered"
         guard KeyboardProfileStore.shared.profile == nil,
               !UserDefaults.standard.bool(forKey: key),
@@ -1525,7 +1525,7 @@ extension DocumentViewerViewController {
     }
 
     /// 문서 위 오른쪽 클릭 메뉴(Rob 2026-12-11: 윈도우 방식). 마우스·키보드·리모컨으로 고른다.
-    fileprivate func presentContextMenu() {
+    func presentContextMenu() {
         guard let editor else {
             DiagLog.info(.input, "context menu", detail: "readonly=1")
             return
@@ -1586,7 +1586,7 @@ extension DocumentViewerViewController {
 // MARK: - 마우스 (PointerController 가 준다)
 
 extension DocumentViewerViewController: PointerContentTarget {
-    private func canvasPoint(_ windowPoint: CGPoint) -> CGPoint {
+    func canvasPoint(_ windowPoint: CGPoint) -> CGPoint {
         canvas.convert(windowPoint, from: nil)
     }
 
@@ -1645,7 +1645,7 @@ extension DocumentViewerViewController: RemotePressTarget {
 
 extension DocumentViewerViewController {
 
-    fileprivate func presentCharMoreMenu() {
+    func presentCharMoreMenu() {
         menuSheet("글자 모양", [
             ("위 첨자 켜기/끄기", { $0.toggle(.superscript) }),
             ("아래 첨자 켜기/끄기", { $0.toggle(.subscriptText) }),
@@ -1657,21 +1657,21 @@ extension DocumentViewerViewController {
         ], message: "선택한 글에 적용합니다")
     }
 
-    fileprivate func presentShadeMenu() {
+    func presentShadeMenu() {
         let colors: [(String, String)] = [("노랑", "#FFFF00"), ("연두", "#C6EFCE"), ("하늘", "#BDD7EE"),
                                           ("분홍", "#F8CBAD"), ("회색", "#D9D9D9"), ("없애기", "#FFFFFF")]
         menuSheet("글자 음영", colors.map { name, hex -> (String, (DocumentEditor) -> Void) in (name, { $0.setShadeColor(hex) }) },
                   message: "선택한 글에 적용합니다")
     }
 
-    fileprivate func presentSpacingMenu() {
+    func presentSpacingMenu() {
         menuSheet("자간", [-10, -5, 5, 10].map { d -> (String, (DocumentEditor) -> Void) in
             (d > 0 ? "넓게 +\(d)%" : "좁게 \(d)%", { $0.stepLetterSpacing(d) })
         }, message: "선택한 글에 적용합니다(−50~50%)")
     }
 
     /// 단추 목록 시트(글자 메뉴 공용).
-    private func menuSheet(_ title: String, _ items: [(String, (DocumentEditor) -> Void)], message: String) {
+    func menuSheet(_ title: String, _ items: [(String, (DocumentEditor) -> Void)], message: String) {
         guard let editor else { return }
         let sheet = UIAlertController(title: title, message: message, preferredStyle: .actionSheet)
         for (index, (name, run)) in items.enumerated() {
@@ -1684,7 +1684,7 @@ extension DocumentViewerViewController {
         present(sheet, animated: true)
     }
 
-    fileprivate func copyFormat() {
+    func copyFormat() {
         editor?.copyFormat { [weak self] ok in
             self?.editNote = ok ? "모양을 복사했습니다 — 붙일 글을 블록으로 고르고 Alt+C" : "캐럿을 먼저 두십시오"
             self?.updateStatus()
@@ -1692,7 +1692,7 @@ extension DocumentViewerViewController {
     }
 
     /// 모양 붙이기(ED-18·ED-19·PA-22) — 글자 모양은 고른 글에, 문단 모양은 캐럿 문단에.
-    fileprivate func pasteFormat() {
+    func pasteFormat() {
         guard let editor, editor.copiedFormat != nil else {
             editNote = "먼저 모양을 복사하십시오(Alt+C)"
             updateStatus()
@@ -1714,7 +1714,7 @@ extension DocumentViewerViewController {
     }
 
     /// 찾아가기(ED-28·PG-38) — 쪽 번호.
-    fileprivate func presentGoTo() {
+    func presentGoTo() {
         let alert = UIAlertController(title: "찾아가기", message: "쪽 1~\(totalPages)", preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "쪽 번호"; $0.keyboardType = .numberPad }
         alert.addAction(UIAlertAction(title: "가기", style: .default) { [weak alert, weak self] _ in
@@ -1733,7 +1733,7 @@ extension DocumentViewerViewController {
     }
 
     /// 문서 정보·통계(FL-10·RV-05·ED-34).
-    fileprivate func presentDocumentInfo() {
+    func presentDocumentInfo() {
         guard let editor else { showDocumentInfo(); return }   // 읽기 전용 문서는 쪽 수 요약만
         let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int) ?? 0
         editor.loadStats { [weak self] result in
@@ -1757,7 +1757,7 @@ extension DocumentViewerViewController {
     }
 
     /// 다른 이름으로 저장(FL-04) — 사본 / 원본 덮어쓰기(FL-13, .bak 남김).
-    fileprivate func presentSaveMenu() {
+    func presentSaveMenu() {
         let sheet = UIAlertController(title: "저장", message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "사본으로 저장 — \(DocumentSaver.copyName(for: fileURL))",
                                       style: .default) { [weak self] _ in
@@ -1775,7 +1775,7 @@ extension DocumentViewerViewController {
     }
 
     /// 저장 검증 보고(FL-22·AP-05)·저장 경로(AP-06)·ZIP 구조(FL-23).
-    fileprivate func presentSaveReport(_ r: DocumentSaver.Report) {
+    func presentSaveReport(_ r: DocumentSaver.Report) {
         var lines = ["파일: \(r.localURL.lastPathComponent) (\(r.bytes / 1024)KB, \(r.ms)ms)",
                      "방식: " + (r.mode == .overwrite ? "원본 덮어쓰기" : "사본"),
                      "저장 경로: \(r.pathNote)",
@@ -1794,7 +1794,7 @@ extension DocumentViewerViewController {
     }
 
     /// 내보내기(FL-08) — PDF·글.
-    fileprivate func presentExportMenu() {
+    func presentExportMenu() {
         guard let session else { return }
         let sheet = UIAlertController(title: "내보내기",
                                       message: nasOrigin == nil ? "앱 안 Export 폴더에 씁니다"
@@ -1831,14 +1831,14 @@ extension DocumentViewerViewController {
 
     // 자동 저장·복구(FL-11·FL-25·TL-06)
 
-    fileprivate func startAutosave() {
+    func startAutosave() {
         autosaveTimer?.invalidate()
         autosaveTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
             self?.autosaveTick()
         }
     }
 
-    private func autosaveTick() {
+    func autosaveTick() {
         // 조합 중·저장 중에는 건너뛴다(조합을 억지로 굳히지 않는다).
         guard dirtySinceAutosave, let session, !isSaving, editor?.isComposing != true else { return }
         isSaving = true
@@ -1856,14 +1856,14 @@ extension DocumentViewerViewController {
             }
     }
 
-    fileprivate func discardAutosave() {
+    func discardAutosave() {
         guard let url = DocumentSaver.autosaveURL(for: fileURL) else { return }
         try? FileManager.default.removeItem(at: url)
         dirtySinceAutosave = false
     }
 
     /// 원본보다 새 자동 저장본이 있으면 열지 묻는다.
-    fileprivate func offerAutosaveRestore() {
+    func offerAutosaveRestore() {
         guard !autosaveOffered, editor != nil, let auto = DocumentSaver.autosaveURL(for: fileURL),
               fileURL.standardizedFileURL != auto.standardizedFileURL else { return }
         autosaveOffered = true

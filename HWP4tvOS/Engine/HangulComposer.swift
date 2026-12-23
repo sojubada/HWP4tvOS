@@ -180,6 +180,107 @@ struct HangulComposer {
     }
 }
 
+/// 글자판(TL-01·ED-31·TL-10). 두벌식은 조합기의 자모 표를, 세벌식은 첫소리·가운뎃소리·끝소리 자리를 따로 쓴다.
+enum HangulLayout: String, CaseIterable {
+    case two, three390, threeFinal, custom
+
+    enum Key: Equatable { case jamo(UInt16), cho(UInt16), jung(UInt16), jong(UInt16), text(String) }
+
+    var name: String {
+        switch self {
+        case .two: return "두벌식"
+        case .three390: return "세벌식 390"
+        case .threeFinal: return "세벌식 최종"
+        case .custom: return "사용자 글자판"
+        }
+    }
+    static var current: HangulLayout {
+        get { HangulLayout(rawValue: UserDefaults.standard.string(forKey: "hangul.layout") ?? "") ?? .two }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "hangul.layout") }
+    }
+    /// 사용자 글자판 — 두벌식 위에 바꾼 자리만 적는다. 값: "ㄱ"(자모) 또는 넣을 글.
+    static var customKeys: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: "hangul.custom") as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "hangul.custom") }
+    }
+
+    func key(_ latin: Character) -> Key? {
+        switch self {
+        case .two: return HangulComposer.jamo(forLatin: latin).map(Key.jamo)
+        case .custom:
+            if let v = Self.customKeys[String(latin)], let u = v.utf16.first {
+                return v.count == 1 && (0x3131...0x3163).contains(u) ? .jamo(u) : .text(v)
+            }
+            return HangulComposer.jamo(forLatin: latin).map(Key.jamo)
+        case .three390: return Self.common[latin] ?? Self.shift390[latin]
+        case .threeFinal: return Self.common[latin] ?? Self.shiftFinal[latin]
+        }
+    }
+
+    private static func table(cho: String = "", jung: String = "", jong: String = "", text: String = "") -> [Character: Key] {
+        var out: [Character: Key] = [:]
+        func add(_ s: String, _ make: (String) -> Key) {
+            for pair in s.split(separator: " ") where pair.count >= 2 { out[pair.first!] = make(String(pair.dropFirst())) }
+        }
+        add(cho) { .cho($0.utf16.first!) }
+        add(jung) { .jung($0.utf16.first!) }
+        add(jong) { .jong($0.utf16.first!) }
+        add(text) { .text($0) }
+        return out
+    }
+    private static let common = table(
+        cho: "0ㅋ yㄹ uㄷ iㅁ oㅊ pㅍ hㄴ jㅇ kㄱ lㅈ ;ㅂ 'ㅌ nㅅ mㅎ",
+        jung: "4ㅛ 5ㅠ 6ㅑ 7ㅖ 8ㅢ 9ㅜ eㅕ rㅐ tㅓ dㅣ fㅏ gㅡ cㅔ vㅗ bㅜ /ㅗ",
+        jong: "1ㅎ 2ㅆ 3ㅂ qㅅ wㄹ aㅇ sㄴ zㅁ xㄱ")
+    private static let shiftFinal = table(
+        jung: "Gㅒ",
+        jong: "!ㄲ @ㄺ #ㅈ $ㄿ %ㄾ Qㅍ Wㅌ Eㄵ Rㅀ Tㄽ Aㄷ Sㄶ Dㄼ Fㄻ Zㅊ Xㅄ Cㅋ Vㄳ",
+        text: "^= &“ *” (' )~ Y5 U6 I7 O8 P9 H0 J1 K2 L3 :4 \"· B? N- M\" <, >. ?!")
+    private static let shift390 = table(
+        jung: "Rㅒ",
+        jong: "!ㅈ Qㅍ Wㅌ Eㅋ Aㄷ Sㄶ Dㄺ Fㄲ Zㅊ Xㅄ Cㄻ Vㅀ",
+        text: "T; Y< U7 I8 O9 P> G/ H' J4 K5 L6 B! N0 M1 <2 >3")
+}
+
+extension HangulComposer {
+    private static let doubles: [UInt16: UInt16] = [0x3131: 0x3132, 0x3137: 0x3138, 0x3142: 0x3143, 0x3145: 0x3146, 0x3148: 0x3149]
+
+    /// 글자판의 키 하나. 굳은 글자를 돌려준다.
+    mutating func input(_ key: HangulLayout.Key) -> String {
+        switch key {
+        case .jamo(let j): return input(j)
+        case .text(let t): return flush() + t
+        case .cho(let j):
+            guard let k = Self.cho.firstIndex(of: j) else { return "" }
+            if choIndex >= 0, jungIndex < 0, Self.cho[choIndex] == j, let d = Self.doubles[j], let n = Self.cho.firstIndex(of: d) {
+                choIndex = n
+                return ""
+            }
+            let settled = flush()
+            choIndex = k
+            return settled
+        case .jung(let j):
+            guard let k = Self.jung.firstIndex(of: j) else { return "" }
+            if jungIndex < 0 { jungIndex = k; return "" }
+            if jongIndex == 0, let c = Self.vowelPairs.first(where: { $0.0 == Self.jung[jungIndex] && $0.1 == j })?.2,
+               let n = Self.jung.firstIndex(of: c) {
+                jungIndex = n
+                return ""
+            }
+            let settled = flush()
+            jungIndex = k
+            return settled
+        case .jong(let j):
+            guard choIndex >= 0, jungIndex >= 0, let k = Self.jong.firstIndex(of: j), k > 0 else { return flush() + Self.str(j) }
+            if jongIndex == 0 { jongIndex = k; return "" }
+            let now = Self.jong[jongIndex]
+            let joined = Self.finalPairs.first { $0.0 == now && $0.1 == j }?.2 ?? (now == j ? Self.doubles[j] : nil)
+            if let joined, let n = Self.jong.firstIndex(of: joined) { jongIndex = n; return "" }
+            return flush() + Self.str(j)
+        }
+    }
+}
+
 enum LatinKeyMap {
     private static let digits = Array("1234567890")
     private static let digitsShifted = Array("!@#$%^&*()")

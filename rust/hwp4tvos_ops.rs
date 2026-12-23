@@ -540,6 +540,16 @@ impl DocumentCore {
                 for (s, p, c) in self.h4_objects(at, a)? { self.h4_object_props(s, p, c, &props(a, "props"))?; }
                 Ok((json!({}), None))
             }
+            "objFill" => {
+                let fill = self.h4_fill(a)?.ok_or_else(|| bad("fill"))?;
+                for (s, p, c) in self.h4_objects(at, a)? {
+                    let Control::Shape(shape) = self.h4_control(s, p, c)? else { return Err(bad("채울 수 있는 도형이 아닙니다.")); };
+                    shape.drawing_mut().ok_or_else(|| bad("채울 수 있는 도형이 아닙니다."))?.fill = fill.clone();
+                    self.document.sections[s].raw_stream = None;
+                    self.recompose_section(s);
+                }
+                Ok((json!({}), None))
+            }
             "objMove" => self.h4_object_move(at, a),
             "objLock" => {
                 for (s, p, c) in self.h4_objects(at, a)? {

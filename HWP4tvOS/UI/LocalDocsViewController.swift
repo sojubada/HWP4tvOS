@@ -15,20 +15,29 @@ final class LocalDocsViewController: UITableViewController {
         let source: String
     }
 
-    private static let allowed: Set<String> = ["hwp", "hwpx"]
+    private let allowed: Set<String>
+    private let onPick: ((URL) -> Void)?
     private var items: [Item] = []
     private let traceId = DiagLog.newTrace()
     private let emptyLabel = UILabel()
 
+    init(allowed: Set<String> = ["hwp", "hwpx", "hml"], onPick: ((URL) -> Void)? = nil) {
+        self.allowed = allowed
+        self.onPick = onPick
+        super.init(style: .plain)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) 는 쓰지 않습니다") }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "기기 안 문서"
+        title = onPick == nil ? "기기 안 문서" : "기기 안 파일"
         view.backgroundColor = UIColor(red: 0.078, green: 0.078, blue: 0.094, alpha: 1)
         tableView.backgroundColor = .clear
         tableView.rowHeight = 88
         tableView.cellLayoutMarginsFollowReadableWidth = false
 
-        emptyLabel.text = "앱 안에 hwp·hwpx 문서가 없습니다.\nNAS 에서 한 번 연 문서가 여기 남습니다."
+        emptyLabel.text = "앱 안에 \(allowed.sorted().joined(separator: "·")) 파일이 없습니다.\nNAS 에서 한 번 연 문서가 여기 남습니다."
         emptyLabel.numberOfLines = 0
         emptyLabel.textAlignment = .center
         emptyLabel.font = .systemFont(ofSize: 32, weight: .regular)
@@ -49,6 +58,7 @@ final class LocalDocsViewController: UITableViewController {
             roots.append((caches.appendingPathComponent("NasDocs", isDirectory: true), "NAS 내려받음"))
             // 4단계 6차 — 자동 저장본(복구용)과 원본 덮어쓰기 때 남긴 .bak 은 Saved·NasDocs 옆에서 보인다.
             roots.append((caches.appendingPathComponent("AutoSave", isDirectory: true), "자동 저장본"))
+            for name in ["Export", "Pictures"] { roots.append((caches.appendingPathComponent(name, isDirectory: true), "내보낸 것")) }
         }
         roots.append((URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true), "임시"))
         // Documents 는 읽기도 거부된다(2026-12-11 기기: "don't have permission to view it") — 찾지 않는다.
@@ -80,7 +90,7 @@ final class LocalDocsViewController: UITableViewController {
                     candidates.append(u)
                 }
             }
-            for u in candidates where Self.allowed.contains(u.pathExtension.lowercased()) {
+            for u in candidates where allowed.contains(u.pathExtension.lowercased()) {
                 let path = u.standardizedFileURL.path
                 guard seen.insert(path).inserted else { continue }
                 let v = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
@@ -130,6 +140,10 @@ final class LocalDocsViewController: UITableViewController {
         }
         DiagLog.info(.storage, "local open", traceId: traceId,
                      detail: "file=\(item.url.lastPathComponent) bytes=\(item.bytes) source=\(item.source)")
+        if let onPick {
+            presentingViewController?.dismiss(animated: true) { onPick(item.url) }
+            return
+        }
         present(DocumentViewerViewController(fileURL: item.url), animated: true)
     }
 
