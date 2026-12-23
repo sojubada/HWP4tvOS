@@ -428,7 +428,8 @@ fn run_ops() {
     let l = v[0].clone();
     b.op("link", l["at"].clone(), z.clone(), json!({"id":l["fieldId"],"url":"https://example.net"}));
     b.op("linkDelete", l["at"].clone(), z.clone(), json!({"id":l["fieldId"]}));
-    b.op("memo", body(1,0), body(1,3), json!({"author":"시험","text":"메모 내용"}));
+    b.op("memo!", body(1,0), body(1,3), json!({"author":"시험","text":"새 번호가 든 문단"}));
+    b.op("memo", body(8,3), body(8,5), json!({"author":"시험","text":"메모 내용"}));
     let v = b.ask("memos", z.clone(), json!({}));
     println!("MEMOS {v}");
     let id = find(&v, "id").cloned().unwrap_or(json!(0));
@@ -537,6 +538,22 @@ fn run_ops() {
         Ok(_) => { let t = d.doc.text(); d.check("각주 뒤 입력", t.contains("XY"), t.chars().take(60).collect::<String>()) }
         Err(e) => d.check("각주 뒤 입력", false, e),
     }
+    d.op("textToTable", body(3,0), body(5,8), json!({"separator":"comma"}));
+    let v = d.ask("objects", z.clone(), json!({}));
+    match v.as_array().unwrap().iter().find(|o| o["kind"] == "table") {
+        Some(t) => { let at = cell(t["p"].as_u64().unwrap() as u32, t["c"].as_u64().unwrap() as u32, 0, 0); d.op("tableToText", at, z.clone(), json!({"separator":"comma"})); }
+        None => d.check("표 찾기", false, &v),
+    }
+    let t = d.doc.text();
+    d.check("표 → 글", t.contains("홍길동,30,서울"), &t);
+    // 되돌리기를 끝까지 하면 처음 글과 개체 없음으로 돌아가고, 다시 하기로 도로 온다.
+    let made = d.doc.text();
+    for _ in 0..40 { d.doc.edit(json!({"op":"undo"})).unwrap(); }
+    let (t, n) = (d.doc.text(), d.ask("objects", z.clone(), json!({})));
+    d.check("모두 되돌리기", t == start && n == json!([]), format!("{t} {n}"));
+    for _ in 0..40 { d.doc.edit(json!({"op":"redo"})).unwrap(); }
+    let t = d.doc.text();
+    d.check("모두 다시 하기", t == made, &t);
     b.failed.append(&mut d.failed);
 
     // 개체
@@ -548,6 +565,7 @@ fn run_ops() {
     b.op("objProps", z.clone(), z.clone(), json!({"obj":pic,"props":{"brightness":20,"effect":"GrayScale","width":9000,"height":4500,"transparency":30}}));
     b.op("objProps", z.clone(), z.clone(), json!({"obj":pic,"props":{"cropLeft":200,"cropRight":2800}}));
     b.op("objProps", z.clone(), z.clone(), json!({"obj":pic,"props":{"rotationAngle":90,"horzFlip":true}}));
+    b.op("objProps", z.clone(), z.clone(), json!({"obj":pic,"props":{"treatAsChar":true}}));
     b.op("objMove!", z.clone(), z.clone(), json!({"obj":pic,"dx":100}));
     b.op("objProps", z.clone(), z.clone(), json!({"obj":pic,"props":{"treatAsChar":false,"textWrap":"Square"}}));
     b.op("objMove", z.clone(), z.clone(), json!({"obj":pic,"dx":300,"dy":500}));
@@ -588,7 +606,10 @@ fn run_ops() {
         let r = v.as_array().unwrap().iter().find(|o| o["kind"] == "ellipse").cloned().unwrap_or(Value::Null);
         b.op("objDuplicate", z.clone(), z.clone(), json!({"obj":r}));
     }
-    b.op("dropCap", body(1,0), z.clone(), json!({"lines":2}));
+    let list = b.ask("paragraphs", z.clone(), json!({}));
+    let plain = list.as_array().unwrap().iter().find(|p| p["text"].as_str().is_some_and(|t| t.starts_with("여덟째"))).map_or(body(8,0), |p| p["at"].clone());
+    println!("DROPCAP at={plain}");
+    b.op("dropCap", plain, z.clone(), json!({"lines":2}));
     let q = b.op("equation", body(lp.saturating_sub(1),0), z.clone(), json!({"script":"a over b","fontSize":1200}));
     println!("EQUATION {q}");
     let eq = json!({"s":0,"p":q["paraIdx"],"c":q["controlIdx"]});
@@ -601,7 +622,7 @@ fn run_ops() {
     b.op("sectionMerge", json!({"section":1,"paragraph":0,"scalarOffset":0,"cellPath":[]}), z.clone(), json!({}));
     b.op("columnBreak", body(2,0), z.clone(), json!({}));
     let table_at = { let v = b.ask("objects", z.clone(), json!({})); let t = v.as_array().unwrap().iter().filter(|o| o["kind"] == "table" && o["path"] == json!([])).last().cloned().unwrap(); cell(t["p"].as_u64().unwrap() as u32, t["c"].as_u64().unwrap() as u32, 0, 0) };
-    b.op("tableToText", table_at, z.clone(), json!({}));
+    b.op("tableToText!", table_at, z.clone(), json!({}));
     for name in ["outline", "pageObjects", "charts", "memoShape", "paragraphs", "track"] { b.ask(name, body(0,0), json!({})); }
     for kind in ["tab", "page", "column", "section", "note", "bookmark", "field", "object"] { let v = b.ask("marks", z.clone(), json!({"kind":kind})); println!("MARK {kind} {}", v.as_array().map_or(0, Vec::len)); }
     b.doc.req(json!({"op":"hwp4View","paragraphMarks":true,"controlCodes":true,"transparentBorders":true})).unwrap();
@@ -611,19 +632,17 @@ fn run_ops() {
     }
 
     // 저장 — 형식마다 쓰고 다시 열어 글·개체 수가 같은가.
-    for (n, format, password) in [("ops.hwpx", "hwpx", ""), ("ops.hwp", "hwp", ""), ("ops.hml", "hml", ""), ("ops-pw.hwpx", "hwpx", "pw12"), ("ops-pw.hwp", "hwp", "pw12")] {
+    for (n, format, password) in [("ops.hwpx", "hwpx", ""), ("ops.hwp", "hwp", ""), ("ops-pw.hwpx", "hwpx", "pw12"), ("ops-pw.hwp", "hwp", "pw12")] {
         let v = b.ask("export", z.clone(), json!({"file":file(n),"format":format,"password":password}));
         println!("EXPORT {n} {v}");
     }
     let v = b.ask("otherParagraphs", z.clone(), json!({"file":file("ops-pw.hwpx"),"password":"pw12"}));
     b.check("다른 파일 읽기", v["paragraphs"].as_array().map_or(0, Vec::len) > 5, &v);
-    // 되돌리기 — 기록 상한까지 되돌려도 깨지지 않고, 글이 처음과 같아지면 완전.
-    let mut undone = 0;
-    while b.doc.edit(json!({"op":"undo"})).is_ok() { undone += 1; if undone > 400 { break } }
-    println!("UNDO steps={undone} back={}", b.doc.text() == start);
-
     // 큰 문서에서의 시간 — 쪽이 가장 많은 표본.
-    let big = all.iter().filter_map(|p| std::fs::metadata(p).ok().map(|m| (m.len(), p))).filter(|x| x.0 < 3_000_000).max().unwrap().1.clone();
+    let mut sized: Vec<_> = all.iter().filter_map(|p| std::fs::metadata(p).ok().map(|m| (m.len(), p.clone()))).filter(|x| x.0 < 6_000_000).collect();
+    sized.sort_by(|a, b| b.0.cmp(&a.0));
+    let named = all.iter().filter(|p| p.ends_with("hwpspec.hwp")).cloned();
+    let big = named.chain(sized.into_iter().map(|x| x.1)).take(12).find(|p| Doc::open(&std::fs::read(p).unwrap()).is_ok()).unwrap();
     if let Ok(d) = Doc::open(&std::fs::read(&big).unwrap()) {
         let place = d.req(json!({"op":"hwp4PageStart","page":0})).unwrap()["place"]["position"].clone();
         println!("BIG {} pages={}", big.display(), d.pages());

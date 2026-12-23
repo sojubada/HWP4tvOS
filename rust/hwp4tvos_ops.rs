@@ -616,7 +616,12 @@ impl DocumentCore {
             "memoReply" => memo(self.insert_memo_reply_json_native(int(a, "id", 0) as u32, &json!({"author": text(a, "author"), "text": text(a, "text")}).to_string())),
             "memoText" => memo(self.set_memo_text(int(a, "id", 0) as u32, text(a, "text"))),
             "memoDelete" => memo(self.remove_memo(int(a, "id", 0) as u32)),
-            "memoShape" => memo(self.set_memo_shape_json(None, &props(a, "props"))),
+            "memoShape" => {
+                // 엔진은 모든 값을 한꺼번에 받는다 — 바꾸지 않은 값은 지금 것으로 채운다.
+                let mut now: Value = serde_json::from_str(&self.get_memo_shape_json(0).map_err(|e| bad(e.message))?).unwrap_or(json!({}));
+                if let (Some(now), Some(new)) = (now.as_object_mut(), a["props"].as_object()) { now.extend(new.clone()); }
+                memo(self.set_memo_shape_json(None, &now.to_string()))
+            }
             "ruby" | "overlap" => {
                 let (s, p, o) = parts(body(at)?);
                 let mut o = o;
@@ -1840,6 +1845,9 @@ impl DocumentCore {
             // 고른 글이 없으면 캐럿 옆 글자 하나에 단다.
             if len == 0 { return Err(bad("글이 있는 문단에 메모를 다세요.")); }
             range = if o < len { (o, o + 1) } else { (len - 1, len) };
+        }
+        if self.h4_paragraph(at)?.controls.iter().any(|c| matches!(c, Control::NewNumber(_) | Control::AutoNumber(_) | Control::Ruby(_) | Control::CharOverlap(_) | Control::Hyperlink(_))) {
+            return Err(bad("새 번호·자동 번호·덧말·글자 겹침이 든 문단에는 메모를 달 수 없습니다."));
         }
         let body = json!({"author": text(a, "author"), "text": text(a, "text")}).to_string();
         let path = path_of(at);

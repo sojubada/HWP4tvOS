@@ -98,6 +98,8 @@ extension DocumentViewerViewController {
     /// hwp·hml·암호 저장(FL-03b·04b·06). 쓴 뒤 다시 열어 문단·글자 수를 맞춰 보고, 다르면 쓰지 않는다.
     func saveAs(_ format: String, password: String = "") {
         guard let editor else { return }
+        // 엔진은 HML 로 연 문서만 HML 로 쓴다(다른 형식에서 바꾸면 모양이 빠진다).
+        if format == "hml", fileURL.pathExtension.lowercased() != "hml" { say("HML 저장은 HML 로 연 문서만 됩니다 — hwpx 나 hwp 로 저장하십시오"); return }
         var stem = fileURL.deletingPathExtension().lastPathComponent
         if !stem.hasSuffix(" (편집)") { stem += " (편집)" }
         guard let dir = try? DocumentSaver.savedDirectory() else { return }
