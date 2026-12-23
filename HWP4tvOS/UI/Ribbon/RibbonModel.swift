@@ -88,6 +88,57 @@ public struct RibbonActionItem: Equatable {
 /// 그리고 기계 검사로 찾은 충돌 넷 — `CH-17 → ⌘\`·`PG-38 → 없음`·`OB-19 → ⌥↩`·`OB-20 → ⌃⇧방향`.
 public enum RibbonCatalog {
     public static func items(for tab: RibbonTab) -> [RibbonActionItem] {
+        // 줄에 다 놓지 못하는 기능은 탭마다 '더보기' 창에 모두 있다.
+        base(for: tab) + extra(for: tab) + [
+            .init(actionID: "MORE.\(tab.rawValue)", featureID: "VW-07", title: "더보기", iconID: "ic.fl.tabs", isMutating: false, isAppLocal: true)
+        ]
+    }
+
+    /// 5~7단계에서 더한 기능키.
+    private static func extra(for tab: RibbonTab) -> [RibbonActionItem] {
+        switch tab {
+        case .file:
+            return [.init(featureID: "FL-06", title: "문서 암호", iconID: "ic.fl.lockset", isMutating: false),
+                    .init(featureID: "FL-07", title: "글 가져오기", iconID: "ic.fl.import", isMutating: false, isAppLocal: true)]
+        case .edit:
+            return [.init(featureID: "ED-22", title: "문자표", iconID: "ic.ed.symbol", shortcutHint: "⌘F10"),
+                    .init(featureID: "ED-25", title: "상용구", iconID: "ic.ed.glossary", shortcutHint: "⌥I"),
+                    .init(featureID: "ED-27", title: "블록 계산", iconID: "ic.ed.calc")]
+        case .char:
+            return [.init(featureID: "CH-16", title: "강조점", iconID: "ic.ch.emphasis", requiresTextSelection: true),
+                    .init(featureID: "CH-18", title: "대소문자", iconID: "ic.ch.case", requiresTextSelection: true),
+                    .init(featureID: "CH-28", title: "글자 모양", iconID: "ic.ch.fontsub", requiresTextSelection: true)]
+        case .para:
+            return [.init(featureID: "PA-07", title: "탭", iconID: "ic.pa.tabs"),
+                    .init(featureID: "PA-02", title: "배분·나눔", iconID: "ic.pa.aligndist"),
+                    .init(featureID: "PA-13", title: "문단 모양", iconID: "ic.pa.spacing")]
+        case .style: return []
+        case .table:
+            return [.init(featureID: "TB-23", title: "자동 채우기", iconID: "ic.tb.autofill", shortcutHint: "A", requiresTableContext: true),
+                    .init(featureID: "TB-24", title: "표 마당", iconID: "ic.tb.style", requiresTableContext: true),
+                    .init(featureID: "TB-26", title: "글 ↔ 표", iconID: "ic.tb.convert"),
+                    .init(actionID: "TB.more", featureID: "TB-25", title: "표 기능", iconID: "ic.tb.wrap", requiresTableContext: true)]
+        case .object:
+            return [.init(featureID: "OB-08", title: "도형 모두", iconID: "ic.ob.shapes"),
+                    .init(featureID: "OB-12", title: "회전·뒤집기", iconID: "ic.ob.rotate", requiresObjectSelection: true),
+                    .init(featureID: "OB-16", title: "맞춤", iconID: "ic.ob.align", requiresObjectSelection: true),
+                    .init(featureID: "OB-18", title: "캡션", iconID: "ic.ob.caption", requiresObjectSelection: true),
+                    .init(featureID: "OB-19", title: "속성", iconID: "ic.ob.props", shortcutHint: "⌥↩", requiresObjectSelection: true),
+                    .init(featureID: "OB-28", title: "개체 목록", iconID: "ic.ob.distribute", isMutating: false)]
+        case .eqChart: return [.init(featureID: "EQ-07", title: "수식 목록", iconID: "ic.ed.find", isMutating: false)]
+        case .page:
+            return [.init(featureID: "PG-08", title: "테두리·배경", iconID: "ic.pg.pageborder"),
+                    .init(featureID: "PG-09", title: "바탕쪽", iconID: "ic.pg.master"),
+                    .init(featureID: "PG-13", title: "구역", iconID: "ic.pg.section"),
+                    .init(featureID: "PG-11", title: "단 나누기", iconID: "ic.pg.colbreak", shortcutHint: "⌘⇧↩")]
+        case .insert: return [.init(featureID: "IN-17", title: "하이퍼링크", iconID: "ic.ob.link", shortcutHint: "⌘K")]
+        case .review: return [.init(featureID: "RV-08", title: "변경 목록", iconID: "ic.st.list", isMutating: false)]
+        case .tools: return [.init(featureID: "TL-10", title: "사용자 글자판", iconID: "ic.tl.keyboard", isMutating: false, isAppLocal: true)]
+        case .view: return [.init(featureID: "VW-22", title: "부호 종류", iconID: "ic.vw.marks", isMutating: false)]
+        }
+    }
+
+    private static func base(for tab: RibbonTab) -> [RibbonActionItem] {
         switch tab {
         case .file:
             return [

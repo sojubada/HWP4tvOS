@@ -9,7 +9,8 @@ enum HancomShortcuts {
             ("Alt+S · Ctrl+S", "저장(사본)"), ("Alt+V · Ctrl+Shift+S", "다른 이름으로·덮어쓰기"), ("Alt+O · Alt+F3", "다른 문서 열기"),
             ("Alt+X · Ctrl+F4", "문서 닫기"), ("Alt+P · Ctrl+P", "PDF·글로 내보내기"), ("Ctrl+Q, I / D", "문서 정보"),
             ("Ctrl+G, P / W", "쪽 맞춤 / 폭 맞춤"), ("Ctrl+G, Q / L", "100% / 쪽 테두리"), ("Ctrl+8", "읽기 폭 맞춤"),
-            ("Ctrl+= / Ctrl+-", "확대 / 축소"), ("F10", "리본 메뉴"), ("F1", "이 도움말"), ("Esc", "한 단계 물러나기"),
+            ("Ctrl+= / Ctrl+-", "확대 / 축소"), ("Alt+N", "새 문서"), ("Ctrl+O", "여러 문서 열기·전환"), ("Ctrl+Alt+] / [", "다음 / 앞 문서"), ("Ctrl+1", "작업 창"),
+            ("Ctrl+Shift+8", "조판 부호"), ("F10", "리본 메뉴"), ("F1", "이 도움말"), ("Esc", "한 단계 물러나기"),
         ]),
         ("이동", [
             ("Ctrl+← / →", "낱말"), ("Ctrl+↑ / ↓", "문단"), ("Home / End", "줄 처음 / 끝"),
@@ -21,7 +22,7 @@ enum HancomShortcuts {
             ("Ctrl+Z / Ctrl+Shift+Z", "되돌리기 / 다시 실행"), ("Ctrl+X · Shift+Del", "오려두기"),
             ("Ctrl+C · Ctrl+Ins", "복사"), ("Ctrl+V · Shift+Ins", "붙이기"), ("Ctrl+E", "지우기"),
             ("Ctrl+Backspace", "앞 낱말 지우기"), ("Ctrl+T · Ctrl+Del", "뒤 낱말 지우기"),
-            ("Ctrl+Y", "한 줄 지우기"), ("Alt+Y", "줄 뒤 지우기"), ("Alt+C", "모양 복사 / 블록이면 붙이기(글자·문단 고르기)"),
+            ("Ctrl+Y", "한 줄 지우기"), ("Alt+Y", "줄 뒤 지우기"), ("Alt+Backspace", "줄 지우기 (Shift=문단)"), ("F9", "한자 변환"), ("Alt+I", "상용구"), ("F4 / Shift+F4", "찾은 곳 다음 / 앞"), ("Alt+C", "모양 복사 / 블록이면 붙이기(글자·문단 고르기)"),
             ("Ctrl+F · F2 · Ctrl+Q, F", "찾기"), ("Ctrl+H · Ctrl+F2 · Ctrl+Q, A", "찾아 바꾸기"), ("Ctrl+L", "다시 찾기"), ("Ctrl+Q, L", "거꾸로 찾기"),
         ]),
         ("글자", [
@@ -29,7 +30,7 @@ enum HancomShortcuts {
             ("Alt+Shift+E / R", "크게 / 작게"), ("Alt+Shift+W / N", "자간 +1% / −1%"),
             ("Alt+Shift+P / S", "위 첨자 / 아래 첨자"), ("Alt+Shift+F", "글꼴"),
             ("Ctrl+M, R·B·G·K…", "글자 색(빨강·파랑·초록·검정)"), ("한/영 · Shift+Space", "한글 / 영문"),
-            ("Ctrl+F10", "문자표"),
+            ("Ctrl+F10", "문자표"), ("Ctrl+\\", "글자 모양 지우기"),
         ]),
         ("문단·쪽", [
             ("Alt+T", "문단 모양"), ("Ctrl+Shift+M/L/C/R/T", "양쪽/왼쪽/가운데/오른쪽/배분 정렬"),
@@ -37,12 +38,18 @@ enum HancomShortcuts {
             ("Ctrl+Shift+D / F", "오른쪽 여백 늘림 / 줄임"), ("Ctrl+Shift+I / O · Ctrl+F6 / F5", "첫 줄 들여 / 내어쓰기"),
             ("Ctrl+Shift+Ins · Ctrl+K, N", "문단 번호"), ("Ctrl+Shift+Del", "글머리표"),
             ("Ctrl+Enter · Ctrl+J", "쪽 나누기"), ("Shift+Enter", "강제 줄 나눔"), ("Ctrl+K, E", "누름틀"),
+            ("F6 · Alt+1~9", "스타일 · 지정한 스타일"), ("F7", "용지·여백"), ("Ctrl+Shift+Enter", "단 나누기"), ("Ctrl+N, N / E", "각주 / 미주"), ("Ctrl+N, H", "머리말"),
+            ("Ctrl+K, B", "책갈피"), ("Ctrl+K, H · Ctrl+Shift+K", "하이퍼링크"), ("Ctrl+Alt+M", "메모"),
         ]),
         ("표", [
             ("Ctrl+N, T", "표 만들기"), ("Tab / Shift+Tab", "다음 / 앞 칸 (Ctrl+Tab 탭 글자)"), ("Alt+화살표", "이웃 칸"),
-            ("F5", "칸 블록(화살표로 늘리기)"), ("F5 → M / S", "칸 합치기 / 나누기"),
+            ("F5", "칸 블록(화살표로 늘리기)"), ("F5 → M / S", "칸 합치기 / 나누기"), ("F5 → L / C / A", "테두리 / 배경 / 자동 채우기"), ("F5 → Ctrl+화살표", "칸 크기"), ("F5 → Ctrl+C / V", "칸 복사 / 붙이기"),
             ("Ctrl+Enter", "아래에 줄 추가"), ("Ctrl+Backspace", "줄 지우기"),
             ("Alt+Ins / Alt+Del", "줄·칸 추가 / 지우기"),
+        ]),
+        ("개체", [
+            ("Ctrl+N, I / B / M", "그림 / 글상자 / 수식"), ("F11 / Shift+F11", "다음 / 앞 개체 고르기"), ("방향키", "1mm 옮기기 (Ctrl+Shift = 0.2mm)"), ("Shift+방향키", "크기"),
+            ("Enter / Alt+Enter", "편집 / 속성"), ("Shift+클릭", "여럿 고르기"), ("Ctrl+G / Ctrl+Shift+G", "묶기 / 풀기"), ("Ctrl+D", "복제"), ("Del / Esc", "지우기 / 풀기"),
         ]),
     ]
 }

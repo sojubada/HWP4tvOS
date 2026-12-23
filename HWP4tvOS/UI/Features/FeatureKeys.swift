@@ -13,7 +13,7 @@ extension DocumentViewerViewController {
         switch (code, letter) {
         case (HIDKey.f11, _) where !command && !alt: nextObject(shift ? -1 : 1); return true
         case (HIDKey.f4, _) where !command && !alt && !fx.searchHits.isEmpty: stepHit(shift ? -1 : 1); return true
-        case (HIDKey.returnKey, _) where control && !shift && !modifiers.contains(.command) && alt && isTextEditing: id = "ED-23"
+        case (HIDKey.returnKey, _) where control && !command && !shift && isTextEditing: id = "ED-23"
         case (HIDKey.returnKey, _) where command && shift && isTextEditing && !caretInCell: id = "PG-11"
         case (_, "1") where command && !shift && !alt:
             if fx.panelTab == nil || sidePanel.active { runAction("VW-07") } else { sidePanel.active = true }
@@ -43,9 +43,9 @@ extension DocumentViewerViewController {
     /// 리본에 다 놓지 못하는 기능까지 탭별로 모두(원장의 이름 그대로).
     static let more: [(String, [(String, String)])] = [
         ("파일", [("문서 전환·함께 열기", "FL-15"), ("새 문서", "FL-16"), ("양식으로 새 문서", "FL-18"), ("글(txt) 가져오기", "FL-07"), ("hwp 로 저장", "FL-03b"), ("HML 로 저장", "FL-04b"), ("암호 걸기·풀기", "FL-06"), ("이 쪽을 PNG 로", "FL-08.png"), ("모든 쪽을 PNG 로", "FL-08.pngs"), ("내보내기 해상도", "FL-26"), ("CSV·JSON 병합", "TL-07")]),
-        ("편집", [("줄 지우기", "ED-21.line"), ("문단 지우기", "ED-21.para"), ("문자표", "ED-22"), ("한자 변환", "ED-23"), ("문서 전체 한자 변환", "ED-23.all"), ("글자 겹치기", "ED-24"), ("상용구", "ED-25"), ("덧말", "ED-26"), ("블록 계산", "ED-27"), ("대소문자 바꾸기", "ED-case"), ("정규식 찾기", "ED-15"), ("글자 모양 찾기", "ED-16"), ("조판 부호 찾기", "ED-17"), ("마지막 고친 자리로", "ED-33")]),
-        ("글자", [("글자 모양 자세히", "CH-18"), ("언어별 글자 모양", "CH-22"), ("외곽선", "CH-07"), ("그림자", "CH-08"), ("양각·음각", "CH-09"), ("장평", "CH-14"), ("글자 위치", "CH-15"), ("상대 크기", "CH-16"), ("서식 지우기", "CH-17")]),
-        ("문단", [("문단 모양 자세히", "PA-07"), ("배분·나눔 정렬", "PA-02"), ("탭 설정", "PA-tab"), ("문단 테두리·배경", "PA-08"), ("외톨이 줄 보호", "PA-10"), ("문단 보호", "PA-11"), ("다음 문단과 함께", "PA-12"), ("문단 앞 쪽 나눔", "PA-16"), ("개요 번호", "PA-19"), ("수준 올리기", "PA-20.up"), ("수준 내리기", "PA-20.down"), ("첫 글자 장식", "PA-25"), ("번호 새로 시작", "PA-26"), ("글머리표 그림", "PA-28"), ("자동 들여쓰기", "PA-29")]),
+        ("편집", [("줄 지우기", "ED-21.line"), ("문단 지우기", "ED-21.para"), ("문자표", "ED-22"), ("한자 변환", "ED-23"), ("문서 전체 한자 변환", "ED-23.all"), ("글자 겹치기", "ED-24"), ("상용구", "ED-25"), ("덧말", "ED-26"), ("블록 계산", "ED-27"), ("정규식 찾기", "ED-15"), ("글자 모양 찾기", "ED-16"), ("조판 부호 찾기", "ED-17"), ("마지막 고친 자리로", "ED-33")]),
+        ("글자", [("글자 모양 자세히", "CH-28"), ("밑줄 위치·모양", "CH-22"), ("테두리·배경", "CH-20"), ("한글·영문 따로", "CH-31"), ("대문자·소문자", "CH-18"), ("외곽선", "CH-07"), ("그림자", "CH-08"), ("양각·음각", "CH-09"), ("장평", "CH-14"), ("글자 위치", "CH-15"), ("강조점", "CH-16"), ("서식 지우기", "CH-17")]),
+        ("문단", [("문단 모양 자세히", "PA-13"), ("배분·나눔 정렬", "PA-02"), ("탭 설정", "PA-07"), ("문단 테두리·배경", "PA-08"), ("외톨이 줄 보호", "PA-10"), ("문단 보호", "PA-11"), ("다음 문단과 함께", "PA-12"), ("문단 앞 쪽 나눔", "PA-16"), ("개요 번호", "PA-19"), ("수준 올리기", "PA-20.up"), ("수준 내리기", "PA-20.down"), ("첫 글자 장식", "PA-25"), ("번호 새로 시작", "PA-26"), ("글머리표 그림", "PA-28"), ("자동 들여쓰기", "PA-29")]),
         ("스타일", [("스타일 적용", "ST-01"), ("스타일 관리", "ST-02"), ("새 스타일", "ST-03"), ("바탕글로", "ST-09")]),
         ("표", [("표 기능 모두", "TB.more"), ("셀 속성", "TB-10"), ("표 속성", "TB-18"), ("글 ↔ 표", "TB-26")]),
         ("개체", [("그림", "OB-01"), ("글상자", "OB-05"), ("도형 모두", "OB-08"), ("세로 글상자", "OB-36"), ("자유 곡선 그리기", "OB-07.curve"), ("개체 목록", "OB-28"), ("개체 찾기", "OB-46"), ("이 쪽 개체 모두 고르기", "OB-29"), ("다음 개체", "OB-next"), ("그림 모두 압축", "OB-40"), ("선택 상자(양식)", "IN-18"), ("입력 상자(양식)", "IN-19")]),
@@ -55,8 +55,11 @@ extension DocumentViewerViewController {
         ("검토", [("메모 넣기", "IN-06"), ("메모 모아 보기", "RV-03"), ("메모 모양", "IN-22"), ("메모 작성자", "IN-23"), ("메모 표시·숨김", "IN-24"), ("문서 비교", "RV-04"), ("변경 표시", "RV-01"), ("변경 목록", "RV-08"), ("빠른 교정", "TL-03")]),
         ("보기·도구", [("작업 창", "VW-07"), ("조판 부호", "VW-01"), ("문단 기호·투명 선", "VW-02"), ("부호 종류별 표시", "VW-22"), ("눈금자·격자·안내선", "VW-03"), ("개체 음영", "VW-23"), ("상태줄 항목", "VW-21"), ("글자판", "TL-01"), ("사용자 글자판", "TL-10"), ("사용자 단축키", "TL-02"), ("저장 호환", "TL-09"), ("환경 설정", "TL-05")]),
     ]
-    func presentMoreMenu() {
-        present(FormSheet("기능 더", sections: Self.more.map { g in
+    /// tab = 리본 탭 군 기호(nil = 모두).
+    func presentMoreMenu(_ tab: String? = nil) {
+        let order = ["FL", "ED", "CH", "PA", "ST", "TB", "OB", "EQCT", "PG", "IN", "RV", "VW"]
+        let at = tab.flatMap { order.firstIndex(of: $0 == "TL" ? "VW" : $0) }
+        present(FormSheet("기능 더", sections: (at.map { [Self.more[$0]] } ?? Self.more).map { g in
             FormSection(g.0, g.1.map { x in .run(x.0, x.1.split(separator: ".").first.map(String.init) ?? "") { [weak self] _ in self?.runAction(x.1) } })
         }), animated: true)
     }

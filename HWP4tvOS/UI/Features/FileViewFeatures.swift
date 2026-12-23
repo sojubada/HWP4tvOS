@@ -507,6 +507,7 @@ extension DocumentViewerViewController {
     @discardableResult
     func handleFeature(_ id: String) -> Bool {
         DiagLog.info(.ui, "feature", detail: "id=\(id)")
+        if id.hasPrefix("MORE.") { presentMoreMenu(String(id.dropFirst(5))); return true }
         return fileFeature(id) || textFeature(id) || tableFeature(id) || objectFeature(id) || pageFeature(id) || reviewFeature(id)
     }
 
@@ -520,12 +521,17 @@ extension DocumentViewerViewController {
         switch id {
         case "CH-07", "CH-08", "CH-09", "CH-14", "CH-15", "CH-16": charQuick(id)
         case "CH-17": if needCaret() { editor?.op("clearFormat", note: "글자 모양을 바탕으로 되돌렸습니다") }
-        case "CH-18", "CH-20", "CH-21", "CH-23", "CH-24", "CH-28", "CH-29", "CH-31", "CH-32", "CH-33", "CH-34", "CH-35", "CH-36": presentCharForm()
-        case "CH-22", "CH-30": presentLangForm()
+        case "CH-22", "CH-23": presentCharForm(section: 1)
+        case "CH-20", "CH-21", "CH-30": presentCharForm(section: id == "CH-21" ? 7 : 3)
+        case "CH-24", "CH-28", "CH-29", "CH-35", "CH-36": presentCharForm()
+        case "CH-34": presentStyles()
+        case "CH-18", "ED-case": presentRecase()
+        case "CH-31", "CH-32", "CH-33": presentLangForm()
         case "PA-02", "PA-10", "PA-11", "PA-12", "PA-16", "PA-19", "PA-20.up", "PA-20.down", "PA-25", "PA-26", "PA-28", "PA-29": paraQuick(id)
-        case "PA-07", "PA-09", "PA-13", "PA-14", "PA-15", "PA-27", "PA-30": presentParaForm()
+        case "PA-13", "PA-14", "PA-15", "PA-27", "PA-30": presentParaForm()
         case "PA-08": presentParaForm(section: 3)
-        case "PA-tab": presentTabForm()
+        case "PA-09": presentParaForm(section: 7)
+        case "PA-07", "PA-tab": presentTabForm()
         case "PA-20": stepLevel(1)
         case "ST-01", "ST-07", "ST-11": presentStyles()
         case "ST-02", "ST-04", "ST-05", "ST-06", "ST-10", "ST-12": presentStyles(manage: true)
