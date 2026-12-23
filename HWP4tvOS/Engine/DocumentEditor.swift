@@ -995,7 +995,8 @@ public final class DocumentEditor {
                 .hwp4Op(name: name, position: at, end: end, args: args, expectedRevision: $0)
             }
             if state.cellCaret != nil {
-                state.cellBases = (state.cellBases + [state.synced, r.outcome?.selection].compactMap { $0 }).suffix(40)
+                let bases: [RhwpTextSelection] = [state.synced, r.outcome?.selection].compactMap { $0 }
+                state.cellBases = Array((state.cellBases + bases).suffix(40))
             }
             state.synced = nil                          // 구조가 바뀌었을 수 있다 — 다음 편집 때 다시 맞춘다
             var result: EngineResult
