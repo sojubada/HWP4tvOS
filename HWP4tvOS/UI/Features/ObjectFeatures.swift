@@ -25,26 +25,38 @@ enum ShapePresets {
     private static func regular(_ n: Int) -> [[Int]] { (0..<n).map { point(Double($0) * 2 * .pi / Double(n), 1) } }
     private static func star(_ n: Int, _ inner: Double) -> [[Int]] { (0..<2 * n).map { point(Double($0) * .pi / Double(n), $0 % 2 == 0 ? 1 : inner) } }
     private static func heart() -> [[Int]] {
-        (0..<40).map { i in
-            let t = Double(i) * 2 * .pi / 40, s = sin(t)
-            let x = 16 * s * s * s, y = 13 * cos(t) - 5 * cos(2 * t) - 2 * cos(3 * t) - cos(4 * t)
-            return [Int(500 + x / 16 * 500), Int((12.5 - y) / 29.5 * 1000)]
+        (0..<40).map { i -> [Int] in
+            let t: Double = Double(i) * .pi / 20, s: Double = sin(t)
+            let x: Double = s * s * s
+            var y: Double = 13 * cos(t)
+            y -= 5 * cos(2 * t)
+            y -= 2 * cos(3 * t)
+            y -= cos(4 * t)
+            return [Int(500 + 500 * x), Int((12.5 - y) / 29.5 * 1000)]
         }
     }
     private static func drop() -> [[Int]] {
-        [[500, 0]] + (0...20).map { i in let a = -0.7 + Double(i) * (2 * .pi - 1.4) / 20 + .pi / 2 * 0 + 1.4 / 2 + 0.7; return [Int(500 + 400 * sin(a)), Int(600 - 400 * cos(a))] }
+        let step: Double = (2 * .pi - 1.4) / 20
+        var list: [[Int]] = [[500, 0]]
+        for i in 0...20 {
+            let a: Double = 0.7 + Double(i) * step
+            list.append([Int(500 + 400 * sin(a)), Int(600 - 400 * cos(a))])
+        }
+        return list
     }
     private static func arc(_ degree: Double, center: Bool = false) -> [[Int]] {
         let n = 24
         let list = (0...n).map { i -> [Int] in
-            let a = (180 + degree * Double(i) / Double(n)) * .pi / 180
-            return center ? [Int(1000 + 1000 * cos(a)), Int(1000 + 1000 * sin(a))] : [Int(500 + 500 * cos(a)), Int(1000 + 1000 * sin(a))]
+            let a: Double = (180 + degree * Double(i) / Double(n)) * .pi / 180
+            let x: Double = center ? 1000 + 1000 * cos(a) : 500 + 500 * cos(a)
+            let y: Double = 1000 + 1000 * sin(a)
+            return [Int(x), Int(y)]
         }
         return center ? list + [[1000, 1000]] : list
     }
     private static func cloud() -> [[Int]] {
-        (0..<72).map { i in
-            let a = Double(i) * 2 * .pi / 72
+        (0..<72).map { i -> [Int] in
+            let a: Double = Double(i) * .pi / 36
             return point(a, 0.82 + 0.16 * abs(sin(a * 4)))
         }
     }
@@ -99,7 +111,11 @@ extension DocumentViewerViewController {
 
     func select(_ objects: [PageObject], keep: Bool = false) {
         if !objects.isEmpty, isTextEditing { endTextEditing() }
-        fx.selected = keep ? fx.selected.filter { s in !objects.contains { $0.isSame(s) } } + objects.filter { o in !fx.selected.contains { $0.isSame(o) } } : objects
+        if keep {   // 이미 고른 것은 빼고, 새것은 더한다
+            let kept = fx.selected.filter { s in !objects.contains { $0.isSame(s) } }
+            let added = objects.filter { o in !fx.selected.contains { $0.isSame(o) } }
+            fx.selected = kept + added
+        } else { fx.selected = objects }
         if let o = fx.selected.last {
             editNote = (fx.selected.count > 1 ? "개체 \(fx.selected.count)개" : "\(o.name)\(o.locked ? "(잠김)" : "")")
                 + " — 방향키 이동 · Shift+방향 크기 · Alt+Enter 속성 · Enter 편집 · Del 지우기 · Esc 풀기"
