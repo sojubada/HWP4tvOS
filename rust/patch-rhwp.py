@@ -250,6 +250,82 @@ fn slant_italic_text(svg: &str) -> String {
     out
 }
 
+/// 한/글 수식 글꼴의 사설 영역 글자를 번들 수식 글꼴(STIX Two Math)의 유니코드 글자로 바꾼다.
+/// 상류는 수식을 한/글 글꼴(HYhwpEQ 등)의 글자 번호로 적는데, 그 글꼴은 배포할 수 없어 엉뚱한 글자로 나왔다.
+/// 글자 자리와 기울이기는 상류가 정한 값을 그대로 둔다.
+fn equation_text(svg: &str) -> String {
+    const FONTS: [&str; 4] = ["HyhwpEQ", "HYhwpEQ", "HancomEQN", "RHWP Hancom Legacy Equation"];
+    const MATH: &str = "STIX Two Math";
+    fn italic(c: char) -> char {
+        match c {
+            'h' => '\\u{210e}', // 유니코드에 기운 h 자리가 비어 있다(플랑크 상수 자리를 쓴다)
+            'a'..='z' => char::from_u32(0x1d44e + c as u32 - 'a' as u32).unwrap_or(c),
+            'A'..='Z' => char::from_u32(0x1d434 + c as u32 - 'A' as u32).unwrap_or(c),
+            _ => c,
+        }
+    }
+    fn glyph(c: char) -> char {
+        let n = c as u32;
+        match n {
+            0xe000..=0xe019 => (b'A' + (n - 0xe000) as u8) as char,
+            0xe034..=0xe03c => (b'1' + (n - 0xe034) as u8) as char,
+            0xe03d => '0',
+            0xe042 => '%',
+            0xe044 => '(',
+            0xe045 => ')',
+            0xe046 => '\\u{2212}',
+            0xe047 => '=',
+            0xe048 => '+',
+            0xe04d => '|',
+            0xe04f => ':',
+            0xe050 => '\\u{2032}',
+            0xe052 => ',',
+            0xe055 => '\\u{2039}',
+            0xe056 => '\\u{203a}',
+            0xe067 => '\\u{2211}',
+            0xe085..=0xe09c => "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ".chars().nth((n - 0xe085) as usize).unwrap_or(c),
+            0xe09d..=0xe0b4 => "αβγδεζηθικλμνξοπρστυφχψω".chars().nth((n - 0xe09d) as usize).unwrap_or(c),
+            0xe0e5..=0xe0fe => italic((b'a' + (n - 0xe0e5) as u8) as char),
+            _ => c,
+        }
+    }
+    if !svg.contains(MATH) && !FONTS.iter().any(|f| svg.contains(f)) { return svg.to_string(); }
+    let mut out = String::with_capacity(svg.len() + svg.len() / 8);
+    let mut rest = svg;
+    while let Some(start) = rest.find("<text ") {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let mut quoted = false;
+        let Some(open) = rest.bytes().position(|b| {
+            if b == b'"' { quoted = !quoted; }
+            b == b'>' && !quoted
+        }) else { break };
+        let Some(close) = rest[open..].find("</text>").map(|i| i + open) else { break };
+        let (tag, words) = (&rest[..open], &rest[open + 1..close]);
+        let hancom = FONTS.iter().find(|f| tag.contains(&format!("font-family=\\"{f}")));
+        if let Some(font) = hancom {
+            out.push_str(&tag.replacen(font, MATH, 1));
+            out.push('>');
+            for c in words.chars() {
+                // '<' 와 '>' 는 XML 부호라 이름으로 적는다.
+                match glyph(c) { '\\u{2039}' => out.push_str("&lt;"), '\\u{203a}' => out.push_str("&gt;"), g => out.push(g) }
+            }
+        } else if tag.contains(MATH) && tag.contains("font-style=\\"italic\\"") && !words.contains('&') {
+            // 수식 변수는 기운 수식 글자로 — 수식 글꼴에는 기울임꼴이 따로 없다.
+            out.push_str(&tag.replace(" font-style=\\"italic\\"", ""));
+            out.push('>');
+            out.extend(words.chars().map(italic));
+        } else {
+            out.push_str(tag);
+            out.push('>');
+            out.push_str(words);
+        }
+        rest = &rest[close..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 쪽 하나를 PDF 바이트로 만든다. 반환: (pdf, widthPt, heightPt).
 ///
 /// `page` 는 0-based(코어 check_page 와 같은 규약). `scale` 은 지금 쓰지 않는다 —
@@ -266,7 +342,7 @@ pub(crate) fn render_page_pdf(
     font_paths: &[PathBuf],
 ) -> Result<(Vec<u8>, f64, f64), NativeHostError> {
     // ① 자족 SVG. 폰트는 usvg 가 fontdb 로 따로 해석하므로 임베딩은 켜지 않는다.
-    let svg = slant_italic_text(&core.render_page_svg_with_fonts(page, FontEmbedMode::None, font_paths)?);
+    let svg = slant_italic_text(&equation_text(&core.render_page_svg_with_fonts(page, FontEmbedMode::None, font_paths)?));
     svg_pdf(&svg, font_paths)
 }
 
@@ -294,7 +370,8 @@ fn svg_pdf(svg: &str, font_paths: &[PathBuf]) -> Result<(Vec<u8>, f64, f64), Nat
                 _ => name.to_lowercase(),
             };
             if first.is_none() { first = Some(name.clone()); }
-            if serif.is_none() && (hint.contains("myeongjo") || hint.contains("serif")) { serif = Some(name.clone()); }
+            // 한자용 명조(Noto Serif KR)가 함께 있어도 기본 명조는 나눔명조다.
+            if hint.contains("myeongjo") || serif.is_none() && hint.contains("serif") { serif = Some(name.clone()); }
             if sans.is_none() && (hint.contains("pretendard") || hint.contains("gothic") || hint.contains("sans")) { sans = Some(name.clone()); }
         }
         let serif = serif.or_else(|| first.clone());
@@ -1579,7 +1656,11 @@ pub(crate) fn query(
         let v = core.hwp4tvos_query("equationSvg", at, to, &args)?;
         let fonts: Vec<PathBuf> = args.get("fonts").and_then(Value::as_array)
             .map(|l| l.iter().filter_map(Value::as_str).map(PathBuf::from).collect()).unwrap_or_default();
-        let (pdf, w, h) = svg_pdf(v.get("svg").and_then(Value::as_str).unwrap_or(""), &fonts)?;
+        // 아직 아무것도 안 쓴 수식은 크기가 0 이라 그릴 것이 없다(오류가 아니다).
+        if args.get("script").and_then(Value::as_str).unwrap_or("").trim().is_empty() {
+            return Ok(serde_json::json!({ "width": 0, "height": 0, "bytes": 0 }));
+        }
+        let (pdf, w, h) = svg_pdf(&equation_text(v.get("svg").and_then(Value::as_str).unwrap_or("")), &fonts)?;
         let file = args.get("file").and_then(Value::as_str).unwrap_or("");
         std::fs::write(file, &pdf).map_err(|e| NativeHostError::InvalidArgument(format!("write: {}", e)))?;
         return Ok(serde_json::json!({ "width": w, "height": h, "bytes": pdf.len() }));
@@ -1800,6 +1881,51 @@ def install_core_ops(path: pathlib.Path) -> list[str]:
         raise PatchError("document_core/mod.rs 에서 `mod commands;` 를 정확히 한 번 찾지 못했습니다.")
     path.write_text(text.replace(anchor, anchor + "mod hwp4tvos_ops;\n", 1), encoding="utf-8")
     return ["document_core: 5~7단계 창구(hwp4tvos_ops) 추가"]
+
+
+def open_object_numbers(path: pathlib.Path) -> list[str]:
+    """개체 번호 매기기를 코어 안에서 쓸 수 있게 다시 내보낸다(멱등). 상류는 파일을 열 때만 쓴다."""
+    text = path.read_text(encoding="utf-8")
+    if "assign_object_numbers}" in text:
+        return ["parser/mod.rs: 개체 번호 매기기 이미 열림"]
+    old = "pub(crate) use auto_numbers::{assign_auto_numbers, assign_auto_numbers_from_fields};\n"
+    if text.count(old) != 1:
+        raise PatchError("parser/mod.rs 에서 auto_numbers 내보내기 줄을 정확히 한 번 찾지 못했습니다.")
+    text = text.replace(old, old.replace("_from_fields}", "_from_fields, assign_object_numbers}"), 1)
+    path.write_text(text, encoding="utf-8")
+    return ["parser/mod.rs: 개체 번호 매기기를 코어 안에 염"]
+
+
+FILL_FADE = """/// [HWP4tvOS 확장] 채우기 투명도(0=불투명, 255=완전 투명)를 흰 종이 위에 섞은 색으로 옮긴다.
+/// 상류의 테두리/배경 스타일은 투명도를 버려, 옅게 깐 쪽·칸 배경이 원색으로 나왔다.
+fn hwp4tvos_fade(color: ColorRef, alpha: u8) -> ColorRef {
+    if alpha == 0 || color >> 24 != 0 {
+        return color;
+    }
+    let a = alpha as u32;
+    let mix = |shift: u32| (((color >> shift & 0xFF) * (255 - a) + 255 * a + 127) / 255) << shift;
+    mix(0) | mix(8) | mix(16)
+}
+
+"""
+
+
+def patch_fill_fade(path: pathlib.Path) -> list[str]:
+    """쪽·칸 배경의 투명도를 살린다(멱등)."""
+    text = path.read_text(encoding="utf-8")
+    if "fn hwp4tvos_fade" in text:
+        return ["style_resolver.rs: 배경 투명도 이미 있음"]
+    for old, new in (
+        ("/// 개별 BorderFill 해소\nfn resolve_single_border_style(", FILL_FADE + "/// 개별 BorderFill 해소\nfn resolve_single_border_style("),
+        ("        borders: bf.borders,\n        fill_color,\n", "        borders: bf.borders,\n        fill_color: fill_color.map(|c| hwp4tvos_fade(c, bf.fill.alpha)),\n"),
+        ("super::try_expand_gradient_steps(\n                        &g.colors,\n",
+         "super::try_expand_gradient_steps(\n                        &g.colors.iter().map(|c| hwp4tvos_fade(*c, bf.fill.alpha)).collect::<Vec<_>>(),\n"),
+    ):
+        if text.count(old) != 1:
+            raise PatchError(f"style_resolver.rs 에서 `{old.strip().splitlines()[0]}` 를 정확히 한 번 찾지 못했습니다.")
+        text = text.replace(old, new, 1)
+    path.write_text(text, encoding="utf-8")
+    return ["style_resolver.rs: 쪽·칸 배경 투명도 반영"]
 
 
 def open_header_paragraphs(path: pathlib.Path) -> list[str]:
@@ -2174,6 +2300,8 @@ def main() -> int:
         (root / "src/document_core/native_interaction.rs", patch_interaction),
         (root / "src/document_core/commands/bullet_create.rs", patch_core_numbering),
         (root / "src/document_core/mod.rs", install_core_ops),
+        (root / "src/parser/mod.rs", open_object_numbers),
+        (root / "src/renderer/style_resolver.rs", patch_fill_fade),
         (root / "src/document_core/commands/header_footer_ops.rs", open_header_paragraphs),
         (root / "src/native_host/editor.rs", patch_session_core),
         (root / "rust-toolchain.toml", patch_toolchain),

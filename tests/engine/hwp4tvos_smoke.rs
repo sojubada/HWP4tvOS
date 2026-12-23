@@ -606,6 +606,20 @@ fn run_ops() {
         let r = v.as_array().unwrap().iter().find(|o| o["kind"] == "ellipse").cloned().unwrap_or(Value::Null);
         b.op("objDuplicate", z.clone(), z.clone(), json!({"obj":r}));
     }
+    // 자유 곡선은 곡선으로, 새 도형은 캐럿 문단 자리에, 위로도 옮겨진다.
+    b.op("shape", body(lp,0), z.clone(), json!({"type":"curve","points":[[0,0],[300,900],[700,100],[1000,1000]],"width":8000,"height":5000}));
+    let v = b.ask("objects", z.clone(), json!({}));
+    let curve = v.as_array().unwrap().iter().find(|o| o["kind"] == "curve").cloned().unwrap_or(Value::Null);
+    b.check("자유 곡선", !curve.is_null(), &v);
+    if !curve.is_null() {
+        let curve = json!({"s":curve["s"],"p":curve["p"],"c":curve["c"]});
+        let v = b.ask("object", z.clone(), json!({"obj":curve}));
+        b.check("새 개체 자리", v["props"]["vertRelTo"] == "Para", &v);
+        b.op("objMove", z.clone(), z.clone(), json!({"obj":curve,"dy":-700}));
+        let v = b.ask("object", z.clone(), json!({"obj":curve}));
+        b.check("위로 옮기기", v["props"]["vertOffset"].as_i64().is_some_and(|n| n as i32 == -700), &v);
+        b.op("objDelete", z.clone(), z.clone(), json!({"obj":curve}));
+    }
     let list = b.ask("paragraphs", z.clone(), json!({}));
     let plain = list.as_array().unwrap().iter().find(|p| p["text"].as_str().is_some_and(|t| t.starts_with("여덟째"))).map_or(body(8,0), |p| p["at"].clone());
     println!("DROPCAP at={plain}");
@@ -622,7 +636,12 @@ fn run_ops() {
     b.op("sectionMerge", json!({"section":1,"paragraph":0,"scalarOffset":0,"cellPath":[]}), z.clone(), json!({}));
     b.op("columnBreak", body(2,0), z.clone(), json!({}));
     let table_at = { let v = b.ask("objects", z.clone(), json!({})); let t = v.as_array().unwrap().iter().filter(|o| o["kind"] == "table" && o["path"] == json!([])).last().cloned().unwrap(); cell(t["p"].as_u64().unwrap() as u32, t["c"].as_u64().unwrap() as u32, 0, 0) };
-    b.op("tableToText!", table_at, z.clone(), json!({}));
+    b.op("tableToText!", table_at.clone(), z.clone(), json!({}));
+    // 칸 블록 자리 — 표가 있는 쪽 하나에서는 칸이 나와야 한다.
+    let cells: usize = (0..b.doc.pages()).map(|n| b.ask("cellRects", table_at.clone(), json!({"page":n,"whole":true})).as_array().map_or(0, Vec::len)).sum();
+    b.check("칸 자리", cells >= 4, cells);
+    let forms: usize = (0..b.doc.pages()).map(|n| b.ask("pageObjects", z.clone(), json!({"page":n}))["controls"].as_array().map_or(0, |l| l.iter().filter(|o| o["type"] == "form").count())).sum();
+    b.check("양식 개체 자리", forms >= 1, forms);
     for name in ["outline", "pageObjects", "charts", "memoShape", "paragraphs", "track"] { b.ask(name, body(0,0), json!({})); }
     for kind in ["tab", "page", "column", "section", "note", "bookmark", "field", "object"] { let v = b.ask("marks", z.clone(), json!({"kind":kind})); println!("MARK {kind} {}", v.as_array().map_or(0, Vec::len)); }
     b.doc.req(json!({"op":"hwp4View","paragraphMarks":true,"controlCodes":true,"transparentBorders":true})).unwrap();

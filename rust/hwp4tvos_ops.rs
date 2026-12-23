@@ -22,11 +22,12 @@ use super::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::{AutoNumber, AutoNumberType, Control, FormObject, FormType};
 use crate::model::paragraph::{ColumnBreakType, Paragraph};
-use crate::model::shape::{Caption, CaptionDirection, CommonObjAttr, ShapeObject, TextBox};
+use crate::model::shape::{Caption, CaptionDirection, CommonObjAttr, CurveShape, ObjectNumberingType, ShapeObject, TextBox};
 use crate::model::style::{
     BorderFill, BorderLine, Fill, FillType, GradientFill, ImageFill, ImageFillMode, Style,
 };
 use crate::model::table::{Cell, CellSizeAxis, Table};
+use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
 type Pos = NativeTextPosition;
 type Path = Vec<(usize, usize, usize)>;
@@ -163,6 +164,30 @@ fn shape_caption(shape: &mut ShapeObject) -> &mut Option<Caption> {
     }
 }
 
+/// 문단에 든 그림·표·수식 번호를 모두 훑는다(칸·글상자·캡션 안까지).
+fn object_numbers(controls: &mut [Control], depth: usize, visit: &mut dyn FnMut(&mut AutoNumber)) {
+    if depth > 6 { return; }
+    for ctrl in controls {
+        let mut lists: Vec<&mut Vec<Paragraph>> = Vec::new();
+        match ctrl {
+            Control::AutoNumber(n) if matches!(n.number_type, AutoNumberType::Picture | AutoNumberType::Table | AutoNumberType::Equation) => visit(n),
+            Control::Table(t) => {
+                lists.extend(t.cells.iter_mut().map(|c| &mut c.paragraphs));
+                lists.extend(t.caption.iter_mut().map(|c| &mut c.paragraphs));
+            }
+            Control::Picture(x) => lists.extend(x.caption.iter_mut().map(|c| &mut c.paragraphs)),
+            Control::Shape(x) => {
+                if let Some(tb) = super::helpers::get_textbox_from_shape_mut(x) {
+                    for p in &mut tb.paragraphs { object_numbers(&mut p.controls, depth + 1, visit); }
+                }
+                lists.extend(shape_caption(x).iter_mut().map(|c| &mut c.paragraphs));
+            }
+            _ => {}
+        }
+        for list in lists { for p in list.iter_mut() { object_numbers(&mut p.controls, depth + 1, visit); } }
+    }
+}
+
 fn number_kind(name: &str) -> Result<(AutoNumberType, &'static str), HwpError> {
     Ok(match name {
         "page" => (AutoNumberType::Page, ""),
@@ -276,10 +301,33 @@ impl DocumentCore {
         let result = self.h4_run(name, at, to, args);
         self.batch_mode = was;
         if result.is_ok() {
+            self.h4_number_objects();
             self.paginate_if_needed();
             self.invalidate_page_tree_cache();
         }
         result
+    }
+
+    /// 그림·표·수식 번호를 다시 매긴다. 상류는 파일을 열 때만 매겨서, 새로 단 캡션·번호가 0 으로 보였다.
+    fn h4_number_objects(&mut self) {
+        let numbers = |doc: &mut crate::model::document::Document| -> Vec<Vec<u16>> {
+            doc.sections.iter_mut().map(|s| {
+                let mut out = Vec::new();
+                for p in &mut s.paragraphs { object_numbers(&mut p.controls, 0, &mut |n| out.push(n.assigned_number)); }
+                out
+            }).collect()
+        };
+        let before = numbers(&mut self.document);
+        if before.iter().all(Vec::is_empty) { return; }
+        crate::parser::assign_object_numbers(&mut self.document);
+        let after = numbers(&mut self.document);
+        for (s, _) in before.iter().zip(&after).enumerate().filter(|(_, (a, b))| a != b) {
+            for p in &mut self.document.sections[s].paragraphs {
+                object_numbers(&mut p.controls, 0, &mut |n| if n.number == 0 { n.number = n.assigned_number });
+            }
+            self.document.sections[s].raw_stream = None;
+            self.recompose_section(s);
+        }
     }
 
     fn h4_run(&mut self, name: &str, at: Option<&Pos>, to: Option<&Pos>, a: &Value) -> Out {
@@ -1683,7 +1731,16 @@ impl DocumentCore {
         } else {
             self.insert_picture_in_cell_native(s, p, o, &path, &bytes, w as u32, h as u32, pw, ph, &ext, text(a, "name"), None, None)?
         };
-        Ok((native(raw)?, None))
+        let v = native(raw)?;
+        if path.is_empty() { self.h4_place_at_caret(s, &v, p, &Value::Null)?; }
+        Ok((v, None))
+    }
+
+    /// 새 개체를 캐럿 문단 자리에 놓는다. 상류 기본은 종이 왼쪽 위 모서리라 다른 쪽 글을 보고 있으면 안 보였다.
+    fn h4_place_at_caret(&mut self, s: usize, made: &Value, p: usize, props: &Value) -> Result<(), HwpError> {
+        let (pp, c) = (int(made, "paraIdx", p as i64) as usize, int(made, "controlIdx", 0) as usize);
+        if self.h4_common(s, pp, c)?.treat_as_char || props.get("vertRelTo").is_some() || props.get("treatAsChar").is_some() { return Ok(()); }
+        self.h4_object_props(s, pp, c, &json!({"vertRelTo": "Para", "vertAlign": "Top", "vertOffset": 0, "horzRelTo": "Para", "horzAlign": "Left", "horzOffset": 0}).to_string())
     }
 
     fn h4_shape(&mut self, at: Option<&Pos>, a: &Value) -> Out {
@@ -1696,8 +1753,25 @@ impl DocumentCore {
         let kind = if text(a, "type").is_empty() { "rectangle" } else { text(a, "type") };
         let wrap = if text(a, "wrap").is_empty() { "InFrontOfText" } else { text(a, "wrap") };
         let v = native(self.create_shape_control_native(s, p, o, w, h, int(a, "x", 0).max(0) as u32, int(a, "y", 0).max(0) as u32,
-            flag(a, "inline"), wrap, kind, flag(a, "flipX"), flag(a, "flipY"), &points)?)?;
+            flag(a, "inline"), wrap, if kind == "curve" { "polygon" } else { kind }, flag(a, "flipX"), flag(a, "flipY"), &points)?)?;
         let (pp, c) = (int(&v, "paraIdx", p as i64) as usize, int(&v, "controlIdx", 0) as usize);
+        if kind == "curve" {
+            // 상류의 도형 만들기에는 곡선이 없다. 다각형으로 만든 뒤 같은 점을 지나는 곡선으로 바꾼다.
+            if let Control::Shape(shape) = self.h4_control(s, pp, c)? {
+                if let ShapeObject::Polygon(x) = shape.as_ref() {
+                    let (mut common, mut drawing) = (x.common.clone(), x.drawing.clone());
+                    common.ctrl_id = crate::parser::tags::SHAPE_CURVE_ID;
+                    common.description = "곡선입니다.".into();
+                    drawing.shape_attr.ctrl_id = crate::parser::tags::SHAPE_CURVE_ID;
+                    let points = x.points.clone();
+                    let segment_types = vec![1; points.len().saturating_sub(1)];
+                    **shape = ShapeObject::Curve(CurveShape { common, drawing, points, segment_types });
+                }
+            }
+            self.document.sections[s].raw_stream = None;
+            self.recompose_section(s);
+        }
+        if int(a, "x", 0) == 0 && int(a, "y", 0) == 0 { self.h4_place_at_caret(s, &v, p, a.get("props").unwrap_or(&Value::Null))?; }
         let more = props(a, "props");
         if more != "{}" { self.h4_object_props(s, pp, c, &more)?; }
         if kind == "textbox" {
@@ -1714,7 +1788,17 @@ impl DocumentCore {
 
     fn h4_object_props(&mut self, s: usize, p: usize, c: usize, raw: &str) -> Result<(), HwpError> {
         // 그림·도형·수식은 색을 숫자(BGR)로 받는다. 화면은 늘 "#RRGGBB" 로 보낸다.
-        let fixed = if matches!(self.h4_control_ref(s, p, c)?, Control::Table(_)) { raw.to_string() } else { map_colors(raw, true) };
+        let ctrl = self.h4_control_ref(s, p, c)?;
+        let mut fixed = if matches!(ctrl, Control::Table(_)) { raw.to_string() } else { map_colors(raw, true) };
+        if matches!(ctrl, Control::Shape(_) | Control::Equation(_)) {
+            // 도형·수식의 자리는 상류가 부호 없는 수로만 읽어 음수(기준보다 위·왼쪽)를 버린다. 같은 비트의 u32 로 보낸다.
+            if let Ok(mut v) = serde_json::from_str::<Value>(&fixed) {
+                for key in ["horzOffset", "vertOffset"] {
+                    if let Some(n) = v.get(key).and_then(Value::as_i64).filter(|n| *n < 0) { v[key] = json!(n as i32 as u32); }
+                }
+                fixed = v.to_string();
+            }
+        }
         let raw = fixed.as_str();
         match self.h4_control_ref(s, p, c)? {
             Control::Table(_) => { self.set_table_properties_native(s, p, c, raw)?; }
@@ -1755,7 +1839,15 @@ impl DocumentCore {
         let direction = match side.as_str() { "top" => CaptionDirection::Top, "left" => CaptionDirection::Left, "right" => CaptionDirection::Right, _ => CaptionDirection::Bottom };
         let kind = match text(a, "kind") { "table" => "table", "equation" => "equation", "picture" => "picture", _ => if matches!(self.h4_control_ref(s, p, c)?, Control::Table(_)) { "table" } else { "picture" } };
         let (number, prefix) = number_kind(kind)?;
-        let width = self.h4_common(s, p, c)?.width;
+        let width = {
+            // 번호 범주가 없는 개체는 늘 1 로 보인다 — 캡션을 달 때 범주를 정해 차례로 세게 한다.
+            let common = self.h4_common(s, p, c)?;
+            if shown && common.numbering_type == ObjectNumberingType::None {
+                common.numbering_type = match number { AutoNumberType::Table => ObjectNumberingType::Table, AutoNumberType::Equation => ObjectNumberingType::Equation, _ => ObjectNumberingType::Picture };
+                common.attr = common.attr & !ObjectNumberingType::HWP5_ATTR_MASK | common.numbering_type.hwp5_attr_bits();
+            }
+            common.width
+        };
         let fresh = |old: Option<Caption>| -> Option<Caption> {
             if !shown { return None; }
             let mut cap = old.unwrap_or_else(|| Caption {
@@ -1959,7 +2051,40 @@ impl DocumentCore {
                 CELL_CLIPBOARD.with(|v| *v.borrow_mut() = kept);
                 Ok(json!({"count": picked.len(), "text": out}))
             }
-            "pageObjects" => read(self.get_page_control_layout_native(int(a, "page", 0).max(0) as u32)?),
+            "pageObjects" => {
+                let page = int(a, "page", 0).max(0) as u32;
+                let mut v = read(self.get_page_control_layout_native(page)?)?;
+                // 상류 목록에는 양식 개체가 없다.
+                let mut forms = Vec::new();
+                visit_nodes(&self.build_page_tree_cached(page)?.root, &mut |n| if let RenderNodeType::FormObject(f) = &n.node_type {
+                    let mut o = json!({"type": "form", "x": n.bbox.x, "y": n.bbox.y, "w": n.bbox.width, "h": n.bbox.height,
+                        "secIdx": f.section_index, "paraIdx": f.para_index, "controlIdx": f.control_index});
+                    if let Some((p, c, cell, cp)) = f.cell_location {
+                        o["parentParaIdx"] = json!(p);
+                        o["cellPath"] = json!([{"controlIndex": c, "cellIndex": cell, "cellParaIndex": cp}]);
+                    }
+                    forms.push(o);
+                });
+                if let Some(list) = v.get_mut("controls").and_then(Value::as_array_mut) { list.extend(forms); }
+                Ok(v)
+            }
+            "cellRects" => {
+                // 고른 칸들이 한 쪽에서 차지하는 자리(칸 블록 표시).
+                let (s, p, c) = self.h4_table_addr(at, a)?;
+                let r = self.h4_block(s, p, c, at, to, a)?;
+                let picked: std::collections::HashSet<usize> = self.h4_table(s, p, c)?.cells.iter().enumerate().filter(|(_, x)| touches(r, x)).map(|(i, _)| i).collect();
+                let mut out = Vec::new();
+                visit_nodes(&self.build_page_tree_cached(int(a, "page", 0).max(0) as u32)?.root, &mut |n| if let RenderNodeType::Table(t) = &n.node_type {
+                    if (t.section_index, t.para_index, t.control_index) != (Some(s), Some(p), Some(c)) || t.cell_context.is_some() { return; }
+                    for cell in &n.children {
+                        let RenderNodeType::TableCell(x) = &cell.node_type else { continue };
+                        if x.model_cell_index.is_some_and(|i| picked.contains(&(i as usize))) {
+                            out.push(json!([cell.bbox.x, cell.bbox.y, cell.bbox.width, cell.bbox.height]));
+                        }
+                    }
+                });
+                Ok(Value::Array(out))
+            }
             "objects" => Ok(Value::Array(self.h4_object_list())),
             "object" => {
                 let (s, p, c) = self.h4_objects(at, a)?[0];
@@ -2053,9 +2178,16 @@ impl DocumentCore {
 
     fn h4_object_list(&self) -> Vec<Value> {
         let mut out = Vec::new();
+        // 차트는 OLE 로 읽힌다 — OLE 가 있을 때만 어느 것이 차트인지 찾는다.
+        let mut ole = false;
+        self.h4_each_paragraph(&mut |_, para| ole |= para.controls.iter().any(|c| object_kind(c) == Some("ole")));
+        let charts: Vec<(usize, usize, usize)> = if !ole { Vec::new() } else {
+            super::queries::chart_extract::collect_charts(&self.document).iter().filter(|c| c.is_top_level()).map(|c| (c.section, c.paragraph, c.control)).collect()
+        };
         self.h4_each_paragraph(&mut |q, para| {
             for (c, ctrl) in para.controls.iter().enumerate() {
-                let Some(kind) = object_kind(ctrl) else { continue };
+                let Some(mut kind) = object_kind(ctrl) else { continue };
+                if kind == "ole" && q.cell_path.is_empty() && charts.contains(&(q.section as usize, q.paragraph as usize, c)) { kind = "chart"; }
                 let (w, h, locked, inline, label) = match ctrl {
                     Control::Table(t) => (t.common.width, t.common.height, t.common.locked, t.common.treat_as_char, format!("{}줄 {}칸", t.row_count, t.col_count)),
                     Control::Picture(x) => (x.common.width, x.common.height, x.common.locked, x.common.treat_as_char, x.common.description.clone()),
@@ -2133,6 +2265,11 @@ impl DocumentCore {
 }
 
 // ───────────── 모듈 함수 ─────────────
+
+fn visit_nodes(node: &RenderNode, visit: &mut dyn FnMut(&RenderNode)) {
+    visit(node);
+    for child in &node.children { visit_nodes(child, visit); }
+}
 
 fn end_of(x: &Cell) -> (u16, u16) {
     (x.row + x.row_span.max(1) - 1, x.col + x.col_span.max(1) - 1)
