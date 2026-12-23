@@ -267,7 +267,11 @@ pub(crate) fn render_page_pdf(
 ) -> Result<(Vec<u8>, f64, f64), NativeHostError> {
     // ① 자족 SVG. 폰트는 usvg 가 fontdb 로 따로 해석하므로 임베딩은 켜지 않는다.
     let svg = slant_italic_text(&core.render_page_svg_with_fonts(page, FontEmbedMode::None, font_paths)?);
+    svg_pdf(&svg, font_paths)
+}
 
+/// 자족 SVG 하나를 PDF 로 — 쪽과 수식 미리보기가 함께 쓴다.
+fn svg_pdf(svg: &str, font_paths: &[PathBuf]) -> Result<(Vec<u8>, f64, f64), NativeHostError> {
     // ② usvg 트리. 번들 폰트를 fontdb 에 적재한다(없으면 글자가 빠진다).
     let mut options = svg2pdf::usvg::Options::default();
     {
@@ -347,7 +351,7 @@ pub(crate) fn render_page_pdf(
         };
         db.query(&fontdb::Query { families: &names, weight: fontdb::Weight(font.weight()), stretch, style })
     });
-    let tree = svg2pdf::usvg::Tree::from_str(&svg, &options)
+    let tree = svg2pdf::usvg::Tree::from_str(svg, &options)
         .map_err(|e| NativeHostError::InvalidArgument(format!("usvg parse: {}", e)))?;
 
     let size = tree.size();
@@ -534,7 +538,11 @@ pub(crate) fn cell_info(core: &DocumentCore, position: &NativeTextPosition) -> R
     let length = core.get_cell_paragraph_length_native(s, pp, c, cell, cp)?;
     let count = core.get_cell_paragraph_count_native(s, pp, c, cell)?;
     // 칸 주소(줄·칸, 0부터)와 표의 칸 수 — 상태줄 칸 주소·Tab 칸 이동(4단계 6차).
-    let table = table_at(core, s, pp, c)?;
+    // 글상자(도형 안 글)는 줄·칸이 없는 칸 하나짜리로 답한다.
+    let Ok(table) = table_at(core, s, pp, c) else {
+        return Ok(serde_json::json!({ "paragraphLength": length, "paragraphCount": count, "row": 0, "col": 0,
+            "cellCount": 1, "up": null, "down": null, "left": null, "right": null, "textBox": true }));
+    };
     let (row, col, rs, cs) = table.cells.get(cell)
         .map(|x| (x.row, x.col, x.row_span.max(1), x.col_span.max(1))).unwrap_or((0, 0, 1, 1));
     let up = row.checked_sub(1).and_then(|r| cell_covering(table, r, col));
@@ -1533,6 +1541,48 @@ pub(crate) fn replace_all(
     })?;
     Ok((Some(outcome), count))
 }
+
+// ─────────────────────────────────────────────────────────────────────────
+// 5~7단계 — 기능마다 요청을 늘리지 않고 이름 하나로 부르는 창구(rust/hwp4tvos_ops.rs).
+// ─────────────────────────────────────────────────────────────────────────
+
+pub(crate) fn op(
+    editor: &mut NativeEditor,
+    expected_revision: u64,
+    name: &str,
+    at: Option<&NativeTextPosition>,
+    to: Option<&NativeTextPosition>,
+    args: &str,
+) -> Result<(NativeEditOutcome, Value, Option<NativeTextPosition>), NativeHostError> {
+    let args = parse_json(args, "op args")?;
+    let mut out = (Value::Null, None);
+    let outcome = editor.hwp4tvos_core_transaction(expected_revision, false, |core| {
+        out = core.hwp4tvos_op(name, at, to, &args)?;
+        Ok(())
+    })?;
+    Ok((outcome, out.0, out.1))
+}
+
+pub(crate) fn query(
+    core: &DocumentCore,
+    name: &str,
+    at: Option<&NativeTextPosition>,
+    to: Option<&NativeTextPosition>,
+    args: &str,
+) -> Result<Value, NativeHostError> {
+    let args = parse_json(args, "query args")?;
+    // 수식 미리보기는 쪽과 같은 길(SVG → PDF)로 그려 준다. 화면은 CGPDF 로 그린다.
+    if name == "equationPdf" {
+        let v = core.hwp4tvos_query("equationSvg", at, to, &args)?;
+        let fonts: Vec<PathBuf> = args.get("fonts").and_then(Value::as_array)
+            .map(|l| l.iter().filter_map(Value::as_str).map(PathBuf::from).collect()).unwrap_or_default();
+        let (pdf, w, h) = svg_pdf(v.get("svg").and_then(Value::as_str).unwrap_or(""), &fonts)?;
+        let file = args.get("file").and_then(Value::as_str).unwrap_or("");
+        std::fs::write(file, &pdf).map_err(|e| NativeHostError::InvalidArgument(format!("write: {}", e)))?;
+        return Ok(serde_json::json!({ "width": w, "height": h, "bytes": pdf.len() }));
+    }
+    Ok(core.hwp4tvos_query(name, at, to, &args)?)
+}
 '''
 
 
@@ -1735,6 +1785,52 @@ CORE_NUMBERING_HOOK = """    /// [HWP4tvOS 확장] 캐럿이 있는 줄 정보(p
 """
 
 
+def install_core_ops(path: pathlib.Path) -> list[str]:
+    """rust/hwp4tvos_ops.rs 를 코어 안에 복사하고 모듈로 건다(멱등)."""
+    source = (pathlib.Path(__file__).resolve().parent / "hwp4tvos_ops.rs").read_text(encoding="utf-8")
+    (path.parent / "hwp4tvos_ops.rs").write_text(source, encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    if "mod hwp4tvos_ops;" in text:
+        return ["document_core: 5~7단계 창구 갱신"]
+    anchor = "mod commands;\n"
+    if text.count(anchor) != 1:
+        raise PatchError("document_core/mod.rs 에서 `mod commands;` 를 정확히 한 번 찾지 못했습니다.")
+    path.write_text(text.replace(anchor, anchor + "mod hwp4tvos_ops;\n", 1), encoding="utf-8")
+    return ["document_core: 5~7단계 창구(hwp4tvos_ops) 추가"]
+
+
+def open_header_paragraphs(path: pathlib.Path) -> list[str]:
+    """머리말 문단 읽기를 코어 안에서 부를 수 있게 연다(멱등)."""
+    text = path.read_text(encoding="utf-8")
+    if "    pub(crate) fn get_hf_paragraph_ref(" in text:
+        return ["header_footer_ops.rs: 머리말 문단 읽기 이미 열림"]
+    if text.count("    fn get_hf_paragraph_ref(") != 1:
+        raise PatchError("header_footer_ops.rs 에서 get_hf_paragraph_ref 를 정확히 한 번 찾지 못했습니다.")
+    path.write_text(text.replace("    fn get_hf_paragraph_ref(", "    pub(crate) fn get_hf_paragraph_ref(", 1), encoding="utf-8")
+    return ["header_footer_ops.rs: 머리말 문단 읽기 공개"]
+
+
+SESSION_CORE_HOOK = """
+impl NativeDocumentSession {
+    /// [HWP4tvOS 확장] 화면 표시 스위치(조판 부호 보기)용. 문서 내용은 이 길로 바꾸지 않는다.
+    pub fn hwp4tvos_core_mut(&mut self) -> &mut DocumentCore {
+        &mut self.core
+    }
+}
+"""
+
+
+def patch_session_core(path: pathlib.Path) -> list[str]:
+    text = path.read_text(encoding="utf-8")
+    if "impl NativeDocumentSession {\n    /// [HWP4tvOS 확장]" in text:
+        return ["editor.rs: 세션 코어 창구 이미 있음"]
+    anchor = "\nimpl NativeEditor {\n"
+    if text.count(anchor) != 1 or "NativeDocumentSession" not in text:
+        raise PatchError("editor.rs 에서 `impl NativeEditor {` 를 정확히 한 번 찾지 못했습니다.")
+    path.write_text(text.replace(anchor, SESSION_CORE_HOOK + anchor, 1), encoding="utf-8")
+    return ["editor.rs: 세션 코어 창구 추가"]
+
+
 def patch_core_numbering(path: pathlib.Path) -> list[str]:
     """DocumentCore 에 번호 형식 만들기 창구를 더한다(멱등). document 가 pub(crate) 라 바인딩에서 못 닿는다."""
     text = path.read_text(encoding="utf-8")
@@ -1882,6 +1978,9 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "    Hwp4BodyInsert { position: NativeTextPosition, text: String, merge: bool, expected_revision: u64 },\n"
         "    Hwp4RangeObjects { anchor: NativeTextPosition, focus: NativeTextPosition, text_length: u32 },\n"
         "    Hwp4LineEdge { position: NativeTextPosition },\n"
+        "    Hwp4Op { name: String, position: Option<NativeTextPosition>, end: Option<NativeTextPosition>, args: String, expected_revision: u64 },\n"
+        "    Hwp4Query { name: String, position: Option<NativeTextPosition>, end: Option<NativeTextPosition>, args: String },\n"
+        "    Hwp4View { paragraph_marks: bool, control_codes: bool, transparent_borders: bool },\n"
     )
     text = text.replace(enum_anchor, enum_anchor + variants, 1)
 
@@ -1930,6 +2029,16 @@ def patch_session_edit_requests(path: pathlib.Path) -> list[str]:
         "                Request::Hwp4PageStart { page } => Ok(json!({\"ok\":true,\"place\":{\"position\":crate::hwp4tvos_ext::page_start(session.document(), page)}})),\n"
         "                Request::Hwp4ParagraphText { position } => Ok(json!({\"ok\":true,\"info\":crate::hwp4tvos_ext::paragraph_text(session.document(), &position)?})),\n"
         "                Request::Hwp4RangeObjects { anchor, focus, text_length } => Ok(json!({\"ok\":true,\"objects\":crate::hwp4tvos_ext::range_objects(session.document(), &anchor, &focus, text_length)?})),\n"
+        "                Request::Hwp4Op { name, position, end, args, expected_revision } => {\n"
+        "                    let (outcome, result, caret) = crate::hwp4tvos_ext::op(record.editor_mut()?, expected_revision, &name, position.as_ref(), end.as_ref(), &args)?;\n"
+        "                    Ok(json!({\"ok\":true,\"outcome\":outcome,\"result\":result.to_string(),\"position\":caret}))\n"
+        "                }\n"
+        "                Request::Hwp4Query { name, position, end, args } => Ok(json!({\"ok\":true,\"result\":crate::hwp4tvos_ext::query(session.document(), &name, position.as_ref(), end.as_ref(), &args)?.to_string()})),\n"
+        "                Request::Hwp4View { paragraph_marks, control_codes, transparent_borders } => {\n"
+        "                    let core = match record { ManagedSession::View(s) => s.hwp4tvos_core_mut(), ManagedSession::Edit(e) => e.hwp4tvos_core_mut() };\n"
+        "                    core.hwp4tvos_view(paragraph_marks, control_codes, transparent_borders);\n"
+        "                    Ok(json!({\"ok\":true}))\n"
+        "                }\n"
         "                Request::Hwp4LineEdge { position } => Ok(json!({\"ok\":true,\"line\":crate::hwp4tvos_ext::line_edge(session.document(), &position)?})),\n"
         "                Request::Hwp4BodyInsert { position, text, merge, expected_revision } => {\n"
         "                    let (outcome, caret) = crate::hwp4tvos_ext::body_insert(record.editor_mut()?, expected_revision, &position, &text, merge)?;\n"
@@ -1962,6 +2071,9 @@ def main() -> int:
         (root / "src/native_host/editor.rs", patch_body_span),
         (root / "src/native_host/editor.rs", patch_begin_parked),
         (root / "src/document_core/commands/bullet_create.rs", patch_core_numbering),
+        (root / "src/document_core/mod.rs", install_core_ops),
+        (root / "src/document_core/commands/header_footer_ops.rs", open_header_paragraphs),
+        (root / "src/native_host/editor.rs", patch_session_core),
         (root / "rust-toolchain.toml", patch_toolchain),
         (root / "src/lib.rs", check_cli_not_in_lib),
     ]

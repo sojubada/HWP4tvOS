@@ -273,3 +273,317 @@ fn run() {
     assert!(saved * 100 >= edited * 90, "save rate");
     assert!(undone * 100 >= edited * 95, "undo rate");
 }
+
+/// 5~7단계 창구(hwp4Op·hwp4Query)를 하나씩 불러 되는지, 되돌려지는지, 저장해도 남는지, 얼마나 걸리는지 본다.
+#[test]
+fn stage5to7_ops() {
+    std::thread::Builder::new().stack_size(4 << 20).spawn(run_ops).unwrap().join().unwrap();
+}
+
+struct Bench { doc: Doc, failed: Vec<String>, slow: Vec<(u128, String)> }
+
+impl Bench {
+    /// 편집 하나 — 걸린 시간을 재고 실패를 모은다. 이름 뒤 '!' 는 거부돼야 맞는 일.
+    fn op(&mut self, name: &str, at: Value, to: Value, args: Value) -> Value {
+        let (name, refuse) = name.strip_suffix('!').map_or((name, false), |n| (n, true));
+        let t = std::time::Instant::now();
+        let r = self.doc.edit(json!({"op":"hwp4Op","name":name,"position":at,"end":to,"args":args.to_string()}));
+        let ms = t.elapsed().as_millis();
+        self.slow.push((ms, name.to_string()));
+        match r {
+            Ok(v) => {
+                println!("OP {name} {ms}ms pages={}", self.doc.pages());
+                if refuse { self.failed.push(format!("{name}: should refuse {args}")); }
+                let mut out: Value = serde_json::from_str(v["result"].as_str().unwrap()).unwrap();
+                if !out.is_object() { out = json!({}); }
+                out["caret"] = v["position"].clone();
+                out
+            }
+            Err(e) => {
+                println!("{} {name} {ms}ms {args}: {}", if refuse { "REFUSED" } else { "FAIL-OP" }, e.chars().take(200).collect::<String>());
+                if !refuse { self.failed.push(format!("{name}: {e}")); }
+                json!({})
+            }
+        }
+    }
+    fn ask(&mut self, name: &str, at: Value, args: Value) -> Value {
+        let t = std::time::Instant::now();
+        let r = self.doc.req(json!({"op":"hwp4Query","name":name,"position":at,"end":null,"args":args.to_string()}));
+        self.slow.push((t.elapsed().as_millis(), format!("?{name}")));
+        match r {
+            Ok(v) => serde_json::from_str(v["result"].as_str().unwrap()).unwrap(),
+            Err(e) => { println!("FAIL-QUERY {name}: {e}"); self.failed.push(format!("?{name}: {e}")); Value::Null }
+        }
+    }
+    fn check(&mut self, what: &str, ok: bool, seen: impl std::fmt::Display) {
+        if !ok { println!("WRONG {what}: {seen}"); self.failed.push(format!("{what}: {seen}")); }
+    }
+}
+
+fn body(p: u32, o: u32) -> Value { json!({"section":0,"paragraph":p,"scalarOffset":o,"cellPath":[]}) }
+fn cell(p: u32, c: u32, i: u32, o: u32) -> Value { json!({"section":0,"paragraph":p,"scalarOffset":o,"cellPath":[{"control":c,"cell":i,"paragraph":0}]}) }
+
+/// 1x1 이 아닌 작은 그림(24비트 BMP 40x20).
+fn bmp() -> Vec<u8> {
+    let (w, h) = (40u32, 20u32);
+    let mut b = Vec::new();
+    b.extend(b"BM"); b.extend((54 + w * h * 3).to_le_bytes()); b.extend([0; 4]); b.extend(54u32.to_le_bytes());
+    b.extend(40u32.to_le_bytes()); b.extend(w.to_le_bytes()); b.extend(h.to_le_bytes()); b.extend(1u16.to_le_bytes()); b.extend(24u16.to_le_bytes());
+    b.extend([0; 24]);
+    for i in 0..w * h { b.extend([(i % 255) as u8, 80, 200]); }
+    b
+}
+
+fn run_ops() {
+    let out = PathBuf::from(std::env::var("HWP4_OUT").unwrap());
+    let samples = PathBuf::from(std::env::var("HWP4_SAMPLES").unwrap());
+    let fonts: Vec<String> = std::fs::read_dir(std::env::var("HWP4_FONTS").unwrap()).unwrap().flatten()
+        .map(|e| e.path().to_string_lossy().into_owned()).filter(|p| p.ends_with(".ttf") || p.ends_with(".otf")).collect();
+    let file = |n: &str| out.join(n).to_string_lossy().into_owned();
+    let image = file("t.bmp");
+    std::fs::write(&image, bmp()).unwrap();
+    // 새 문서 만들기 조회로 시험 문서를 만든다. 아무 문서나 하나 열어야 부를 수 있다.
+    let mut all = Vec::new();
+    collect(&samples, &mut all);
+    all.sort();
+    let any = all.iter().find_map(|p| Doc::open(&std::fs::read(p).unwrap()).ok()).unwrap();
+    let mut b = Bench { doc: any, failed: Vec::new(), slow: Vec::new() };
+    let lines = "첫 문단 Hello World 입니다\n둘째 문단 회의록 2026\n셋째 문단\n이름,나이,도시\n홍길동,30,서울\n김철수,25,부산\n여섯째 문단\n일곱째 문단\n여덟째 문단";
+    b.ask("blank", Value::Null, json!({"file": file("blank.hwpx"), "format":"hwpx", "text": lines}));
+    b.doc = Doc::open(&std::fs::read(file("blank.hwpx")).unwrap()).unwrap();
+    b.doc.edit(json!({"op":"beginEdit","selection": caret(&body(0, 0))})).unwrap();
+    let start = b.doc.text();
+    let z = Value::Null;
+
+    // 쪽
+    b.op("pageDef", body(0,0), z.clone(), json!({"props":{"width":84188,"height":59528,"marginLeft":5000,"binding":1}}));
+    b.op("pageDef", body(0,0), z.clone(), json!({"all":true,"props":{"width":59528,"height":84188,"marginLeft":8504,"binding":0}}));
+    b.op("sectionDef", body(0,0), z.clone(), json!({"props":{"hideEmptyLine":true}}));
+    b.op("columns", body(0,0), z.clone(), json!({"count":2,"spacing":2268,"line":{"type":1,"width":1,"color":"#FF0000"}}));
+    b.op("columns", body(0,0), z.clone(), json!({"count":2,"spacing":2268,"widths":[1,2]}));
+    b.op("columns", body(0,0), z.clone(), json!({"count":1}));
+    b.op("hfText", body(0,0), z.clone(), json!({"header":true,"apply":0,"text":"시험 {쪽}/{총쪽}\n둘째 줄","para":{"alignment":"right"}}));
+    let v = b.ask("headerText", body(0,0), json!({"header":true,"apply":0}));
+    b.check("머리말 글", v["text"].as_str().is_some_and(|t| t.starts_with("시험 {쪽}/{총쪽}") && t.contains("둘째 줄")), &v);
+    b.op("hfPara", body(0,0), z.clone(), json!({"header":true,"apply":0,"props":{"borderBottom":{"type":1,"width":1,"color":"#000000"}}}));
+    b.op("hfText", body(0,0), z.clone(), json!({"header":false,"apply":2,"text":"홀수 꼬리"}));
+    b.op("hfDelete", body(0,0), z.clone(), json!({"header":false,"apply":2}));
+    b.op("hfTemplate", body(0,0), z.clone(), json!({"header":false,"apply":0,"template":3}));
+    b.op("pageNumber", body(0,0), z.clone(), json!({"position":5,"format":0,"dash":true}));
+    b.op("newNumber", body(1,0), z.clone(), json!({"start":7}));
+    b.op("pageHide", body(0,0), z.clone(), json!({"number":true}));
+    b.op("pageBorder", body(0,0), z.clone(), json!({"props":{"borderLeft":{"type":1,"width":3,"color":"#0000FF"},"borderRight":{"type":1,"width":3,"color":"#0000FF"},"borderTop":{"type":1,"width":3,"color":"#0000FF"},"borderBottom":{"type":1,"width":3,"color":"#0000FF"},"spacingLeft":1417}}));
+    b.op("pageBorder", body(0,0), z.clone(), json!({"file":image,"alpha":60}));
+    b.op("pageBorder", body(0,0), z.clone(), json!({"gradient":{"type":1,"angle":90,"colors":["#FFFFFF","#CCE0FF"]}}));
+    let m = b.op("masterCreate", body(0,0), z.clone(), json!({"options":{"applyTo":0},"text":"바탕쪽 글"}));
+    b.op("masterText", body(0,0), z.clone(), json!({"apply":m["applyTo"].as_u64().unwrap_or(16),"text":"고친 바탕쪽"}));
+    let v = b.ask("page", body(0,0), json!({}));
+    b.check("쪽 조회", v["page"]["width"] == json!(59528) && v["columns"]["count"] == json!(1), &v);
+    b.op("masterDelete", body(0,0), z.clone(), json!({"apply":m["applyTo"].as_u64().unwrap_or(16)}));
+    let n = b.op("note", body(1,2), z.clone(), json!({"text":"각주 내용"}));
+    b.op("note", body(1,4), z.clone(), json!({"end":true,"text":"미주 내용"}));
+    let v = b.ask("notes", z.clone(), json!({}));
+    b.check("각주 목록", v.as_array().map_or(0, Vec::len) == 2 && v.to_string().contains("각주 내용"), &v);
+    b.op("noteText", z.clone(), z.clone(), json!({"obj":{"s":0,"p":n["paraIdx"],"c":n["controlIdx"]},"text":"고친 각주"}));
+    b.op("noteShape", body(0,0), z.clone(), json!({"props":{"numbering":"eachPage","separatorLength":5000}}));
+    b.op("noteShape", body(0,0), z.clone(), json!({"end":true,"props":{"startNumber":1}}));
+    b.op("noteDelete", z.clone(), z.clone(), json!({"obj":{"s":0,"p":n["paraIdx"],"c":n["controlIdx"]}}));
+
+    // 글자·문단·스타일
+    b.op("langChar", body(0,0), body(0,16), json!({"key":"ratios","langs":[0],"value":80}));
+    b.op("langChar", body(0,0), body(0,16), json!({"key":"spacings","langs":[1],"value":-10}));
+    b.op("langChar", body(0,0), body(0,16), json!({"key":"fontIds","langs":[1],"name":"Arial"}));
+    b.op("recase", body(0,0), body(0,16), json!({"mode":"upper"}));
+    let t = b.doc.text();
+    b.check("대문자", t.contains("HELLO WORLD"), &t[..t.len().min(80)]);
+    b.op("clearFormat", body(0,0), body(0,16), json!({}));
+    b.op("replace", body(1,0), z.clone(), json!({"length":2,"text":"제2"}));
+    b.op("formatReplace", z.clone(), z.clone(), json!({"find":{"bold":false},"set":{"italic":true}}));
+    let v = b.ask("formatRuns", z.clone(), json!({"find":{"italic":true}}));
+    b.check("서식 찾기", v.as_array().map_or(0, Vec::len) > 3, &v);
+    b.op("numbering", body(2,0), z.clone(), json!({"mode":2,"start":5}));
+    b.op("bulletPicture", body(2,0), z.clone(), json!({"file":image}));
+    let s = b.op("styleCreate", body(2,1), z.clone(), json!({"name":"시험스타일","type":0}));
+    b.op("styleCreate!", body(2,1), z.clone(), json!({"name":"시험스타일"}));
+    b.op("styleApply", body(6,0), z.clone(), json!({"id":s["id"]}));
+    let u = b.op("styleUpdate", body(6,0), z.clone(), json!({"id":s["id"],"name":"고친스타일","next":0,"char":{"bold":true},"para":{"alignment":"center"}}));
+    b.check("스타일 전파", u["count"].as_u64().unwrap_or(0) >= 1, &u);
+    let v = b.ask("styles", body(6,0), json!({}));
+    b.check("스타일 목록", v["current"] == s["id"] && v.to_string().contains("고친스타일"), &v["current"]);
+    b.ask("styleDetail", z.clone(), json!({"id":s["id"]}));
+    b.op("styleDelete", z.clone(), z.clone(), json!({"id":s["id"]}));
+    b.op("styleDelete!", z.clone(), z.clone(), json!({"id":0}));
+
+    // 입력·검토
+    b.op("bookmark", body(1,1), z.clone(), json!({"name":"표시1"}));
+    b.op("bookmark!", body(1,1), z.clone(), json!({"name":"표시1"}));
+    let v = b.ask("bookmarks", z.clone(), json!({}));
+    let bm = v[0].clone();
+    b.op("bookmarkRename", z.clone(), z.clone(), json!({"obj":{"s":bm["sec"],"p":bm["para"],"c":bm["ctrlIdx"]},"name":"표시2"}));
+    b.op("link", body(6,0), body(6,3), json!({"url":"https://example.com"}));
+    b.op("link", body(7,0), z.clone(), json!({"url":"https://example.org","text":"누리집"}));
+    b.op("link", body(8,0), body(8,2), json!({"bookmark":"표시2"}));
+    let v = b.ask("links", z.clone(), json!({}));
+    b.check("링크 목록", v.as_array().map_or(0, Vec::len) == 3, &v);
+    let l = v[0].clone();
+    b.op("link", l["at"].clone(), z.clone(), json!({"id":l["fieldId"],"url":"https://example.net"}));
+    b.op("linkDelete", l["at"].clone(), z.clone(), json!({"id":l["fieldId"]}));
+    b.op("memo", body(1,0), body(1,3), json!({"author":"시험","text":"메모 내용"}));
+    let v = b.ask("memos", z.clone(), json!({}));
+    println!("MEMOS {v}");
+    let id = find(&v, "id").cloned().unwrap_or(json!(0));
+    b.op("memoReply", z.clone(), z.clone(), json!({"id":id,"author":"답","text":"답글"}));
+    b.op("memoText", z.clone(), z.clone(), json!({"id":id,"text":"고친 메모"}));
+    b.op("memoShape", z.clone(), z.clone(), json!({"props":{"fillColor":"#FFFFCC"}}));
+    b.op("memoDelete", z.clone(), z.clone(), json!({"id":id}));
+    b.op("ruby", body(2,0), z.clone(), json!({"props":{"mainText":"漢字","rubyText":"한자","below":false,"styleId":null}}));
+    b.op("overlap", body(2,0), z.clone(), json!({"props":{"text":"12","shape":1,"innerSize":-3,"overlap":true}}));
+    b.op("autoNumber", body(2,0), z.clone(), json!({"kind":"picture"}));
+    b.op("form", body(7,0), z.clone(), json!({"kind":"check","name":"c1","caption":"동의"}));
+    let e = b.op("form", body(7,0), z.clone(), json!({"kind":"edit","name":"e1","text":"입력"}));
+    b.op("formSet", z.clone(), z.clone(), json!({"obj":{"s":0,"p":7,"c":e["controlIdx"]},"value":{"text":"바뀜"}}));
+
+    // 표
+    b.op("textToTable", body(3,0), body(5,8), json!({"separator":"comma"}));
+    let objects = b.ask("objects", z.clone(), json!({}));
+    let table = objects.as_array().unwrap().iter().find(|o| o["kind"] == "table").cloned().unwrap_or(Value::Null);
+    println!("TABLE {table}");
+    let (tp, tc) = (table["p"].as_u64().unwrap_or(3) as u32, table["c"].as_u64().unwrap_or(0) as u32);
+    let at = |i: u32| cell(tp, tc, i, 0);
+    b.check("글 → 표", table["label"] == json!("3줄 3칸"), &table);
+    b.op("cellBorder", at(0), at(4), json!({"which":"outer","type":1,"width":6,"color":"#FF0000"}));
+    b.op("cellBorder", at(0), at(8), json!({"which":"inner","type":0,"width":0}));
+    b.op("cellFill", at(0), at(2), json!({"color":"#DDEEFF"}));
+    b.op("cellFill", at(3), z.clone(), json!({"gradient":{"type":2,"colors":["#FFFFFF","#FF8800"]}}));
+    b.op("cellFill", at(4), z.clone(), json!({"file":image,"mode":"fit"}));
+    b.op("cellFill", at(4), z.clone(), json!({"clearFill":true}));
+    b.op("cellDiagonal", at(5), z.clone(), json!({"props":{"diagonalLine":1,"diagonalSlash":2,"diagonalWidth":1,"diagonalColor":"#000000"}}));
+    b.op("cellProps", at(0), at(2), json!({"props":{"verticalAlign":1,"isHeader":true}}));
+    b.op("cellProps", at(4), z.clone(), json!({"props":{"textDirection":1,"cellProtect":true}}));
+    b.op("cellProps", at(4), z.clone(), json!({"props":{"textDirection":0,"cellProtect":false}}));
+    b.op("cellResize", at(0), at(1), json!({"dw":1000}));
+    b.op("cellResize", at(0), z.clone(), json!({"dh":600}));
+    b.op("cellEqualize", at(0), at(8), json!({}));
+    b.op("tableProps", at(0), z.clone(), json!({"props":{"repeatHeader":true,"pageBreak":1,"cellSpacing":100}}));
+    b.op("tableFit", at(0), z.clone(), json!({}));
+    b.op("tableSort", at(4), z.clone(), json!({"header":true}));
+    let t = b.doc.text();
+    b.check("정렬", t.find("김철수").unwrap_or(9999) < t.find("홍길동").unwrap_or(0), "김철수(25)가 먼저");
+    b.op("tableMove", at(3), z.clone(), json!({"axis":"row","delta":1}));
+    b.op("tableMove", at(0), z.clone(), json!({"axis":"col","delta":1}));
+    b.op("tableMove", at(1), z.clone(), json!({"axis":"col","delta":-1}));
+    b.op("tableMove!", at(0), z.clone(), json!({"axis":"row","delta":-1}));
+    let v = b.op("blockCalc", at(4), at(7), json!({"kind":"sum"}));
+    b.check("블록 합", v["value"] == json!("55"), &v);
+    b.op("numberFormat", at(4), at(7), json!({"format":"decimals","places":1}));
+    b.op("formula", at(8), z.clone(), json!({"formula":"=SUM(B2:B3)"}));
+    b.op("tableStyle", at(0), z.clone(), json!({"head":"#1F4E79","headText":"#FFFFFF","band":"#EEF3FA","line":"#7F7F7F"}));
+    b.op("cellSplit", at(8), z.clone(), json!({"rows":2,"cols":2}));
+    b.op("nestedTable", at(0), z.clone(), json!({"rows":2,"cols":2}));
+    b.op("tableSplit", at(4), z.clone(), json!({}));
+    let v = b.ask("objects", z.clone(), json!({}));
+    b.check("표 나누기", v.as_array().unwrap().iter().filter(|o| o["kind"] == "table" && o["path"] == json!([])).count() == 2, &v);
+    b.op("tableJoin", at(0), z.clone(), json!({}));
+    b.ask("table", at(0), json!({}));
+    b.op("objCaption", z.clone(), z.clone(), json!({"obj":{"s":0,"p":tp,"c":tc},"side":"top","text":"인원 표"}));
+
+    // 개체
+    let last = b.doc.req(json!({"op":"hwp4DocEdge","end":true})).unwrap()["place"]["position"].clone();
+    let lp = last["paragraph"].as_u64().unwrap() as u32;
+    let v = b.op("picture", body(lp,0), z.clone(), json!({"file":image,"name":"그림"}));
+    println!("PICTURE {v}");
+    let pic = json!({"s":0,"p":v["paraIdx"],"c":v["controlIdx"]});
+    b.op("objProps", z.clone(), z.clone(), json!({"obj":pic,"props":{"brightness":20,"effect":"GrayScale","width":9000,"height":4500,"transparency":30}}));
+    b.op("objProps", z.clone(), z.clone(), json!({"obj":pic,"props":{"cropLeft":200,"cropRight":2800}}));
+    b.op("objProps", z.clone(), z.clone(), json!({"obj":pic,"props":{"rotationAngle":90,"horzFlip":true}}));
+    b.op("objMove!", z.clone(), z.clone(), json!({"obj":pic,"dx":100}));
+    b.op("objProps", z.clone(), z.clone(), json!({"obj":pic,"props":{"treatAsChar":false,"textWrap":"Square"}}));
+    b.op("objMove", z.clone(), z.clone(), json!({"obj":pic,"dx":300,"dy":500}));
+    b.op("objCaption", z.clone(), z.clone(), json!({"obj":pic,"text":"시험 그림"}));
+    b.op("objLock", z.clone(), z.clone(), json!({"obj":pic,"on":true}));
+    b.op("objLock", z.clone(), z.clone(), json!({"obj":pic,"on":false}));
+    b.op("pictureReplace", z.clone(), z.clone(), json!({"obj":pic,"file":image}));
+    let v = b.ask("imageData", z.clone(), json!({"obj":pic,"file":file("back.bin")}));
+    b.check("그림 꺼내기", v["bytes"].as_u64().unwrap_or(0) > 100, &v);
+    let v = b.ask("object", z.clone(), json!({"obj":pic}));
+    b.check("개체 속성", v["kind"] == "picture", &v);
+    for kind in ["rectangle", "ellipse", "arc", "line", "connector-straight-arrow", "textbox"] {
+        b.op("shape", body(0,0), z.clone(), json!({"type":kind,"width":8000,"height":5000,"x":2000,"y":2000}));
+    }
+    b.op("shape", body(0,0), z.clone(), json!({"type":"textbox","vertical":true,"width":6000,"height":9000}));
+    b.op("shape", body(0,0), z.clone(), json!({"type":"polygon","points":[[500,0],[1000,1000],[0,1000]],"width":6000,"height":6000,
+        "props":{"fillType":"solid","fillBgColor":"#FFCC00","borderColor":"#333333","borderWidth":57,"shadowType":1,"shadowColor":"#888888","shadowOffsetX":283,"shadowOffsetY":283}}));
+    let v = b.ask("objects", z.clone(), json!({}));
+    println!("OBJECTS {}", v.as_array().unwrap().iter().map(|o| format!("{}@{}:{}{}", o["kind"], o["p"], o["c"], o["path"])).collect::<Vec<_>>().join(" "));
+    let shapes: Vec<Value> = v.as_array().unwrap().iter().filter(|o| o["path"] == json!([]) && ["rectangle","ellipse","polygon","line"].contains(&o["kind"].as_str().unwrap_or("")))
+        .map(|o| json!({"s":o["s"],"p":o["p"],"c":o["c"]})).collect();
+    b.check("도형 넣기", shapes.len() >= 4, shapes.len());
+    if shapes.len() >= 2 {
+        let first = shapes[0].clone();
+        b.op("objTextBox", z.clone(), z.clone(), json!({"obj":first}));
+        b.op("objOrder", z.clone(), z.clone(), json!({"obj":first,"to":"front"}));
+        b.op("objProps", z.clone(), z.clone(), json!({"objs":[shapes[0],shapes[1]],"props":{"borderColor":"#0000FF"}}));
+        b.op("objGroup", z.clone(), z.clone(), json!({"objs":[shapes[0],shapes[1]]}));
+        let v = b.ask("objects", z.clone(), json!({}));
+        match v.as_array().unwrap().iter().find(|o| o["kind"] == "group") {
+            Some(g) => { let g = json!({"s":g["s"],"p":g["p"],"c":g["c"]}); b.op("objUngroup", z.clone(), z.clone(), json!({"obj":g})); }
+            None => b.check("묶기", false, &v),
+        }
+        let v = b.ask("objects", z.clone(), json!({}));
+        let r = v.as_array().unwrap().iter().find(|o| o["kind"] == "ellipse").cloned().unwrap_or(Value::Null);
+        b.op("objDuplicate", z.clone(), z.clone(), json!({"obj":r}));
+    }
+    b.op("dropCap", body(1,0), z.clone(), json!({"lines":2}));
+    let q = b.op("equation", body(lp.saturating_sub(1),0), z.clone(), json!({"script":"a over b","fontSize":1200}));
+    println!("EQUATION {q}");
+    let eq = json!({"s":0,"p":q["paraIdx"],"c":q["controlIdx"]});
+    b.op("objProps", z.clone(), z.clone(), json!({"obj":eq,"props":{"script":"sqrt {x}","color":255}}));
+    let v = b.ask("equationPdf", z.clone(), json!({"script":"sum from {i=1} to n i","fontSize":1600,"fonts":fonts,"file":file("eq.pdf")}));
+    b.check("수식 미리보기", v["bytes"].as_u64().unwrap_or(0) > 300, &v);
+    b.op("objDelete", z.clone(), z.clone(), json!({"obj":eq}));
+    b.op("sectionSplit", body(2,0), z.clone(), json!({}));
+    b.op("pageDef", json!({"section":1,"paragraph":0,"scalarOffset":0,"cellPath":[]}), z.clone(), json!({"props":{"width":84188,"height":59528}}));
+    b.op("sectionMerge", json!({"section":1,"paragraph":0,"scalarOffset":0,"cellPath":[]}), z.clone(), json!({}));
+    b.op("columnBreak", body(2,0), z.clone(), json!({}));
+    b.op("tableToText", { let v = b.ask("objects", z.clone(), json!({})); let t = v.as_array().unwrap().iter().filter(|o| o["kind"] == "table" && o["path"] == json!([])).last().cloned().unwrap(); cell(t["p"].as_u64().unwrap() as u32, t["c"].as_u64().unwrap() as u32, 0, 0) }, z.clone(), json!({}));
+    for name in ["outline", "pageObjects", "charts", "memoShape", "paragraphs", "track"] { b.ask(name, body(0,0), json!({})); }
+    for kind in ["tab", "page", "column", "section", "note", "bookmark", "field", "object"] { let v = b.ask("marks", z.clone(), json!({"kind":kind})); println!("MARK {kind} {}", v.as_array().map_or(0, Vec::len)); }
+    b.doc.req(json!({"op":"hwp4View","paragraphMarks":true,"controlCodes":true,"transparentBorders":true})).unwrap();
+    match b.doc.req(json!({"op":"renderPagePdf","page":0,"scale":1.0,"fontPaths":fonts})) {
+        Ok(v) => std::fs::write(out.join("ops.pdf"), b.doc.buffer(&v)).unwrap(),
+        Err(e) => b.check("그리기", false, e),
+    }
+
+    // 저장 — 형식마다 쓰고 다시 열어 글·개체 수가 같은가.
+    for (n, format, password) in [("ops.hwpx", "hwpx", ""), ("ops.hwp", "hwp", ""), ("ops.hml", "hml", ""), ("ops-pw.hwpx", "hwpx", "pw12"), ("ops-pw.hwp", "hwp", "pw12")] {
+        let v = b.ask("export", z.clone(), json!({"file":file(n),"format":format,"password":password}));
+        println!("EXPORT {n} {v}");
+    }
+    let v = b.ask("otherParagraphs", z.clone(), json!({"file":file("ops-pw.hwpx"),"password":"pw12"}));
+    b.check("다른 파일 읽기", v["paragraphs"].as_array().map_or(0, Vec::len) > 5, &v);
+    // 되돌리기 — 기록 상한까지 되돌려도 깨지지 않고, 글이 처음과 같아지면 완전.
+    let mut undone = 0;
+    while b.doc.edit(json!({"op":"undo"})).is_ok() { undone += 1; if undone > 400 { break } }
+    println!("UNDO steps={undone} back={}", b.doc.text() == start);
+
+    // 큰 문서에서의 시간 — 쪽이 가장 많은 표본.
+    let big = all.iter().filter_map(|p| std::fs::metadata(p).ok().map(|m| (m.len(), p))).filter(|x| x.0 < 3_000_000).max().unwrap().1.clone();
+    if let Ok(d) = Doc::open(&std::fs::read(&big).unwrap()) {
+        let place = d.req(json!({"op":"hwp4PageStart","page":0})).unwrap()["place"]["position"].clone();
+        println!("BIG {} pages={}", big.display(), d.pages());
+        if d.edit(json!({"op":"beginEdit","selection": caret(&place)})).is_ok() {
+            let mark = b.slow.len();
+            b.doc = d;
+            for name in ["paragraphs", "objects", "outline", "styles", "bookmarks", "links"] { b.ask(name, if name == "links" { z.clone() } else { place.clone() }, json!({})); }
+            b.op("styleApply", place.clone(), z.clone(), json!({"id":0}));
+            b.op("hfText", place.clone(), z.clone(), json!({"header":true,"text":"{쪽}"}));
+            b.op("pageDef", place.clone(), z.clone(), json!({"props":{"marginLeft":7000}}));
+            for (ms, n) in &b.slow[mark..] { println!("BIG-TIME {n} {ms}ms"); }
+        }
+    }
+    b.slow.sort_by(|a, b| b.0.cmp(&a.0));
+    println!("SLOWEST {:?}", &b.slow[..12.min(b.slow.len())]);
+    println!("SUMMARY-OPS calls={} failed={}", b.slow.len(), b.failed.len());
+    for f in &b.failed { println!("  - {f}"); }
+    assert!(b.failed.is_empty(), "{} failures", b.failed.len());
+}

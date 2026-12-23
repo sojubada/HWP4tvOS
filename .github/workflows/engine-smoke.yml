@@ -2,6 +2,10 @@ name: engine-smoke
 # 엔진 실증 시험 — 표본 문서를 열고·고치고·저장하고·다시 연다(리눅스, 앱과 같은 JSON 요청).
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "시험 이름(비우면 전부). check 면 컴파일만 본다"
+        default: ""
   push:
     branches: [main]
     paths: ["rust/**", "tests/engine/**", ".github/workflows/engine-smoke.yml"]
@@ -27,6 +31,8 @@ jobs:
       - run: bash rust/vendor-rhwp.sh
       - run: bash scripts/fetch-fonts.sh
       - name: 시험
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           set -o pipefail
           cp tests/engine/hwp4tvos_smoke.rs vendor/rhwp/bindings/Native/src/
@@ -35,7 +41,12 @@ jobs:
           export HWP4_SAMPLES="$PWD/vendor/rhwp/samples" HWP4_OUT="$PWD/out"
           export HWP4_FONTS="$PWD/Fonts"; ls -l Fonts; ls vendor/rhwp/samples | wc -l
           export CARGO_TARGET_DIR="$HOME/smoke-target" CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
-          cargo +nightly test --release --manifest-path vendor/rhwp/bindings/Native/Cargo.toml --lib open_edit_save_reopen -- --nocapture 2>&1 | tee out/log.txt
+          manifest=vendor/rhwp/bindings/Native/Cargo.toml
+          if [ "$ONLY" = check ]; then
+            cargo +nightly check --release --tests --manifest-path $manifest --lib 2>&1 | tee out/log.txt
+          else
+            cargo +nightly test --release --manifest-path $manifest --lib "hwp4tvos_smoke::$ONLY" -- --nocapture --test-threads=1 2>&1 | tee out/log.txt
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
