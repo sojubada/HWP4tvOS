@@ -36,6 +36,10 @@ public final class DocumentEditor {
         public var cellSelection: RhwpTextSelection?
         /// 칸 주소 "B3" 꼴(상태줄).
         public var cellAddress: String?
+        /// 화면에 캐럿이 없을 때(개체 선택·보기) 한 편집 — 다시 그리기만 하고 캐럿을 만들지 않는다.
+        public var quiet = false
+        /// 공용 창구(op)의 응답.
+        public var opResult: JSONValue?
     }
 
     /// 메인 큐에서 부른다.
@@ -491,6 +495,9 @@ public final class DocumentEditor {
         case replaceNext(String, with: String)
         case replaceAll(String, with: String)
         case table(action: String, rows: UInt16, cols: UInt16)
+        case op(name: String, args: String, scope: OpScope, quiet: Bool, note: String?)
+        case goTo(RhwpTextSelection)
+        case wholeTable
 
         var name: String {
             switch self {
@@ -528,6 +535,9 @@ public final class DocumentEditor {
             case .replaceNext: return "replaceNext"
             case .replaceAll: return "replaceAll"
             case .table(let action, _, _): return "table.\(action)"
+            case .op(let name, _, _, _, _): return "op.\(name)"
+            case .goTo: return "goTo"
+            case .wholeTable: return "wholeTable"
             }
         }
     }
@@ -566,9 +576,119 @@ public final class DocumentEditor {
         var cellCaret: RhwpTextPosition?
         /// 칸 안 선택(있을 때).
         var cellSelection: RhwpTextSelection?
+        var quiet = false
+        var opResult: String?
     }
 
-    private func enqueue(_ intent: Intent) {
+    // MARK: 5~7단계 — 공용 편집·조회 창구
+
+    /// 편집을 어디에 할 것인가. selection = 고른 글·칸 블록(없으면 캐럿), caret = 캐럿 자리, none = 자리와 상관없음.
+    public enum OpScope { case selection, caret, none }
+
+    /// 공용 편집 하나. 되돌리기 한 번으로 되돌아간다. done 은 화면 갱신 뒤 메인에서.
+    public func op(_ name: String, _ args: [String: Any] = [:], scope: OpScope = .selection, quiet: Bool = false,
+                   note: String? = nil, done: ((JSONValue?) -> Void)? = nil) {
+        finishComposition()
+        enqueue(.op(name: name, args: JSONValue.text(args), scope: scope, quiet: quiet, note: note), done: done)
+    }
+
+    /// 공용 조회 하나. 실패하면 nil(사유는 onUpdate 의 error 로 상태줄에 간다).
+    public func ask(_ name: String, _ args: [String: Any] = [:], scope: OpScope = .selection,
+                    _ done: @escaping (JSONValue?) -> Void) {
+        let session = self.session, state = self.state, text = JSONValue.text(args)
+        let traceId = DiagLog.newTrace()
+        let started = Date()
+        engine.perform({ () throws -> JSONValue in
+            let (at, end) = DocumentEditor.opRange(scope, state)
+            let answer = try session.request(.hwp4Query(name: name, position: at, end: end, args: text),
+                                             as: String.self, traceId: traceId)
+            return JSONValue(text: answer)
+        }, completion: { [weak self] result in
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            switch result {
+            case .success(let value):
+                DiagLog.info(.edit, "feature query", traceId: traceId, detail: "name=\(name) ms=\(ms) ok=1")
+                done(value)
+            case .failure(let error):
+                DiagLog.error(.edit, "feature query failed", traceId: traceId, error: error, detail: "name=\(name) ms=\(ms) ok=0")
+                self?.onUpdate?(Update(op: "query.\(name)", outcome: nil, caret: nil, selectionRects: [],
+                                       info: nil, error: error, ms: ms))
+                done(nil)
+            }
+        })
+    }
+
+    /// 지금 고른 글(본문·칸 안). 고른 것이 없으면 빈 글.
+    public func loadSelectedText(_ done: @escaping (String) -> Void) {
+        query("selectedText", "", { session, state, traceId in
+            let (from, to) = DocumentEditor.opRange(.selection, state)
+            guard let from, let to else { return "" }
+            return try session.request(.hwp4RangeText(anchor: from, focus: to), as: String.self, traceId: traceId)
+        }, done)
+    }
+
+    /// 캐럿이 있는 문단의 글과 캐럿 자리.
+    public func loadParagraph(_ done: @escaping ((text: String, position: RhwpTextPosition)?) -> Void) {
+        query("paragraph", nil, { session, state, traceId -> (text: String, position: RhwpTextPosition)? in
+            guard let at = state.cellCaret ?? state.desired?.focus else { return nil }
+            let info = try session.request(.hwp4ParagraphText(position: at), as: RhwpParagraphText.self, traceId: traceId)
+            return (info.text, at)
+        }, done)
+    }
+
+    public func loadCharProperties(_ done: @escaping (RhwpCharProperties?, JSONValue?) -> Void) {
+        query("charProperties", (nil, nil), { session, state, traceId -> (RhwpCharProperties?, JSONValue?) in
+            guard let at = DocumentEditor.opRange(.selection, state).0 else { return (nil, nil) }
+            let raw = try session.request(.hwp4CharPropertiesAt(position: at), as: JSONValue.self, traceId: traceId)
+            let props = try? session.request(.hwp4CharPropertiesAt(position: at), as: RhwpCharProperties.self, traceId: traceId)
+            return (props, raw)
+        }, { done($0.0, $0.1) })
+    }
+    public func loadParaProperties(_ done: @escaping (JSONValue?) -> Void) {
+        query("paraProperties", nil, { session, state, traceId -> JSONValue? in
+            guard let at = DocumentEditor.opRange(.selection, state).0 else { return nil }
+            return try session.request(.hwp4ParaPropertiesAt(position: at), as: JSONValue.self, traceId: traceId)
+        }, done)
+    }
+
+    /// 코어 JSON 그대로 글자·문단 모양을 입힌다(본문 선택·칸 안 선택).
+    public func applyChar(_ props: [String: Any]) { op("charFormat", ["props": props]) }
+    public func applyPara(_ props: [String: Any]) { op("paraFormat", ["props": props]) }
+
+    /// 캐럿·선택을 그 자리로 옮긴다(목록에서 고른 책갈피·메모·찾은 곳).
+    public func go(to position: RhwpTextPosition, length: UInt32 = 0) {
+        finishComposition()
+        var end = position
+        end.scalarOffset += length
+        enqueue(.goTo(RhwpTextSelection(anchor: position, focus: end)))
+    }
+
+    /// 표 전체를 칸 블록으로.
+    public func selectWholeTable() { finishComposition(); enqueue(.wholeTable) }
+
+    /// 보기 설정(조판 부호 등). 끝나면 화면이 쪽을 다시 그린다.
+    public func setMarks(paragraph: Bool, codes: Bool, borders: Bool, _ done: @escaping () -> Void) {
+        query("view", (), { session, _, traceId in
+            try session.request(.hwp4View(paragraphMarks: paragraph, controlCodes: codes, transparentBorders: borders), traceId: traceId)
+        }, done)
+    }
+
+    /// 창구에 보낼 자리. 칸 블록이면 두 칸, 고른 글이면 앞·뒤, 아니면 캐럿 하나.
+    private static func opRange(_ scope: OpScope, _ state: EngineState) -> (RhwpTextPosition?, RhwpTextPosition?) {
+        guard let caret = state.cellCaret ?? state.desired?.focus else { return (nil, nil) }
+        guard scope == .selection else { return (caret, nil) }
+        if let cell = state.cellCaret {
+            if let other = state.cellAnchor { return (other, cell) }
+            guard let a = state.cellSelAnchor, a != cell, sameCell(a, cell) else { return (cell, nil) }
+            let forward = (paragraphIndex(a), a.scalarOffset) <= (paragraphIndex(cell), cell.scalarOffset)
+            return forward ? (a, cell) : (cell, a)
+        }
+        guard let d = state.desired, !d.isCaret else { return (caret, nil) }
+        let (from, to) = ordered(d)
+        return (from, to)
+    }
+
+    private func enqueue(_ intent: Intent, done: ((JSONValue?) -> Void)? = nil) {
         let session = self.session
         let state = self.state
         let traceId = DiagLog.newTrace()
@@ -601,6 +721,8 @@ public final class DocumentEditor {
             var withNote = update
             withNote.note = result.note
             withNote.generation = generation
+            withNote.quiet = result.quiet
+            withNote.opResult = result.opResult.map { JSONValue(text: $0) }
             return (withNote, result.copied)
         }, completion: { [weak self] result in
             guard let self else { return }
@@ -614,8 +736,10 @@ public final class DocumentEditor {
                 }
                 if update.outcome != nil { self.hasBegunEditing = true }
                 self.onUpdate?(update)
+                done?(update.opResult ?? JSONValue([String: Any]()))
             case .failure(let error):
                 self.composer.reset()
+                defer { done?(nil) }
                 if let risk = error as? ObjectsAtRisk {
                     DiagLog.info(.edit, "objects at risk", traceId: traceId, detail: "intent=\(intent.name) \(risk.text)")
                     self.onObjectsAtRisk?(risk.text) { [weak self] in self?.enqueue(.confirmed(risk.retry)) }
@@ -647,6 +771,18 @@ public final class DocumentEditor {
             state.objectsConfirmed = true
             defer { state.objectsConfirmed = false }
             return try run(inner, session: session, state: state, traceId: traceId)
+        }
+        // 칸 블록(F5)에 모양을 입히면 고른 칸 모두에 — 칸 하나짜리 옛 경로 대신 창구로 보낸다(TB-27).
+        if state.cellAnchor != nil {
+            func block(_ name: String, _ props: String) throws -> EngineResult {
+                try run(.op(name: name, args: "{\"props\":\(props)}", scope: .selection, quiet: false, note: nil),
+                        session: session, state: state, traceId: traceId)
+            }
+            switch intent {
+            case .paraFormat(let props): return try block("paraFormat", props)
+            case .charFormat(let props): return try block("charFormat", props)
+            default: break
+            }
         }
         func ed(_ make: (UInt64) -> RhwpRequest) throws -> RhwpEditOutcome {
             try DocumentEditor.sendEdit(session, traceId: traceId, make)
@@ -731,6 +867,49 @@ public final class DocumentEditor {
                 throw error
             }
         }
+        /// 창구 편집 뒤 — 캐럿·선택을 있던 자리에 둔다. 그 자리가 없어졌으면 문단 처음, 그것도 없으면 문서 처음.
+        func restoreCaret(_ outcome: RhwpEditOutcome?) throws -> EngineResult {
+            func alive(_ p: RhwpTextPosition) -> Bool {
+                (try? session.request(.hwp4ParagraphText(position: p), as: RhwpParagraphText.self, traceId: traceId))
+                    .map { Int(p.scalarOffset) <= $0.text.unicodeScalars.count } ?? false
+            }
+            if let cell = state.cellCaret {
+                var p = cell
+                if !alive(p) { p.scalarOffset = 0; state.cellSelAnchor = nil }
+                if alive(p) {
+                    state.cellCaret = p
+                    if let a = state.cellAnchor, !alive(a) { state.cellAnchor = nil }
+                    var result = EngineResult(outcome: outcome, cellCaret: p)
+                    if let a = state.cellSelAnchor { result.cellSelection = RhwpTextSelection(anchor: a, focus: p) }
+                    return result
+                }
+            } else if let d = state.desired {
+                if alive(d.focus), alive(d.anchor) {
+                    guard var o = outcome else { return EngineResult() }
+                    o.selection = d
+                    return EngineResult(outcome: o)
+                }
+                var p = d.focus
+                p.scalarOffset = 0
+                if alive(p) { return merged(try place(p), outcome) }
+            }
+            state.cellCaret = nil
+            state.cellAnchor = nil
+            state.cellSelAnchor = nil
+            guard let p = try session.request(.hwp4DocEdge(end: false), as: RhwpPlace.self, traceId: traceId).position else {
+                return EngineResult(outcome: outcome, quiet: true)
+            }
+            return merged(try place(p), outcome)
+        }
+        /// 옮긴 결과에 '문서가 바뀌었다'를 합친다.
+        func merged(_ placed: EngineResult, _ outcome: RhwpEditOutcome?) -> EngineResult {
+            var result = placed
+            if var o = outcome {
+                o.selection = placed.outcome?.selection ?? o.selection
+                result.outcome = o
+            }
+            return result
+        }
         /// 블록을 지우거나 덮어쓰기 전에 — 함께 없어질 개체가 있으면 묻는다.
         func guardSelection(_ textLength: Int, retry: Intent) throws {
             guard let d = state.desired, !d.isCaret else { return }
@@ -782,6 +961,40 @@ public final class DocumentEditor {
             }
             let anchor = state.cellCaret == nil ? state.desired?.anchor : nil
             return try place(p, anchor: extend && anchor?.section == p.section ? anchor : nil)
+        case let .goTo(selection):
+            var result = try place(selection.focus, anchor: selection.isCaret ? nil : selection.anchor)
+            if !selection.isCaret, !selection.focus.cellPath.isEmpty {
+                state.cellSelAnchor = selection.anchor
+                result.cellSelection = selection
+            }
+            return result
+        case let .op(name, args, scope, quiet, note):
+            _ = try commitComposition()
+            state.cellCompose = nil
+            state.preferredX = nil
+            let (at, end) = DocumentEditor.opRange(scope, state)
+            let hadPlace = at != nil
+            try DocumentEditor.beginAnywhere(session: session, state: state, traceId: traceId)
+            if !hadPlace { state.desired = nil }        // 편집기를 여느라 둔 자리는 화면 캐럿이 아니다
+            let r = try rq(RhwpOpResult.self) {
+                .hwp4Op(name: name, position: at, end: end, args: args, expectedRevision: $0)
+            }
+            state.synced = nil                          // 구조가 바뀌었을 수 있다 — 다음 편집 때 다시 맞춘다
+            var result: EngineResult
+            if quiet || !hadPlace {
+                result = EngineResult(outcome: r.outcome, quiet: true)
+            } else if let next = r.position {
+                result = try place(next)
+                if var o = r.outcome {
+                    o.selection = result.outcome?.selection ?? o.selection
+                    result.outcome = o
+                }
+            } else {
+                result = try restoreCaret(r.outcome)
+            }
+            result.note = note
+            result.opResult = r.result
+            return result
         default: break
         }
 
@@ -958,7 +1171,9 @@ public final class DocumentEditor {
 
         case .cellStep, .cellMove, .cellBlock:
             return EngineResult(outcome: nil, copied: nil)   // 칸 밖이면 할 일이 없다
-        case .placePage, .edge, .pageExtend, .confirmed:
+        case .wholeTable:
+            return EngineResult(note: "표 칸을 먼저 누르십시오")
+        case .placePage, .edge, .pageExtend, .confirmed, .op, .goTo:
             return EngineResult(outcome: nil, copied: nil)   // 위에서 끝났다
         case let .jump(target, extend):
             guard let current = state.desired else { return EngineResult(outcome: nil, copied: nil) }
@@ -1502,7 +1717,7 @@ public final class DocumentEditor {
 
         // 칸 범위(합치기용)는 칸을 다루는 동안만 산다 — 캐럿을 옮기거나 글을 고치면 잊는다.
         switch intent {
-        case .table, .cellMove, .cellBlock: break
+        case .table, .cellMove, .cellBlock, .wholeTable: break
         default: state.cellAnchor = nil
         }
         switch intent {
@@ -1697,6 +1912,15 @@ public final class DocumentEditor {
         case .pageBreak:
             throw RhwpError.engine(code: RhwpErrorCode.unsupported.rawValue,
                                    message: "표 칸 안에서는 쪽을 나눌 수 없습니다", op: intent.name)
+        case .wholeTable:
+            guard let count = try info(cell).cellCount, count > 0 else { return moved(cell) }
+            var first = at(cell, paragraph: 0, offset: 0), last = first
+            first.cellPath[0].cell = 0
+            last.cellPath[0].cell = count - 1
+            var result = moved(last)
+            state.cellAnchor = first
+            result.note = "표 전체를 골랐습니다(칸 \(count)개) — L=테두리 · C=배경 · M=합치기 · Esc=풀기"
+            return result
         case .collapse:
             state.cellCompose = nil
             state.cellAnchor = nil
@@ -1840,7 +2064,9 @@ public final class DocumentEditor {
         var rects: [RhwpSelectionRect] = []
         var focusPage: UInt32?
         var info: RhwpInfoResult?
-        if let cell = result.cellCaret {
+        if result.quiet {
+            info = try? session.request(.info, as: RhwpInfoResult.self, traceId: traceId)
+        } else if let cell = result.cellCaret {
             caret = try? session.request(.caret(position: cell), as: RhwpCaretRect.self, traceId: traceId)
             if let sel = result.cellSelection {
                 rects = (try? session.request(.selectionRects(selection: sel),
@@ -1878,6 +2104,10 @@ public final class DocumentEditor {
         }
         var update = Update(op: intent.name, outcome: result.outcome, caret: caret, selectionRects: rects,
                             info: info, error: nil, ms: ms)
+        if case .op(let name, _, _, _, _) = intent {
+            DiagLog.info(.edit, "feature op", traceId: traceId,
+                         detail: "name=\(name) ms=\(ms) pages=\(info.map { Int($0.pageCount) } ?? 0) mb=\(Int(MachTaskMemory.currentFootprintMB()))")
+        }
         update.focusPage = caret?.page ?? focusPage
         update.cellCaret = result.cellCaret
         update.cellSelection = result.cellSelection

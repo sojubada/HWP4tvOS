@@ -97,6 +97,12 @@ public enum RhwpRequest: Encodable {
     /// 캐럿이 있는 줄의 처음·끝.
     case hwp4LineEdge(position: RhwpTextPosition)
 
+    /// 5~7단계 공용 창구(rust/hwp4tvos_ops.rs). args 는 JSON 글이다. 편집은 되돌리기 기록 한 건이 된다.
+    case hwp4Op(name: String, position: RhwpTextPosition?, end: RhwpTextPosition?, args: String, expectedRevision: UInt64)
+    case hwp4Query(name: String, position: RhwpTextPosition?, end: RhwpTextPosition?, args: String)
+    /// 조판 부호·문단 기호·투명 선 보기. 리비전이 오르지 않으므로 쪽 그림 캐시는 화면이 비운다.
+    case hwp4View(paragraphMarks: Bool, controlCodes: Bool, transparentBorders: Bool)
+
     // 되돌리기
     case undo(expectedRevision: UInt64)
     case redo(expectedRevision: UInt64)
@@ -179,6 +185,9 @@ public enum RhwpRequest: Encodable {
         case .hwp4BodyInsert:       return "hwp4BodyInsert"
         case .hwp4RangeObjects:     return "hwp4RangeObjects"
         case .hwp4LineEdge:         return "hwp4LineEdge"
+        case .hwp4Op:               return "hwp4Op"
+        case .hwp4Query:            return "hwp4Query"
+        case .hwp4View:             return "hwp4View"
         case .undo:                 return "undo"
         case .redo:                 return "redo"
         case .clearHistory:         return "clearHistory"
@@ -241,6 +250,9 @@ public enum RhwpRequest: Encodable {
         case .hwp4ParagraphText:    return "info"
         case .hwp4RangeObjects:     return "objects"
         case .hwp4LineEdge:         return "line"
+        case .hwp4Op:               return nil   // outcome·result·position(RhwpOpResult)
+        case .hwp4Query:            return "result"
+        case .hwp4View:             return nil
         case .hwp4BodyInsert:       return nil   // outcome·position(RhwpCellEditResult 모양)
         case .beginEdit, .setSelection, .replaceSelection,
              .pasteText, .pasteHtml,
@@ -263,7 +275,7 @@ public enum RhwpRequest: Encodable {
              .hwp4CellInfo, .hwp4BodyCandidates, .hwp4FieldList, .hwp4FieldAt, .hwp4DocFonts,
              .hwp4DocStats, .hwp4RangeText, .hwp4PlainText, .hwp4ParaPropertiesAt,
              .hwp4Navigate, .hwp4DocEdge, .hwp4PageStart, .hwp4ParagraphText,
-             .hwp4RangeObjects, .hwp4LineEdge:
+             .hwp4RangeObjects, .hwp4LineEdge, .hwp4Query, .hwp4View:
             return false
         default:
             return true
@@ -282,6 +294,7 @@ public enum RhwpRequest: Encodable {
         case action, rows, cols, other
         case anchor, focus, value
         case fieldId, guide, name, end, textLength
+        case args, paragraphMarks, controlCodes, transparentBorders
     }
 
     /// 쪽 번호 규약: **Swift(화면·파이프라인·캐시)는 1부터, 엔진 요청은 0부터**(코어 check_page 가 0-based).
@@ -408,6 +421,24 @@ public enum RhwpRequest: Encodable {
 
         case let .hwp4DocEdge(end):
             try c.encode(end, forKey: .end)
+
+        case let .hwp4Op(name, position, end, args, rev):
+            try c.encode(name, forKey: .name)
+            try c.encode(position, forKey: .position)    // null 도 싣는다
+            try c.encode(end, forKey: .end)
+            try c.encode(args, forKey: .args)
+            try c.encode(rev, forKey: .expectedRevision)
+
+        case let .hwp4Query(name, position, end, args):
+            try c.encode(name, forKey: .name)
+            try c.encode(position, forKey: .position)
+            try c.encode(end, forKey: .end)
+            try c.encode(args, forKey: .args)
+
+        case let .hwp4View(paragraphMarks, controlCodes, transparentBorders):
+            try c.encode(paragraphMarks, forKey: .paragraphMarks)
+            try c.encode(controlCodes, forKey: .controlCodes)
+            try c.encode(transparentBorders, forKey: .transparentBorders)
 
         case let .hwp4PageStart(page):
             try c.encode(Self.wirePage(page), forKey: .page)

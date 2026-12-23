@@ -478,6 +478,13 @@ public struct RhwpCellEditResult: Decodable, Sendable {
     public var position: RhwpTextPosition
 }
 
+/// `hwp4Op` — result 는 JSON 글, position 은 편집 뒤 캐럿을 둘 자리(없으면 그대로).
+public struct RhwpOpResult: Decodable, Sendable {
+    public var outcome: RhwpEditOutcome?
+    public var result: String
+    public var position: RhwpTextPosition?
+}
+
 /// `hwp4CellRange` — 복사면 outcome 이 null, text 는 복사·자르기 때만.
 public struct RhwpCellRangeResult: Decodable, Sendable {
     public var outcome: RhwpEditOutcome?

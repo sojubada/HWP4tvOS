@@ -176,6 +176,8 @@ public final class RhwpSession {
             if let outcome = replaced.outcome { lastRevision = outcome.revision }
         case let cell as RhwpCellEditResult:
             if let outcome = cell.outcome { lastRevision = outcome.revision }
+        case let op as RhwpOpResult:
+            if let outcome = op.outcome { lastRevision = outcome.revision }
         case let range as RhwpCellRangeResult:
             if let outcome = range.outcome { lastRevision = outcome.revision }
         case let frame as RhwpFrame:
