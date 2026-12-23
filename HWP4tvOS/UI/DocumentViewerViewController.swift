@@ -83,6 +83,7 @@ public final class DocumentViewerViewController: GCEventViewController {
         self.nasOrigin = nasOrigin
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
+        Self.live += 1
     }
 
     public required init?(coder: NSCoder) {
@@ -104,12 +105,32 @@ public final class DocumentViewerViewController: GCEventViewController {
     deinit {
         autosaveTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
+        Self.live -= 1
+        DiagLog.info(.lifecycle, "viewer freed", detail: "live=\(Self.live)")
+    }
+
+    /// 살아 있는 문서 화면 수 — 닫은 문서가 메모리에 남는지 로그로 본다.
+    private(set) static var live = 0
+    /// 닫는 중(다른 문서로 바꾸는 것이 아니라).
+    private var closing = false
+
+    public override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard closing else { return }
+        // 닫은 화면은 쪽 그림·캐시를 바로 놓는다 — 늦게 끝나는 일이 화면을 붙들고 있어도 메모리는 돌아온다.
+        NSObject.cancelPreviousPerformRequests(withTarget: self)
+        editor?.onUpdate = nil
+        editor = nil
+        pipeline?.cache.clearAll()
+        pipeline = nil
+        canvas.clear()
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         // 다른 문서로 바꾸는 중이면 세션을 그대로 둔다(FL-15).
         guard isBeingDismissed, !fx.isSwitching else { return }
+        closing = true
         OpenDocuments.remove(self)
         if let at = fx.lastEdit { FeatureStore.setLastEdit(fileURL, at) }
         // 조합 중인 글자를 굳힌 뒤 닫는다. close() 는 부르는 즉시 세션을 "닫힘"으로 표시하므로
@@ -331,6 +352,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     /// 편집기 결과. 캐럿·선택을 얹고, 문서가 바뀌었으면 쪽을 다시 그린다.
     func apply(_ update: DocumentEditor.Update) {
+        defer { scheduleOverlayReload() }       // 눈금자·부호 표시는 캐럿과 고친 글을 따라간다
         if let error = update.error {
             // 넘긴 쪽에 캐럿을 못 두었다 — 편집을 끝낸다. 남겨 두면 보이지 않는 앞 쪽에 글이 들어간다.
             if update.op == "placePage" {
@@ -383,7 +405,7 @@ public final class DocumentViewerViewController: GCEventViewController {
             let cellSelection = update.cellSelection
             caretController?.adopt(selection: cellSelection ?? RhwpTextSelection(caretAt: cell),
                                    page: update.caret?.page)
-            lastSelectionRects = cellSelection == nil ? [] : update.selectionRects
+            lastSelectionRects = update.selectionRects      // 칸 안 선택이거나 칸 블록
             lastCaret = lastSelectionRects.isEmpty ? update.caret : nil
             if let target = update.caret?.page, target != page, target >= 1 {
                 page = min(target, totalPages)
@@ -640,9 +662,9 @@ public final class DocumentViewerViewController: GCEventViewController {
             case "TB-09.col": self.editor?.table("deleteCol")
             case "ED-10": self.editor?.undo()
             case "ED-11": self.editor?.redo()
-            case "ED-06": self.editor?.cut()
-            case "ED-07": self.editor?.copy()
-            case "ED-08", "ED-09": self.editor?.paste()
+            case "ED-06": self.copyText(cut: true)
+            case "ED-07": self.copyText()
+            case "ED-08", "ED-09": self.pasteSmart()
             default:
                 if !self.handleFeature(actionID) { DiagLog.info(.ui, "미구현 기능키", detail: "action=\(actionID)") }
             }
@@ -1137,7 +1159,7 @@ extension DocumentViewerViewController {
                 if inCell { editor.table("deleteRow") } else { editor.delete(.wordLeft) }
                 return true
             case HIDKey.deleteForward: if shift { editor.toggleBullet() } else { editor.delete(.wordRight) }; return true
-            case HIDKey.insert: if shift { editor.toggleNumbering() } else { editor.copy() }; return true
+            case HIDKey.insert: if shift { editor.toggleNumbering() } else { copyText() }; return true
             case HIDKey.f10: presentSymbols(); return true
             case HIDKey.f5:  editor.stepIndent(-1); return true
             case HIDKey.f6:  editor.stepIndent(1); return true
@@ -1165,9 +1187,9 @@ extension DocumentViewerViewController {
             case ("e", false): editor.deleteForward(); return true
             case ("j", false): editor.insertPageBreak(); return true
             case ("a", false): editor.selectAll(); return true
-            case ("c", false): editor.copy(); return true
-            case ("x", false): editor.cut(); return true
-            case ("v", _): editor.paste(); return true
+            case ("c", false): copyText(); return true
+            case ("x", false): copyText(cut: true); return true
+            case ("v", _): pasteSmart(); return true
             case ("b", false): editor.toggle(.bold); return true
             case ("i", false): editor.toggle(.italic); return true
             case ("u", false): editor.toggle(.underline); return true
@@ -1194,10 +1216,10 @@ extension DocumentViewerViewController {
         case HIDKey.backspace:
             editor.backspace(); return true
         case HIDKey.deleteForward:
-            if shift { editor.cut() } else { editor.deleteForward() }
+            if shift { copyText(cut: true) } else { editor.deleteForward() }
             return true
         case HIDKey.insert:
-            if shift { editor.paste() }
+            if shift { pasteSmart() }
             return true
         case HIDKey.left:  editor.move(.left, extend: extend); return true
         case HIDKey.right: editor.move(.right, extend: extend); return true
@@ -1649,9 +1671,9 @@ extension DocumentViewerViewController {
         let hasSelection = !(caretController?.currentSelection?.isCaret ?? true)
         add("되돌리기", enabled: editor.canUndo) { editor.undo() }
         add("다시 실행", enabled: editor.canRedo) { editor.redo() }
-        add("오려두기", enabled: hasSelection) { editor.cut() }
-        add("복사", enabled: hasSelection) { editor.copy() }
-        add("붙이기", enabled: editor.hasClipboard) { editor.paste() }
+        add("오려두기", enabled: hasSelection) { [weak self] in self?.copyText(cut: true) }
+        add("복사", enabled: hasSelection) { [weak self] in self?.copyText() }
+        add("붙이기", enabled: editor.hasClipboard || (caretInCell && fx.copiedCellsText != nil)) { [weak self] in self?.pasteSmart() }
         add("모두 선택") { editor.selectAll() }
         add("굵게", enabled: hasSelection) { editor.toggle(.bold) }
         add("기울임", enabled: hasSelection) { editor.toggle(.italic) }

@@ -74,7 +74,7 @@ extension DocumentViewerViewController {
     }
 
     @objc func refreshObjectsNow() {
-        guard let editor, shownPage == page else { return }
+        guard let editor, session != nil, shownPage == page else { return }
         let wanted = page
         editor.ask("pageObjects", ["page": Int(wanted) - 1]) { [weak self] a in
             guard let self, wanted == self.page, let a else { return }
@@ -530,7 +530,7 @@ extension DocumentViewerViewController {
                 guard let dir = try? DocumentSaver.cachesSubdirectory("Export") else { return }
                 let file = dir.appendingPathComponent(".equation.pdf")
                 editor.ask("equationPdf", ["script": s.string("script"), "fontSize": Int(s.number("fontSize")), "color": s.string("color"), "fonts": BundledFonts.paths, "file": file.path]) { a in
-                    guard a != nil, let doc = CGPDFDocument(file as CFURL), let page = doc.page(at: 1) else { return }
+                    guard (a?["bytes"].int ?? 0) > 0, let doc = CGPDFDocument(file as CFURL), let page = doc.page(at: 1) else { return }
                     let box = page.getBoxRect(.mediaBox)
                     guard box.width > 0, box.height > 0 else { return }
                     let k = min(680 / box.width, 150 / box.height, 8)

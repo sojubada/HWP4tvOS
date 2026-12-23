@@ -647,9 +647,11 @@ extension DocumentViewerViewController {
         let shapes = ["글자만", "원", "반전 원", "사각형", "반전 사각형", "삼각형", "반전 삼각형", "해", "마름모", "반전 마름모", "둥근 사각형"]
         present(FormSheet("글자 겹치기", sections: [FormSection("", [
             .text("text", "겹칠 글자", "예: 1"), .choice("shape", "바깥 모양", shapes.enumerated().map { ($0.element, $0.offset) }),
-            .number("innerSize", "안쪽 글자 크기", .percent, 20...200, step: 10), .toggle("overlap", "글자끼리 겹치기"),
-        ])], values: ["text": "", "shape": 1, "innerSize": 80, "overlap": true]) { _, s in
-            editor.op("overlap", ["props": ["text": s.string("text"), "shape": Int(s.number("shape")), "innerSize": Int(s.number("innerSize")), "overlap": s.flag("overlap")]])
+            .number("innerSize", "안쪽 글자 크기", .percent, 50...150, step: 10), .toggle("overlap", "글자끼리 겹치기"),
+        ])], values: ["text": "", "shape": 1, "innerSize": 100, "overlap": true]) { _, s in
+            // 엔진(한/글)은 크기를 단계로 적는다: -3 이 100%, 한 단계가 10%.
+            let size = max(-8, min(2, Int((s.number("innerSize") - 100) / 10) - 3))
+            editor.op("overlap", ["props": ["text": s.string("text"), "shape": Int(s.number("shape")), "innerSize": size, "overlap": s.flag("overlap")]])
         }, animated: true)
     }
 

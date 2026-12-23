@@ -185,6 +185,15 @@ extension DocumentViewerViewController {
     }
     static var cellsOwner: URL?
 
+    /// 붙이기 — 마지막에 복사한 것이 칸이고 캐럿이 칸 안이면 칸째로, 아니면 글로.
+    func pasteSmart() {
+        if caretInCell, fx.copiedCellsText != nil { pasteCells() } else { editor?.paste() }
+    }
+    func copyText(cut: Bool = false) {
+        fx.copiedCellsText = nil
+        if cut { editor?.cut() } else { editor?.copy() }
+    }
+
     func pasteCells() {
         // 다른 문서에서 복사한 칸은 모양 번호가 달라 글만 붙인다.
         editor?.op("cellsPaste", ["plain": Self.cellsOwner != fileURL], scope: .caret) { [weak self] a in

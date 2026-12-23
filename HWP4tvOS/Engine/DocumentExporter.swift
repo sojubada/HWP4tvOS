@@ -72,8 +72,13 @@ public final class DocumentExporter {
                               let doc = CGPDFDocument(provider), let first = doc.page(at: 1) else {
                             throw RhwpError.engine(code: "documentError", message: "\(page)쪽을 그리지 못했습니다", op: "export")
                         }
-                        var media = first.getBoxRect(.mediaBox)
+                        // 엔진의 쪽 PDF 는 96dpi 점 단위(A4 = 794×1122)다. PDF 의 단위인 72dpi 로 줄여야 종이 크기가 맞는다.
+                        let k: CGFloat = 72.0 / 96.0
+                        let source = first.getBoxRect(.mediaBox)
+                        var media = CGRect(x: 0, y: 0, width: source.width * k, height: source.height * k)
                         context.beginPage(mediaBox: &media)
+                        context.scaleBy(x: k, y: k)
+                        context.translateBy(x: -source.minX, y: -source.minY)
                         context.drawPDFPage(first)
                         context.endPage()
                     }

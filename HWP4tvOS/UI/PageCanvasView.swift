@@ -59,6 +59,13 @@ public final class PageCanvasView: UIView {
         pageContainer.convert(pageImageView.frame, to: self)
     }
 
+    /// 문서를 닫을 때 쪽 그림을 놓는다.
+    func clear() {
+        pageImageView.image = nil
+        currentPage = nil
+        onViewportChange = nil
+    }
+
     public override init(frame: CGRect) {
         super.init(frame: frame)
         setUp()

@@ -157,7 +157,7 @@ extension DocumentViewerViewController {
                     let one = try session.request(.renderPagePdf(page: pages[i], scale: 1, fontPaths: BundledFonts.paths), as: RhwpPdfPage.self)
                     let data = try session.takeBuffer(one.buffer, byteLength: one.byteLength)
                     guard let p = CGDataProvider(data: data as CFData), let doc = CGPDFDocument(p), let first = doc.page(at: 1) else { throw CocoaError(.fileReadCorruptFile) }
-                    let box = first.getBoxRect(.mediaBox), k = CGFloat(dpi) / 72
+                    let box = first.getBoxRect(.mediaBox), k = CGFloat(dpi) / 96     // 쪽 PDF 의 단위는 96dpi 점이다
                     let size = CGSize(width: (box.width * k).rounded(), height: (box.height * k).rounded())
                     let format = UIGraphicsImageRendererFormat()
                     format.scale = 1
@@ -284,6 +284,13 @@ extension DocumentViewerViewController {
     // MARK: 겹 그림
 
     /// 쪽을 바꾸거나 고친 뒤 눈금자·메모·부호 자리를 다시 읽는다(켠 것만).
+    func scheduleOverlayReload() {
+        guard fx.showRuler || fx.showGuides || fx.showBreaks || fx.showShade || !fx.markKinds.isEmpty else { return }
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(reloadOverlayNow), object: nil)
+        perform(#selector(reloadOverlayNow), with: nil, afterDelay: 0.25)
+    }
+    @objc private func reloadOverlayNow() { reloadOverlayData() }
+
     func reloadOverlayData() {
         guard let editor else { refreshOverlays(); return }
         if (fx.showRuler || fx.showGuides), isTextEditing {

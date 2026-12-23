@@ -45,10 +45,14 @@ final class RhwpEngineThread {
     private func runLoop() {
         while true {
             semaphore.wait()
-            lock.lock()
-            let work = pending.isEmpty ? nil : pending.removeFirst()
-            lock.unlock()
-            work?()
+            // 직접 띄운 스레드는 자동 해제 풀을 비워 주는 곳이 없다. 일 하나마다 비우지 않으면 쪽 비트맵(약 14MB)이
+            // 문서를 닫은 뒤에도 쌓인다(문서 150번 여닫으면 600MB — 2026-12-23 시뮬레이터 시험).
+            autoreleasepool {
+                lock.lock()
+                let work = pending.isEmpty ? nil : pending.removeFirst()
+                lock.unlock()
+                work?()
+            }
         }
     }
 

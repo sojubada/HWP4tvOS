@@ -565,6 +565,8 @@ public final class DocumentEditor {
         var placeNext: RhwpTextPosition?
         /// 개체까지 지우겠다고 답한 요청을 도는 중.
         var objectsConfirmed = false
+        /// 칸에서 창구 편집을 할 때 편집기 선택이 있던 본문 자리들. 되돌린 결과가 여기면 칸 편집을 되돌린 것이다.
+        var cellBases: [RhwpTextSelection] = []
     }
 
     private struct EngineResult {
@@ -991,6 +993,9 @@ public final class DocumentEditor {
             if !hadPlace { state.desired = nil }        // 편집기를 여느라 둔 자리는 화면 캐럿이 아니다
             let r = try rq(RhwpOpResult.self) {
                 .hwp4Op(name: name, position: at, end: end, args: args, expectedRevision: $0)
+            }
+            if state.cellCaret != nil {
+                state.cellBases = (state.cellBases + [state.synced, r.outcome?.selection].compactMap { $0 }).suffix(40)
             }
             state.synced = nil                          // 구조가 바뀌었을 수 있다 — 다음 편집 때 다시 맞춘다
             var result: EngineResult
@@ -1885,7 +1890,7 @@ public final class DocumentEditor {
             let o = try DocumentEditor.sendEdit(session, traceId: traceId) {
                 undo ? .undo(expectedRevision: $0) : .redo(expectedRevision: $0)
             }
-            if o.selection == before, let here = try? info(at(cell, paragraph: 0, offset: 0)) {
+            if o.selection == before || state.cellBases.contains(o.selection), let here = try? info(at(cell, paragraph: 0, offset: 0)) {
                 let last = here.paragraphCount > 0 ? here.paragraphCount - 1 : 0
                 let target = min(paragraph, last)
                 let length = (try? info(at(cell, paragraph: target, offset: 0)).paragraphLength) ?? 0
@@ -2071,6 +2076,25 @@ public final class DocumentEditor {
     }
 
     /// 엔진 스레드. 결과에 캐럿·선택 사각형과(문서가 바뀌었으면) 쪽 수·되돌리기 상태를 붙인다.
+    /// 칸 블록이 차지하는 자리. 표가 쪽을 넘으면 두 끝 칸이 있는 쪽까지.
+    static func cellBlockRects(_ anchor: RhwpTextPosition, _ focus: RhwpTextPosition, near page: UInt32?,
+                                       session: RhwpSession, traceId: String) -> [RhwpSelectionRect] {
+        guard let page else { return [] }
+        let other = (try? session.request(.caret(position: anchor), as: RhwpCaretRect.self, traceId: traceId))?.page ?? page
+        var rects: [RhwpSelectionRect] = []
+        for p in min(page, other)...min(max(page, other), min(page, other) + 7) {
+            guard let raw = try? session.request(.hwp4Query(name: "cellRects", position: anchor, end: focus,
+                                                            args: JSONValue.text(["page": Int(p) - 1])),
+                                                 as: String.self, traceId: traceId) else { continue }
+            for r in JSONValue(text: raw).array {
+                let n = r.array.compactMap { $0.number }
+                guard n.count == 4 else { continue }
+                rects.append(RhwpSelectionRect(page: p, bounds: RhwpBounds(x: n[0], y: n[1], width: n[2], height: n[3])))
+            }
+        }
+        return rects
+    }
+
     private static func describe(_ intent: Intent, result: EngineResult, session: RhwpSession,
                                  state: EngineState, started: Date, traceId: String) throws -> Update {
         var caret: RhwpCaretRect?
@@ -2084,6 +2108,8 @@ public final class DocumentEditor {
             if let sel = result.cellSelection {
                 rects = (try? session.request(.selectionRects(selection: sel),
                                               as: [RhwpSelectionRect].self, traceId: traceId)) ?? []
+            } else if let anchor = state.cellAnchor {
+                rects = DocumentEditor.cellBlockRects(anchor, cell, near: caret?.page, session: session, traceId: traceId)
             }
             if let o = result.outcome, o.documentChanged || o.historyChanged {
                 info = try? session.request(.info, as: RhwpInfoResult.self, traceId: traceId)

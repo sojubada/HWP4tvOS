@@ -147,6 +147,13 @@ public final class CaretSelectionController {
             }
             let selection = RhwpTextSelection(anchor: anchor, focus: hit.position)
             sink?(selection)
+            // 같은 표의 다른 칸까지 끌었으면 칸 블록 — 고른 칸들을 칠한다.
+            if let a = anchor.cellPath.first, let f = hit.position.cellPath.first,
+               anchor.cellPath.count == 1, hit.position.cellPath.count == 1, a.control == f.control, a.cell != f.cell,
+               anchor.section == hit.position.section, anchor.paragraph == hit.position.paragraph {
+                return (hit.position, nil, DocumentEditor.cellBlockRects(anchor, hit.position, near: target.page,
+                                                                          session: session, traceId: DiagLog.newTrace()))
+            }
             let rects = try session.request(.selectionRects(selection: selection),
                                             as: [RhwpSelectionRect].self)
             return (hit.position, nil, rects)
