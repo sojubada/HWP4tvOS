@@ -90,7 +90,7 @@ public enum RibbonCatalog {
     public static func items(for tab: RibbonTab) -> [RibbonActionItem] {
         // 줄에 다 놓지 못하는 기능은 탭마다 '더보기' 창에 모두 있다.
         base(for: tab) + extra(for: tab) + [
-            .init(actionID: "MORE.\(tab.rawValue)", featureID: "VW-07", title: "더보기", iconID: "ic.fl.tabs", isMutating: false, isAppLocal: true)
+            .init(actionID: "MORE.\(tab.rawValue)", featureID: "VW-07", title: "더보기", iconID: "ic.vw.grid", isMutating: false, isAppLocal: true)
         ]
     }
 
@@ -124,7 +124,7 @@ public enum RibbonCatalog {
                     .init(featureID: "OB-16", title: "맞춤", iconID: "ic.ob.align", requiresObjectSelection: true),
                     .init(featureID: "OB-18", title: "캡션", iconID: "ic.ob.caption", requiresObjectSelection: true),
                     .init(featureID: "OB-19", title: "속성", iconID: "ic.ob.props", shortcutHint: "⌥↩", requiresObjectSelection: true),
-                    .init(featureID: "OB-28", title: "개체 목록", iconID: "ic.ob.distribute", isMutating: false)]
+                    .init(featureID: "OB-28", title: "개체 목록", iconID: "ic.st.list", isMutating: false)]
         case .eqChart: return [.init(featureID: "EQ-07", title: "수식 목록", iconID: "ic.ed.find", isMutating: false)]
         case .page:
             return [.init(featureID: "PG-08", title: "테두리·배경", iconID: "ic.pg.pageborder"),
@@ -133,8 +133,8 @@ public enum RibbonCatalog {
                     .init(featureID: "PG-11", title: "단 나누기", iconID: "ic.pg.colbreak", shortcutHint: "⌘⇧↩")]
         case .insert: return [.init(featureID: "IN-17", title: "하이퍼링크", iconID: "ic.ob.link", shortcutHint: "⌘K")]
         case .review: return [.init(featureID: "RV-08", title: "변경 목록", iconID: "ic.st.list", isMutating: false)]
-        case .tools: return [.init(featureID: "TL-10", title: "사용자 글자판", iconID: "ic.tl.keyboard", isMutating: false, isAppLocal: true)]
-        case .view: return [.init(featureID: "VW-22", title: "부호 종류", iconID: "ic.vw.marks", isMutating: false)]
+        case .tools: return [.init(featureID: "TL-10", title: "사용자 글자판", iconID: "ic.ed.symbol", isMutating: false, isAppLocal: true)]
+        case .view: return [.init(featureID: "VW-22", title: "부호 종류", iconID: "ic.ed.findfmt", isMutating: false)]
         }
     }
 
@@ -294,7 +294,7 @@ public enum RibbonCatalog {
                       iconID: "ic.ob.group", shortcutHint: "⌃G", requiresObjectSelection: true),
                 .init(actionID: "OB-15.ungroup", featureID: "OB-15", title: "풀기",
                       iconID: "ic.ob.ungroup", shortcutHint: "⌃⇧G", requiresObjectSelection: true),
-                .init(featureID: "OB-45", title: "복제", iconID: "ic.ob.props",
+                .init(featureID: "OB-45", title: "복제", iconID: "ic.ed.copy",
                       shortcutHint: "⌃D", requiresObjectSelection: true),
                 .init(featureID: "OB-22", title: "글맵시", iconID: "ic.ob.wordart",
                       isDeferredOrOutOfScope: true)
