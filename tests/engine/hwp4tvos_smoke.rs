@@ -597,7 +597,8 @@ fn run_ops() {
     b.op("pageDef", json!({"section":1,"paragraph":0,"scalarOffset":0,"cellPath":[]}), z.clone(), json!({"props":{"width":84188,"height":59528}}));
     b.op("sectionMerge", json!({"section":1,"paragraph":0,"scalarOffset":0,"cellPath":[]}), z.clone(), json!({}));
     b.op("columnBreak", body(2,0), z.clone(), json!({}));
-    b.op("tableToText", { let v = b.ask("objects", z.clone(), json!({})); let t = v.as_array().unwrap().iter().filter(|o| o["kind"] == "table" && o["path"] == json!([])).last().cloned().unwrap(); cell(t["p"].as_u64().unwrap() as u32, t["c"].as_u64().unwrap() as u32, 0, 0) }, z.clone(), json!({}));
+    let table_at = { let v = b.ask("objects", z.clone(), json!({})); let t = v.as_array().unwrap().iter().filter(|o| o["kind"] == "table" && o["path"] == json!([])).last().cloned().unwrap(); cell(t["p"].as_u64().unwrap() as u32, t["c"].as_u64().unwrap() as u32, 0, 0) };
+    b.op("tableToText", table_at, z.clone(), json!({}));
     for name in ["outline", "pageObjects", "charts", "memoShape", "paragraphs", "track"] { b.ask(name, body(0,0), json!({})); }
     for kind in ["tab", "page", "column", "section", "note", "bookmark", "field", "object"] { let v = b.ask("marks", z.clone(), json!({"kind":kind})); println!("MARK {kind} {}", v.as_array().map_or(0, Vec::len)); }
     b.doc.req(json!({"op":"hwp4View","paragraphMarks":true,"controlCodes":true,"transparentBorders":true})).unwrap();

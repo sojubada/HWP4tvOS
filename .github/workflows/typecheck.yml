@@ -1,0 +1,26 @@
+name: typecheck
+
+# 기능 브랜치의 Swift 문법·형 검사만 빨리 돌린다(엔진 링크 없음, 약 2분).
+on:
+  push:
+    branches: ["feat/**"]
+    paths: ["HWP4tvOS/**", ".github/workflows/typecheck.yml"]
+
+concurrency:
+  group: typecheck-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: 형 검사
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app
+          find HWP4tvOS -name '*.swift' > files.txt
+          xcrun --sdk appletvos swiftc -typecheck -swift-version 5 \
+            -target arm64-apple-tvos16.0 \
+            -import-objc-header HWP4tvOS/Bridge/rhwp_bridge.h \
+            -module-name HWP4tvOS @files.txt 2>&1 | grep -E "error|warning: (var|unused|imm)" | sort -u | head -150 | tee out.txt
+          ! grep -q "error" out.txt
