@@ -357,13 +357,15 @@ extension DocumentViewerViewController {
 
     func presentStyleActions(_ id: Int, _ name: String, _ style: JSONValue, _ styles: [JSONValue]) {
         guard let editor else { return }
+        let next = styles.first(where: { $0["id"].int == style["next"].int })?["name"].text ?? ""
+        let key = FeatureStore.styleKeys.first(where: { $0.value == name }).map { "Alt+\($0.key)" } ?? "없음"
         var rows: [FormRow] = [
             .run("모양 고치기…", "글자·문단") { [weak self] _ in self?.presentStyleEdit(id, name) },
             .run("캐럿 자리 모양으로 바꾸기") { _ in editor.op("styleUpdate", ["id": id, "fromCaret": true], note: "스타일 '\(name)' 을 고쳤습니다") },
             .run("이름 바꾸기…") { [weak self] _ in
                 self?.present(UIAlertController.ask("스타일 이름", [("이름", name)]) { editor.op("styleUpdate", ["id": id, "name": $0[0]]) }, animated: true)
             },
-            .run("다음 문단 스타일…", styles.first { $0["id"].int == style["next"].int }?["name"].text ?? "") { [weak self] _ in
+            .run("다음 문단 스타일…", next) { [weak self] _ in
                 let list = styles.filter { ($0["type"].int ?? 0) == 0 }
                 self?.present(UIAlertController.pick("다음 문단 스타일", list.map { $0["name"].text }) { i in
                     editor.op("styleUpdate", ["id": id, "next": list[i]["id"].int ?? id])
@@ -371,10 +373,11 @@ extension DocumentViewerViewController {
             },
             .run("개요 수준 연결…") { [weak self] _ in
                 self?.present(UIAlertController.pick("개요 수준", (1...7).map { "\($0)수준" } + ["연결 안 함"]) { i in
-                    editor.op("styleUpdate", ["id": id, "para": i == 7 ? ["headType": "None"] : ["headType": "Outline", "paraLevel": i]])
+                    let head: [String: Any] = i == 7 ? ["headType": "None"] : ["headType": "Outline", "paraLevel": i]
+                    editor.op("styleUpdate", ["id": id, "para": head])
                 }, animated: true)
             },
-            .run("단축키 지정…", FeatureStore.styleKeys.first { $0.value == name }.map { "Alt+\($0.key)" } ?? "없음") { [weak self] _ in
+            .run("단축키 지정…", key) { [weak self] _ in
                 self?.present(UIAlertController.pick("단축키", (1...9).map { "Alt+\($0)" } + ["없애기"]) { i in
                     var keys = FeatureStore.styleKeys.filter { $0.value != name }
                     if i < 9 { keys["\(i + 1)"] = name }
