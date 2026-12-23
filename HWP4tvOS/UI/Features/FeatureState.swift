@@ -40,6 +40,11 @@ final class FeatureState {
     var drawKind: String?
     var drawPoints: [CGPoint] = []
 
+    /// 지금 누름이 개체·작업 창의 것인가.
+    var objectPress = false, panelPress = false
+    /// 메모가 있는 문서인가(nil = 모름, 고친 뒤 다시 본다).
+    var memosKnown: Bool?
+
     var showMarks = false, showCodes = false, showBorders = false
     var markKinds: Set<String> = []
     var markSpots: [RhwpCaretRect] = []

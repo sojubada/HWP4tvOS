@@ -256,7 +256,7 @@ extension DocumentViewerViewController {
         toggle("VW-01", on: fx.showCodes)
         toggle("VW-02", on: fx.showMarks || fx.showBorders)
         editor?.setMarks(paragraph: fx.showMarks || fx.showCodes, codes: fx.showCodes, borders: fx.showBorders) { [weak self] in
-            self?.pipeline?.cache.removeAll()
+            self?.pipeline?.cache.clearAll()
             self?.rerenderCurrentPage()
         }
         refreshRibbon()

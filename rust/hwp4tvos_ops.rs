@@ -88,6 +88,17 @@ fn props(a: &Value, key: &str) -> String {
 fn color(a: &Value, key: &str, or: u32) -> u32 {
     a.get(key).and_then(Value::as_str).and_then(css_color_to_bgr).unwrap_or(or)
 }
+/// 개체 색 속성을 "#RRGGBB" ↔ 숫자로.
+fn map_colors(raw: &str, to_number: bool) -> String {
+    let Ok(Value::Object(mut v)) = serde_json::from_str::<Value>(raw) else { return raw.to_string() };
+    for key in ["borderColor", "shadowColor", "fillBgColor", "fillPatColor", "color"] {
+        let Some(x) = v.get(key) else { continue };
+        let fresh = if to_number { x.as_str().and_then(css_color_to_bgr).map(|n| json!(n)) }
+            else { x.as_i64().map(|n| json!(format!("#{:02X}{:02X}{:02X}", n & 255, n >> 8 & 255, n >> 16 & 255))) };
+        if let Some(fresh) = fresh { v.insert(key.to_string(), fresh); }
+    }
+    Value::Object(v).to_string()
+}
 fn cp_len(p: &Paragraph) -> usize {
     p.text.chars().count()
 }
@@ -1697,6 +1708,9 @@ impl DocumentCore {
     }
 
     fn h4_object_props(&mut self, s: usize, p: usize, c: usize, raw: &str) -> Result<(), HwpError> {
+        // 그림·도형·수식은 색을 숫자(BGR)로 받는다. 화면은 늘 "#RRGGBB" 로 보낸다.
+        let fixed = if matches!(self.h4_control_ref(s, p, c)?, Control::Table(_)) { raw.to_string() } else { map_colors(raw, true) };
+        let raw = fixed.as_str();
         match self.h4_control_ref(s, p, c)? {
             Control::Table(_) => { self.set_table_properties_native(s, p, c, raw)?; }
             Control::Picture(_) => { self.set_picture_properties_native(s, p, c, raw)?; }
@@ -1944,7 +1958,7 @@ impl DocumentCore {
                 let ctrl = self.h4_control_ref(s, p, c)?;
                 let kind = object_kind(ctrl).ok_or_else(|| bad("개체가 아닙니다."))?;
                 let raw = match ctrl {
-                    Control::Table(_) => self.get_table_properties_native(s, p, c)?,
+                    Control::Table(_) => return Ok(json!({"kind": kind, "locked": matches!(ctrl, Control::Table(t) if t.common.locked), "props": read(self.get_table_properties_native(s, p, c)?)?})),
                     Control::Picture(_) => self.get_picture_properties_native(s, p, c)?,
                     Control::Shape(_) => self.get_shape_properties_native(s, p, c)?,
                     Control::Equation(_) => self.get_equation_properties_native(s, p, c, None, None)?,
@@ -1952,7 +1966,7 @@ impl DocumentCore {
                     _ => "{}".into(),
                 };
                 let locked = match ctrl { Control::Table(t) => t.common.locked, Control::Shape(x) => x.common().locked, Control::Picture(x) => x.common.locked, _ => false };
-                Ok(json!({"kind": kind, "locked": locked, "props": read(raw)?}))
+                Ok(json!({"kind": kind, "locked": locked, "props": read(map_colors(&raw, false))?}))
             }
             "charts" => read(self.list_charts_native()?),
             "chart" => { let (s, p, c) = self.h4_objects(at, a)?[0]; read(self.get_chart_data_native(s, p, c)?) }
@@ -2020,7 +2034,11 @@ impl DocumentCore {
                     _ => {}
                 }
             }
-            if let Some(ch) = para.text.chars().nth(i) { if skip && ch == ' ' { skip = false } else { skip = false; out.push(ch) } }
+            if let Some(ch) = para.text.chars().nth(i) {
+                let token = match ch { '\u{15}' => "{쪽}", '\u{16}' => "{총쪽}", '\u{17}' => "{파일}", _ => "" };
+                if !token.is_empty() { out.push_str(token) } else if !(skip && ch == ' ') { out.push(ch) }
+                skip = false;
+            }
         }
         out
     }

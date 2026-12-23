@@ -385,7 +385,7 @@ fn run_ops() {
     let v = b.ask("notes", z.clone(), json!({}));
     b.check("각주 목록", v.as_array().map_or(0, Vec::len) == 2 && v.to_string().contains("각주 내용"), &v);
     b.op("noteText", z.clone(), z.clone(), json!({"obj":{"s":0,"p":n["paraIdx"],"c":n["controlIdx"]},"text":"고친 각주"}));
-    b.op("noteShape", body(0,0), z.clone(), json!({"props":{"numbering":"eachPage","separatorLength":5000}}));
+    b.op("noteShape", body(0,0), z.clone(), json!({"props":{"numbering":"restartPage","separatorLength":5000}}));
     b.op("noteShape", body(0,0), z.clone(), json!({"end":true,"props":{"startNumber":1}}));
     b.op("noteDelete", z.clone(), z.clone(), json!({"obj":{"s":0,"p":n["paraIdx"],"c":n["controlIdx"]}}));
 
@@ -395,7 +395,7 @@ fn run_ops() {
     b.op("langChar", body(0,0), body(0,16), json!({"key":"fontIds","langs":[1],"name":"Arial"}));
     b.op("recase", body(0,0), body(0,16), json!({"mode":"upper"}));
     let t = b.doc.text();
-    b.check("대문자", t.contains("HELLO WORLD"), &t[..t.len().min(80)]);
+    b.check("대문자", t.contains("HELLO WORLD"), t.chars().take(80).collect::<String>());
     b.op("clearFormat", body(0,0), body(0,16), json!({}));
     b.op("replace", body(1,0), z.clone(), json!({"length":2,"text":"제2"}));
     b.op("formatReplace", z.clone(), z.clone(), json!({"find":{"bold":false},"set":{"italic":true}}));
@@ -534,7 +534,7 @@ fn run_ops() {
         Err(e) => d.check("글상자 입력", false, e),
     }
     match d.doc.edit(json!({"op":"setSelection","selection": caret(&body(0, 6))})).and_then(|_| d.doc.edit(json!({"op":"replaceSelection","text":"XY"}))) {
-        Ok(_) => { let t = d.doc.text(); d.check("각주 뒤 입력", t.contains("XY"), &t[..t.len().min(60)]) }
+        Ok(_) => { let t = d.doc.text(); d.check("각주 뒤 입력", t.contains("XY"), t.chars().take(60).collect::<String>()) }
         Err(e) => d.check("각주 뒤 입력", false, e),
     }
     b.failed.append(&mut d.failed);
@@ -575,6 +575,9 @@ fn run_ops() {
         b.op("objTextBox", z.clone(), z.clone(), json!({"obj":first}));
         b.op("objOrder", z.clone(), z.clone(), json!({"obj":first,"to":"front"}));
         b.op("objProps", z.clone(), z.clone(), json!({"objs":[shapes[0],shapes[1]],"props":{"borderColor":"#0000FF"}}));
+        let v = b.ask("object", z.clone(), json!({"obj":shapes[0]}));
+        b.check("선 색", v["props"]["borderColor"] == "#0000FF", &v);
+        b.op("objFill", z.clone(), z.clone(), json!({"objs":[shapes[0],shapes[1]],"gradient":{"type":1,"angle":45,"colors":["#FF0000","#0000FF"]},"alpha":20}));
         b.op("objGroup", z.clone(), z.clone(), json!({"objs":[shapes[0],shapes[1]]}));
         let v = b.ask("objects", z.clone(), json!({}));
         match v.as_array().unwrap().iter().find(|o| o["kind"] == "group") {

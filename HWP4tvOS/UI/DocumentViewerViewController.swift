@@ -62,6 +62,11 @@ public final class DocumentViewerViewController: GCEventViewController {
     let canvas = PageCanvasView()
     let liveLayer = LiveEditLayerView()
     let decorations = DecorationOverlayView()
+    /// 5~7단계 — 개체 선택·눈금자·메모 음영 등(장식 겹 위).
+    let fx = FeatureState()
+    let featureOverlay = FeatureOverlayView()
+    let sidePanel = SidePanelView()
+    var canvasTrailing: NSLayoutConstraint?
 
     let nasOrigin: NasOrigin?
     var isSaving = false
@@ -86,6 +91,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        OpenDocuments.add(self)
         view.backgroundColor = UIColor(red: 0.08, green: 0.08, blue: 0.10, alpha: 1)
         buildLayout()
         wireRibbon()
@@ -102,7 +108,10 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        guard isBeingDismissed else { return }
+        // 다른 문서로 바꾸는 중이면 세션을 그대로 둔다(FL-15).
+        guard isBeingDismissed, !fx.isSwitching else { return }
+        OpenDocuments.remove(self)
+        if let at = fx.lastEdit { FeatureStore.setLastEdit(fileURL, at) }
         // 조합 중인 글자를 굳힌 뒤 닫는다. close() 는 부르는 즉시 세션을 "닫힘"으로 표시하므로
         // 메인에서 바로 부르면 큐에 있는 굳히기가 sessionClosed 로 실패한다(Gemini 높음, 원문 확인) —
         // 닫기 자체를 엔진 큐 맨 뒤에 넣는다.
@@ -117,6 +126,12 @@ public final class DocumentViewerViewController: GCEventViewController {
             RhwpEngineThread.shared.perform({ closing.close() }, completion: { _ in })
         }
         session = nil
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        fx.isSwitching = false
+        updateStatus()
     }
 
     @objc private func memoryWarning() {
@@ -149,7 +164,7 @@ public final class DocumentViewerViewController: GCEventViewController {
         view.addSubview(canvas)
 
         // 배경(canvas) → 전경(liveLayer) → 장식(decorations) 순서로 얹는다(설계 3.1절).
-        for overlay in [liveLayer, decorations] {
+        for overlay in [liveLayer, decorations, featureOverlay] {
             overlay.translatesAutoresizingMaskIntoConstraints = false
             canvas.addSubview(overlay)
             NSLayoutConstraint.activate([
@@ -159,6 +174,12 @@ public final class DocumentViewerViewController: GCEventViewController {
                 overlay.trailingAnchor.constraint(equalTo: canvas.trailingAnchor)
             ])
         }
+
+        sidePanel.isHidden = true
+        sidePanel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(sidePanel)
+        let trailing = canvas.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        canvasTrailing = trailing
 
         // 2026-12-21 개편(Rob): 1920×1080 화면에서 위쪽 꾸밈이 240pt(22%)를 차지해 쪽이 작았다.
         // 위 = 접힌 탭 줄 40pt(리본은 펼치면 문서 위에 덮는다), 아래 = 상태줄 34pt. 문서가 나머지 1,006pt 를 쓴다.
@@ -178,7 +199,11 @@ public final class DocumentViewerViewController: GCEventViewController {
             ribbon.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             canvas.topAnchor.constraint(equalTo: view.topAnchor, constant: RibbonBarView.collapsedHeight),
             canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            canvas.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            trailing,
+            sidePanel.topAnchor.constraint(equalTo: canvas.topAnchor),
+            sidePanel.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+            sidePanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            sidePanel.widthAnchor.constraint(equalToConstant: SidePanelView.width),
             canvas.bottomAnchor.constraint(equalTo: statusBar.topAnchor)
         ])
         view.bringSubviewToFront(ribbon)        // 펼친 리본이 문서 위에 덮이게
@@ -261,6 +286,9 @@ public final class DocumentViewerViewController: GCEventViewController {
         guard let pipeline else { return }
         page = min(max(1, requested), max(1, totalPages))
         decorations.clearAll()
+        fx.objects = []
+        fx.selected = []
+        featureOverlay.shapes = []
         liveLayer.clear()
         updateStatus()
         canvas.showLoading()
@@ -276,6 +304,7 @@ public final class DocumentViewerViewController: GCEventViewController {
                 self.canvas.show(rendered)
                 self.shownPage = rendered.page
                 self.drawDecorations()          // 캐럿이 이 쪽에 있으면 다시 얹는다
+                self.scheduleObjectRefresh()
                 self.updateStatus()
                 // 다음 쪽을 미리 받아 둔다. 엔진 스레드가 하나라 넘김 체감이 여기서 갈린다.
                 if self.page < self.totalPages {
@@ -329,6 +358,19 @@ public final class DocumentViewerViewController: GCEventViewController {
         }
         if let info = update.info { totalPages = max(1, info.pageCount) }
         if update.outcome?.documentChanged == true { dirtySinceAutosave = true; dirtySinceSave = true }
+        if update.outcome?.documentChanged == true {
+            if let at = update.cellCaret ?? update.outcome?.selection.focus, !update.quiet { fx.lastEdit = at }
+            fx.memosKnown = nil
+        }
+        // 화면에 캐럿이 없을 때 한 편집(개체·메모) — 다시 그리기만 한다.
+        if update.quiet {
+            page = min(page, totalPages)
+            if let note = update.note { editNote = note }
+            rerenderCurrentPage()
+            refreshRibbon()
+            updateStatus()
+            return
+        }
         cellAddress = update.cellAddress
         // 표 칸 편집 — 캐럿은 칸 안 자리(update.cellCaret), outcome.selection 은 편집기의 본문 자리라 쓰지 않는다.
         if let cell = update.cellCaret {
@@ -390,6 +432,7 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     /// 지금 쪽의 캐럿·선택만 그린다(다른 쪽 것은 숨긴다).
     func drawDecorations() {
+        defer { drawFeatureOverlay() }
         guard shownPage == page else {              // 옛 쪽 그림 위에 새 쪽 좌표로 그리지 않는다
             decorations.updateCaret(viewRect: nil)
             decorations.updateSelection(viewRects: [])
@@ -423,6 +466,7 @@ public final class DocumentViewerViewController: GCEventViewController {
                 self.canvas.show(rendered)
                 self.shownPage = rendered.page
                 self.drawDecorations()
+                self.scheduleObjectRefresh()
             case .failure(let error):
                 // 옛 그림이 남는다 — 사실을 알린다(Gemini 보통).
                 DiagLog.error(.render, "rerender failed", error: error, detail: "p=\(wanted)")
@@ -472,7 +516,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     /// 닫기 — 저장하지 않은 편집이 있으면 먼저 묻는다(자동 저장본은 남는다).
     func requestClose() {
         editor?.finishComposition()
-        guard dirtySinceSave, !documentFormat.isPermanentlyReadOnly else { dismiss(animated: true); return }
+        guard dirtySinceSave, !documentFormat.isPermanentlyReadOnly else { closeViewer(); return }
         let alert = UIAlertController(title: "저장하지 않은 편집이 있습니다",
                                       message: "닫으면 마지막 자동 저장본만 남습니다(다시 열 때 복구를 묻습니다).",
                                       preferredStyle: .alert)
@@ -480,10 +524,16 @@ public final class DocumentViewerViewController: GCEventViewController {
             self?.saveDocument(mode: .copy)
         })
         alert.addAction(UIAlertAction(title: "저장하지 않고 닫기", style: .destructive) { [weak self] _ in
-            self?.dismiss(animated: true)
+            self?.closeViewer()
         })
         alert.addAction(UIAlertAction(title: "취소", style: .cancel))
         present(alert, animated: true)
+    }
+
+    /// 닫고, 함께 연 문서가 있으면 그 문서로 간다.
+    func closeViewer() {
+        guard let next = OpenDocuments.list.last(where: { $0 !== self }), let presenter = presentingViewController else { dismiss(animated: true); return }
+        dismiss(animated: false) { presenter.present(next, animated: false) }
     }
 
     /// 표·그림 등이 함께 지워질 때 묻는다.
@@ -520,9 +570,12 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     func wireRibbon() {
         ribbon.onTabTapped = { [weak self] _ in self?.setRibbonMode(true) }   // 접힌 탭 줄을 누르면 펼친다
-        ribbon.onAction = { [weak self] item in
-            guard let self else { return }
-            switch item.actionID {
+        ribbon.onAction = { [weak self] item in self?.runAction(item.actionID) }
+    }
+
+    /// 기능 번호 하나를 실행한다(리본·작업 창·사용자 단축키).
+    func runAction(_ actionID: String) {
+            switch actionID {
             case "FL-14":
                 self.requestClose()
             case "FL-01", "FL-02":
@@ -530,8 +583,7 @@ public final class DocumentViewerViewController: GCEventViewController {
                 self.requestClose()
             case "AP-01":
                 self.present(UINavigationController(rootViewController: DiagScreenViewController()), animated: true)
-            case "TL-01":
-                self.present(UINavigationController(rootViewController: KeyboardSetupViewController()), animated: true)
+            case "AP-04": self.present(ShortcutHelpViewController(), animated: true)
             case "PG-19.fitPage":
                 self.canvas.setFitMode(.fitPage)
                 self.activeToggleActionIDs.remove("PG-19.fitWidth")
@@ -592,10 +644,9 @@ public final class DocumentViewerViewController: GCEventViewController {
             case "ED-07": self.editor?.copy()
             case "ED-08", "ED-09": self.editor?.paste()
             default:
-                DiagLog.info(.ui, "미구현 기능키", detail: "action=\(item.actionID)")
+                if !self.handleFeature(actionID) { DiagLog.info(.ui, "미구현 기능키", detail: "action=\(actionID)") }
             }
             self.refreshRibbon()
-        }
     }
 
     func toggle(_ actionID: String, on: Bool) {
@@ -609,7 +660,8 @@ public final class DocumentViewerViewController: GCEventViewController {
             isReadOnlyDocument: documentFormat.isPermanentlyReadOnly,
             hasTextSelection: selected,
             isInTable: caretInCell,
-            isEditing: isEngineEditing || isTextEditing),
+            hasObjectSelection: !fx.selected.isEmpty,
+            isEditing: isEngineEditing || isTextEditing || (editor != nil && !fx.selected.isEmpty)),
                        activeToggleActionIDs: activeToggleActionIDs)
     }
 
@@ -625,12 +677,19 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     func updateStatus(note: String? = nil) {
         let footprint = Int(MachTaskMemory.currentFootprintMB().rounded())
-        var line = "\(fileURL.lastPathComponent) · 쪽 \(page)/\(totalPages)"
-            + " · \(documentFormat.rawValue.uppercased()) · \(footprint)MB"
-        if let cellAddress { line += " · 칸 \(cellAddress)" }
+        let items = FeatureStore.statusItems
+        var line = fileURL.lastPathComponent + (OpenDocuments.list.count > 1 ? " (문서 \(OpenDocuments.list.count)개)" : "")
+        if items.contains("page") { line += " · 쪽 \(page)/\(totalPages)" }
+        if items.contains("format") { line += " · \(documentFormat.rawValue.uppercased())" }
+        if items.contains("memory") { line += " · \(footprint)MB" }
+        if items.contains("cell"), let cellAddress { line += " · 칸 \(cellAddress)" }
         if let note { line += " · \(note)" }
         if let editNote { line += " · ⚠︎ \(editNote)" }
-        if ribbonMode {
+        if !items.contains("mode") {
+            // 조작 안내를 껐다(VW-21).
+        } else if !fx.selected.isEmpty {
+            line += " · [개체]"
+        } else if ribbonMode {
             line += " · [리본] Esc·Tab=문서로"
         } else if isTextEditing, let editor {
             line += " · [편집 \(editor.koreanMode ? "한" : "영")] Esc=" + (editor.isComposing ? "굳히고 끝"
@@ -689,6 +748,11 @@ public final class DocumentViewerViewController: GCEventViewController {
     }
 
     func documentModePress(_ type: UIPress.PressType) {
+        if sidePanel.active {
+            let keys: [UIPress.PressType: Int] = [.upArrow: HIDKey.up, .downArrow: HIDKey.down, .leftArrow: HIDKey.left, .rightArrow: HIDKey.right, .select: HIDKey.returnKey]
+            if let k = keys[type] { sidePanel.key(k) } else if type == .menu { sidePanel.active = false } else { setRibbonMode(true) }
+            return
+        }
         switch type {
         case .leftArrow:  goToPage(page == 1 ? 1 : page - 1)
         case .rightArrow: goToPage(page + 1)
@@ -793,7 +857,19 @@ extension DocumentViewerViewController: KeyCommandTarget {
             default: return false
             }
         }
+        if sidePanel.active {
+            switch code {
+            case HIDKey.escape: sidePanel.active = false; return true
+            case HIDKey.up, HIDKey.down, HIDKey.left, HIDKey.right, HIDKey.tab, HIDKey.returnKey, HIDKey.keypadEnter, HIDKey.space:
+                if modifiers.isEmpty { sidePanel.key(code); return true }
+            default: break
+            }
+        }
+        if fx.drawKind != nil, code == HIDKey.escape { fx.drawKind = nil; fx.drawPoints = []; say("그리기를 그만뒀습니다"); refreshOverlays(); return true }
+        if pendingChord == nil, let id = FeatureStore.userKeys[Self.keySignature(code, modifiers)] { runAction(id); return true }
         if let first = pendingChord { return finishChord(first, code: code, modifiers: modifiers) }
+        if handleFeatureKey(code: code, modifiers: modifiers) { return true }
+        if !fx.selected.isEmpty, handleObjectKey(code: code, modifiers: modifiers) { return true }
         if handleHancomCommon(code: code, modifiers: modifiers) {
             if pendingChord == nil { resetBlockKeys() }
             return true
@@ -852,10 +928,10 @@ extension DocumentViewerViewController: KeyCommandTarget {
             let end = code == HIDKey.pageDown
             if isTextEditing { editor?.jumpToEdge(end: end, extend: shift || blockStage > 0) } else { goToPage(end ? totalPages : 1) }
             return true
-        case HIDKey.f6 where none, HIDKey.f7 where none, HIDKey.f8 where none, HIDKey.f9 where none:
-            let names = [HIDKey.f6: "스타일", HIDKey.f7: "쪽 설정", HIDKey.f8: "맞춤법", HIDKey.f9: "한자 변환"]
-            notYet(names[code] ?? "기능")
-            return true
+        case HIDKey.f6 where none: runAction("ST-01"); return true
+        case HIDKey.f7 where none: runAction("PG-01"); return true
+        case HIDKey.f9 where none: runAction("ED-23"); return true
+        case HIDKey.f8 where none: notYet("맞춤법"); return true
         default: break
         }
         if alt && !shift {
@@ -865,7 +941,7 @@ extension DocumentViewerViewController: KeyCommandTarget {
             case "o", "x": requestClose(); return true
             case "p": presentExportMenu(); return true
             case "g": presentGoTo(); return true
-            case "n": notYet("새 문서"); return true
+            case "n": runAction("FL-16"); return true
             default: break
             }
         }
@@ -898,7 +974,7 @@ extension DocumentViewerViewController: KeyCommandTarget {
         defer { updateStatus() }
         if code == HIDKey.escape { return true }
         // Ctrl 을 누른 채 둘째 키를 치는 것은 받되(Ctrl+N, Ctrl+T), 겹글쇠에 없는 조합이면 새 단축키로 본다.
-        let known: [String: String] = ["n": "t", "k": "en", "q": "falid", "g": "pwql", "m": "krbdgycw"]
+        let known: [String: String] = ["n": "tibmneh", "k": "enbh", "q": "falid", "g": "pwql", "m": "krbdgycw"]
         if !modifiers.isEmpty, modifiers != .shift, second.isEmpty || known[first]?.contains(second) != true {
             return handleKey(code: code, modifiers: modifiers)
         }
@@ -909,6 +985,14 @@ extension DocumentViewerViewController: KeyCommandTarget {
         }
         switch (first, second) {
         case ("n", "t"): presentCreateTableMenu()
+        case ("n", "i"): runAction("OB-01")
+        case ("n", "b"): runAction("OB-05")
+        case ("n", "m"): runAction("EQ-02")
+        case ("n", "n"): insertNote(end: false)
+        case ("n", "e"): insertNote(end: true)
+        case ("n", "h"): runAction("PG-04.header")
+        case ("k", "b"): runAction("IN-04")
+        case ("k", "h"): runAction("IN-17")
         case ("k", "e"): fillFieldAtCaret()
         case ("k", "n"): editor?.toggleNumbering()
         case ("q", "f"): presentFindDialog(replace: false)
@@ -971,6 +1055,14 @@ extension DocumentViewerViewController {
                                                                    HIDKey.left: .left, HIDKey.right: .right]
             let plain = modifiers.isEmpty || modifiers == .shift
             if let d = directions[code], plain { editor.moveCell(d, block: true); return true }
+            if control, let d = directions[code] {
+                let step = 283.0            // 1mm
+                resizeCells(dw: d == .left ? -step : (d == .right ? step : 0), dh: d == .up ? -step : (d == .down ? step : 0))
+                return true
+            }
+            if modifiers.isEmpty, ["l", "c", "a"].contains(letter) { runAction(["l": "TB-12", "c": "TB-14", "a": "TB-23"][letter]!); return true }
+            if command, letter == "c" { copyCells(); return true }
+            if command, letter == "v" { pasteCells(); return true }
             cellBlockMode = false
             if modifiers.isEmpty, letter == "m" { editor.table("merge"); return true }
             if modifiers.isEmpty, letter == "s" { editor.table("split"); return true }
@@ -998,7 +1090,9 @@ extension DocumentViewerViewController {
         if !moves.contains(code), code != HIDKey.escape { blockStage = 0 }
 
         if option && !command {
+            if let digit = Int(letter), (1...9).contains(digit), applyStyleKey(letter) { return true }
             switch code {
+            case HIDKey.backspace: if shift { deleteParagraph() } else { editor.delete(.line) }; return true
             case HIDKey.home: editor.jump(.paraStart, extend: extend); return true
             case HIDKey.end:  editor.jump(.paraEnd, extend: extend); return true
             case HIDKey.left where inCell:  editor.moveCell(.left, block: false); return true
@@ -1010,6 +1104,7 @@ extension DocumentViewerViewController {
             default: break
             }
             switch (letter, shift) {
+            case ("i", false): presentGlossary(); return true
             case ("l", false): presentCharMenu(); return true
             case ("t", false): presentParagraphMenu(); return true
             case ("y", false): editor.delete(.lineEnd); return true
@@ -1043,7 +1138,7 @@ extension DocumentViewerViewController {
                 return true
             case HIDKey.deleteForward: if shift { editor.toggleBullet() } else { editor.delete(.wordRight) }; return true
             case HIDKey.insert: if shift { editor.toggleNumbering() } else { editor.copy() }; return true
-            case HIDKey.f10: presentSymbolMenu(); return true
+            case HIDKey.f10: presentSymbols(); return true
             case HIDKey.f5:  editor.stepIndent(-1); return true
             case HIDKey.f6:  editor.stepIndent(1); return true
             case HIDKey.tab where inCell: editor.insertRaw("\t"); return true
@@ -1086,10 +1181,15 @@ extension DocumentViewerViewController {
             escapeInEditing(); return true
         case HIDKey.tab:
             // 칸 안: 다음·앞 칸. 본문: 탭 글자, Shift+Tab 은 리본으로(F10 이 없는 키보드용).
-            if inCell { editor.stepCell(shift ? -1 : 1) } else if shift { setRibbonMode(true) } else { editor.insertRaw("\t") }
+            if inCell { editor.stepCell(shift ? -1 : 1) } else if fx.paraInfo?["headType"].string == "Outline", caretAtParagraphStart { stepLevel(shift ? -1 : 1) } else if shift { setRibbonMode(true) } else { editor.insertRaw("\t") }
             return true
         case HIDKey.returnKey, HIDKey.keypadEnter:
-            if shift { editor.insertRaw("\n") } else { editor.splitParagraph() }
+            if shift { editor.insertRaw("\n") } else {
+                correctBeforeCaret { [weak self] in
+                    editor.splitParagraph()
+                    if FeatureStore.autoIndent, self?.caretInCell == false { editor.stepIndent(0); editor.stepIndent(1) }
+                }
+            }
             return true
         case HIDKey.backspace:
             editor.backspace(); return true
@@ -1118,7 +1218,7 @@ extension DocumentViewerViewController {
         if !control, !option, !modifiers.contains(.command),
            let text = LatinKeyMap.latin(code: code, shift: shift),
            let ch = text.first {
-            if ch == " " { editor.insert(" ") } else { editor.typeKey(latin: ch) }
+            if ch == " " { correctBeforeCaret { editor.insert(" ") } } else { editor.typeKey(latin: ch) }
             return true
         }
         return false
@@ -1146,6 +1246,8 @@ extension DocumentViewerViewController {
             ("밑줄", { [weak self] in self?.editor?.toggle(.underline) }),
             ("취소선", { [weak self] in self?.editor?.toggle(.strikethrough) }),
             ("첨자·음영·자간…", { [weak self] in self?.presentCharMoreMenu() }),
+            ("자세히(장평·밑줄 모양·그림자·강조점)…", { [weak self] in self?.presentCharForm() }),
+            ("언어별…", { [weak self] in self?.presentLangForm() }),
         ]
         for (name, run) in items { sheet.addAction(UIAlertAction(title: name, style: .default) { _ in run() }) }
         sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
@@ -1238,6 +1340,9 @@ extension DocumentViewerViewController {
             alert.addAction(UIAlertAction(title: "모두 바꾸기", style: .destructive) { _ in
                 editor.replaceAll(query(), with: replacement())
             })
+        }
+        for (title, id) in [("패턴·부호로 찾기…", "ED-15"), ("글자 모양으로 찾기…", "ED-16"), ("조판 부호 찾기…", "ED-17")] {
+            alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in self?.handleFeature(id) })
         }
         // 찾기 옵션(ED-14) — 대소문자 구분. 바꾼 뒤 같은 창을 다시 연다.
         alert.addAction(UIAlertAction(title: editor.matchCase ? "대소문자 구분: 켬 → 끄기" : "대소문자 구분: 끔 → 켜기",
@@ -1435,6 +1540,7 @@ extension DocumentViewerViewController {
             ("문단 아래 간격 +5pt", { $0.stepParaSpacing(before: false, 1) }),
             ("문단 아래 간격 −5pt", { $0.stepParaSpacing(before: false, -1) }),
             ("글머리표 켜기/끄기", { $0.toggleBullet() }), ("문단 번호 켜기/끄기", { $0.toggleNumbering() }),
+            ("자세히(테두리·쪽 나눔·개요)…", { [weak self] _ in self?.presentParaForm() }), ("탭 설정…", { [weak self] _ in self?.presentTabForm() }),
         ])
     }
 
@@ -1574,6 +1680,7 @@ extension DocumentViewerViewController {
         } else {
             add("표 만들기…") { [weak self] in self?.presentCreateTableMenu() }
         }
+        add("기능 더…") { [weak self] in self?.presentMoreMenu() }
         add("찾기·바꾸기") { [weak self] in self?.presentFindDialog(replace: true) }
         add("저장 (사본 .hwpx)") { [weak self] in self?.saveDocument() }
         add(editor.koreanMode ? "영문 입력으로" : "한글 입력으로") { editor.toggleKorean() }
@@ -1593,23 +1700,34 @@ extension DocumentViewerViewController: PointerContentTarget {
     func pointerContentContains(_ windowPoint: CGPoint) -> Bool {
         // 펼친 리본은 문서 위에 덮인다 — 그 자리는 문서가 아니라 리본의 것이다.
         if ribbon.bounds.contains(ribbon.convert(windowPoint, from: nil)) { return false }
+        if !sidePanel.isHidden, sidePanel.frame.contains(view.convert(windowPoint, from: nil)) { return true }
         return canvas.bounds.contains(canvasPoint(windowPoint))
     }
 
     func pointerDown(at windowPoint: CGPoint) {
         ribbonMode = false               // 문서를 누르면 문서 모드
+        let p = view.convert(windowPoint, from: nil)
+        if !sidePanel.isHidden, sidePanel.frame.contains(p) { sidePanel.active = true; sidePanel.tap(view.convert(p, to: sidePanel)); fx.panelPress = true; return }
+        sidePanel.active = false
+        fx.objectPress = objectPointerDown(canvasPoint(windowPoint))
+        if fx.objectPress { return }
         mouseDown(atCanvasPoint: canvasPoint(windowPoint))
     }
 
     func pointerDrag(to windowPoint: CGPoint) {
+        if fx.panelPress { return }
+        if fx.objectPress { _ = objectPointerDrag(canvasPoint(windowPoint)); return }
         mouseDragged(toCanvasPoint: canvasPoint(windowPoint))
     }
 
     func pointerUp(at windowPoint: CGPoint) {
+        if fx.panelPress { fx.panelPress = false; return }
+        if fx.objectPress { fx.objectPress = false; _ = objectPointerUp(); return }
         mouseUp()
     }
 
     func pointerWheel(_ notches: Int, at windowPoint: CGPoint) {
+        if !sidePanel.isHidden, sidePanel.frame.contains(view.convert(windowPoint, from: nil)) { sidePanel.scroll(CGFloat(-notches) * 56); return }
         // 양수 = 사용자에게서 먼 쪽 = 위로 스크롤.
         canvas.scrollBy(dx: 0, dy: CGFloat(-notches) * 120)
     }
@@ -1618,6 +1736,7 @@ extension DocumentViewerViewController: PointerContentTarget {
     /// (선택 안을 누른 경우는 선택을 그대로 둔다 — 윈도우 방식).
     func pointerSecondary(at windowPoint: CGPoint) -> Bool {
         ribbonMode = false
+        if !fx.selected.isEmpty { presentObjectMenu(); return true }
         if !(caretController?.hasCaret ?? false),
            let documentPoint = canvas.documentPoint(from: canvasPoint(windowPoint)) {
             editor?.pointerWillPlaceCaret()
@@ -1728,6 +1847,8 @@ extension DocumentViewerViewController {
             DiagLog.info(.input, "goto page", detail: "page=\(n)/\(self.totalPages)")
             self.goToPage(n)
         })
+        alert.addAction(UIAlertAction(title: "책갈피로…", style: .default) { [weak self] _ in self?.presentBookmarks() })
+        alert.addAction(UIAlertAction(title: "마지막 고친 자리로", style: .default) { [weak self] _ in self?.handleFeature("ED-33") })
         alert.addAction(UIAlertAction(title: "취소", style: .cancel))
         present(alert, animated: true)
     }
@@ -1767,8 +1888,9 @@ extension DocumentViewerViewController {
             sheet.addAction(UIAlertAction(title: "원본 덮어쓰기 (원본은 .bak 로 남김)", style: .destructive) { [weak self] _ in
                 self?.saveDocument(mode: .overwrite)
             })
-        } else {
-            sheet.message = "hwp 원본은 덮어쓸 수 없습니다 — hwpx 사본으로 저장합니다(hwp 저장은 6단계)"
+        }
+        for (title, id) in [("한글 문서(hwp)로 저장", "FL-03b"), ("HML 로 저장", "FL-04b"), ("암호 걸기·풀기…", "FL-06")] {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in self?.handleFeature(id) })
         }
         sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
         present(sheet, animated: true)
@@ -1824,6 +1946,9 @@ extension DocumentViewerViewController {
                         self.updateStatus()
                     })
             })
+        }
+        for (title, id) in [("이 쪽을 그림(PNG)으로", "FL-08.png"), ("모든 쪽을 그림(PNG)으로", "FL-08.pngs"), ("그림 해상도…", "FL-26")] {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in self?.handleFeature(id) })
         }
         sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
         present(sheet, animated: true)
