@@ -976,6 +976,22 @@ impl DocumentCore {
     }
 
     fn h4_para_format(&mut self, at: Option<&Pos>, to: Option<&Pos>, p: &Value) -> Result<usize, HwpError> {
+        // 칸 블록(같은 표의 다른 칸까지) — 고른 칸의 모든 문단에.
+        if let (Some(x), Some(y)) = (at, to) {
+            if let ([e], [f]) = (x.cell_path.as_slice(), y.cell_path.as_slice()) {
+                if e.control == f.control && e.cell != f.cell && x.section == y.section && x.paragraph == y.paragraph {
+                    let (s, pp, c) = (x.section as usize, x.paragraph as usize, e.control as usize);
+                    let raw = p.to_string();
+                    let cells = self.h4_block_cells(s, pp, c, at, to, &json!({}))?;
+                    for i in &cells {
+                        for cp in 0..self.h4_table(s, pp, c)?.cells[*i].paragraphs.len() {
+                            self.apply_para_format_in_cell_native(s, pp, c, *i, cp, &raw)?;
+                        }
+                    }
+                    return Ok(cells.len());
+                }
+            }
+        }
         let spans = self.h4_spans(at, to)?;
         let raw = p.to_string();
         for (q, _, _) in &spans {
@@ -1860,7 +1876,7 @@ impl DocumentCore {
             "formatRuns" => Ok(Value::Array(self.h4_format_runs(a.get("find").unwrap_or(&Value::Null), int(a, "limit", 2000).max(1) as usize)?
                 .into_iter().map(|(q, from, end)| json!({"at": q, "length": end - from})).collect())),
             "marks" => Ok(Value::Array(self.h4_marks(text(a, "kind")))),
-            "track" => Ok(json!({"flags": self.document.track_change_flags()})),
+            "track" => Ok(json!({"flags": self.document.doc_info.track_change_flags()})),
             "otherParagraphs" => {
                 let other = open(text(a, "file"), text(a, "password"))?;
                 let mut out = Vec::new();

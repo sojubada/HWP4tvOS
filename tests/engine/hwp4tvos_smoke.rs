@@ -487,6 +487,47 @@ fn run_ops() {
     b.ask("table", at(0), json!({}));
     b.op("objCaption", z.clone(), z.clone(), json!({"obj":{"s":0,"p":tp,"c":tc},"side":"top","text":"인원 표"}));
 
+    // 글자처럼 놓인 개체·각주가 든 문단과 글상자 안에서도 캐럿을 두고 이어서 쓸 수 있어야 한다.
+    let trace = |b: &mut Bench, what: &str, p: Value, n: u32| {
+        let mut xs = Vec::new();
+        for i in 0..=n {
+            let mut q = p.clone();
+            q["scalarOffset"] = json!(i);
+            match b.doc.req(json!({"op":"caret","position":q})) {
+                Ok(v) => {
+                    let (pg, x, y, h) = (find(&v, "page").cloned().unwrap_or(json!(0)), find(&v, "x").and_then(Value::as_f64).unwrap_or(-1.0),
+                        find(&v, "y").and_then(Value::as_f64).unwrap_or(-1.0), find(&v, "height").and_then(Value::as_f64).unwrap_or(0.0));
+                    let hit = b.doc.req(json!({"op":"hitTest","page":pg,"x":x + 0.6,"y":y + h / 2.0}));
+                    let back = hit.as_ref().ok().and_then(|v| find(v, "scalarOffset").and_then(Value::as_i64)).unwrap_or(-1);
+                    xs.push((i, x, y, back));
+                }
+                Err(e) => b.check(what, false, format!("offset {i}: {e}")),
+            }
+        }
+        println!("TRACE {what} {xs:?}");
+    };
+    let mut d = Bench { doc: Doc::open(&std::fs::read(file("blank.hwpx")).unwrap()).unwrap(), failed: Vec::new(), slow: Vec::new() };
+    d.doc.edit(json!({"op":"beginEdit","selection": caret(&body(0, 0))})).unwrap();
+    d.op("note", body(0,3), z.clone(), json!({"text":"각주"}));
+    trace(&mut d, "각주 문단", body(0,0), 8);
+    d.op("picture", body(1,3), z.clone(), json!({"file":image,"name":"그림","pw":40,"ph":20}));
+    println!("INLINE {}", d.ask("objects", z.clone(), json!({})));
+    trace(&mut d, "그림 문단", body(1,0), 8);
+    let v = d.op("shape", body(2,0), z.clone(), json!({"type":"textbox","width":12000,"height":6000,"x":20000,"y":20000}));
+    println!("TEXTBOX {v}");
+    let mut inside = body(2, 0);
+    inside["cellPath"] = json!([{"control":v["controlIdx"],"cell":0,"paragraph":0}]);
+    if let Some(p) = v["paraIdx"].as_u64() { inside["paragraph"] = json!(p); }
+    match d.doc.edit(json!({"op":"hwp4CellEdit","position":inside,"kind":"insert","text":"글상자 글","count":0,"merge":false})) {
+        Ok(_) => trace(&mut d, "글상자", inside, 5),
+        Err(e) => d.check("글상자 입력", false, e),
+    }
+    match d.doc.edit(json!({"op":"setSelection","selection": caret(&body(0, 6))})).and_then(|_| d.doc.edit(json!({"op":"replaceSelection","text":"XY"}))) {
+        Ok(_) => { let t = d.doc.text(); d.check("각주 뒤 입력", t.contains("XY"), &t[..t.len().min(60)]) }
+        Err(e) => d.check("각주 뒤 입력", false, e),
+    }
+    b.failed.append(&mut d.failed);
+
     // 개체
     let last = b.doc.req(json!({"op":"hwp4DocEdge","end":true})).unwrap()["place"]["position"].clone();
     let lp = last["paragraph"].as_u64().unwrap() as u32;

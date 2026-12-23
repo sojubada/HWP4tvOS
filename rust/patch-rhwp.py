@@ -1274,7 +1274,10 @@ fn paragraph_stop(core: &DocumentCore, s: usize, p: usize, forward: bool) -> Opt
     });
     let length = para.text.chars().count();
     let at = body_position(s, p, if forward { 0 } else { length });
-    if (length > 0 || table.is_none()) && core.check_native_interaction_support(&at).is_ok() {
+    // 글자처럼 놓인 개체만 있는 문단은 건너뛰고, 글자처럼 놓인 표는 글이 있어도 표 칸으로 들어간다.
+    let inline = para.controls.iter().any(Control::is_logical_inline);
+    let inline_table = para.controls.iter().any(|c| matches!(c, Control::Table(_)) && c.is_logical_inline());
+    if !inline_table && (length > 0 || (table.is_none() && !inline)) && core.check_native_interaction_support(&at).is_ok() {
         return Some(at);
     }
     let (ci, t) = table?;
@@ -1831,6 +1834,104 @@ def patch_session_core(path: pathlib.Path) -> list[str]:
     return ["editor.rs: 세션 코어 창구 추가"]
 
 
+INLINE_OLD = """        if paragraph.controls.iter().any(Control::is_logical_inline) {
+            return Err(NativeInteractionError::Unsupported(
+                "inline-object affinity is not supported by scalar interaction positions",
+            ));
+        }
+        Ok(())
+"""
+
+INLINE_NEW = """        // [HWP4tvOS 확장] 상류는 각주·글자처럼 놓인 그림이 든 문단의 캐럿을 거부했다. 자리는 웹 편집기와 같이
+        // 글자 수로 세고, 개체의 앞뒤는 가리지 않는다(각주를 넣은 뒤에도 그 문단을 이어서 쓸 수 있게).
+        let _ = paragraph;
+        Ok(())
+"""
+
+BOX_PATH_OLD = """            let Control::Table(table) = control else {
+                return Err(NativeInteractionError::Unsupported(
+                    "only table-cell paths are supported",
+                ));
+            };
+"""
+
+BOX_PATH_NEW = """            // [HWP4tvOS 확장] 글상자 안 글도 칸 하나짜리로 본다.
+            if let Control::Shape(shape) = control {
+                paragraph = super::helpers::get_textbox_at(shape, entry.cell as usize)
+                    .and_then(|text_box| text_box.paragraphs.get(entry.paragraph as usize))
+                    .ok_or_else(invalid)?;
+                continue;
+            }
+            let Control::Table(table) = control else {
+                return Err(NativeInteractionError::Unsupported(
+                    "only table-cell paths are supported",
+                ));
+            };
+"""
+
+
+FLOW_OLD = """    fn native_validate_page(&self, page: u32) -> Result<(), NativeInteractionError> {
+"""
+
+FLOW_NEW = """    /// [HWP4tvOS 확장] 글자 자리 → 조판 쪽 자리. 캐럿 계산은 앞에 있는 글자처럼 놓인 개체를 한 칸씩 센다.
+    fn hwp4tvos_flow_offset(&self, position: &NativeTextPosition) -> usize {
+        let offset = position.scalar_offset as usize;
+        let Ok(paragraph) = self.native_text_paragraph(position) else { return offset };
+        if !paragraph.controls.iter().any(Control::is_treat_as_char_object) {
+            return offset;
+        }
+        let places = paragraph.control_text_positions();
+        offset + paragraph.controls.iter().enumerate()
+            .filter(|(i, c)| c.is_treat_as_char_object() && places.get(*i).is_some_and(|p| *p < offset))
+            .count()
+    }
+
+    fn native_validate_page(&self, page: u32) -> Result<(), NativeInteractionError> {
+"""
+
+DECODE_OLD = """        let position = NativeTextPosition {
+            section: legacy.section_index,
+            paragraph: legacy.parent_para_index.unwrap_or(legacy.paragraph_index),
+            scalar_offset: legacy.char_offset,
+            cell_path,
+        };
+"""
+
+DECODE_NEW = """        let mut position = NativeTextPosition {
+            section: legacy.section_index,
+            paragraph: legacy.parent_para_index.unwrap_or(legacy.paragraph_index),
+            scalar_offset: 0,
+            cell_path,
+        };
+        // [HWP4tvOS 확장] 문단 끝 개체의 뒤를 가리키면 글자 수보다 큰 자리가 온다 — 문단 끝으로 맞춘다.
+        let length = self.native_text_paragraph(&position)?.text.chars().count() as u32;
+        position.scalar_offset = legacy.char_offset.min(length);
+"""
+
+
+def patch_interaction(path: pathlib.Path) -> list[str]:
+    """글자처럼 놓인 개체가 든 문단과 글상자 안에도 캐럿을 둔다(멱등)."""
+    text = path.read_text(encoding="utf-8")
+    if "[HWP4tvOS 확장]" in text:
+        return ["native_interaction.rs: 개체 문단·글상자 캐럿 이미 열림"]
+    box = "        if legacy.is_text_box || legacy.inner_control_idx.is_some() {"
+    for old in (INLINE_OLD, BOX_PATH_OLD, box, FLOW_OLD, DECODE_OLD):
+        if text.count(old) != 1:
+            raise PatchError("native_interaction.rs 의 자리 검사 모양이 바뀌었습니다.")
+    text = text.replace(INLINE_OLD, INLINE_NEW, 1).replace(BOX_PATH_OLD, BOX_PATH_NEW, 1)
+    text = text.replace(box, "        if legacy.inner_control_idx.is_some() {", 1)
+    text = text.replace(DECODE_OLD, DECODE_NEW, 1)
+    # 캐럿·세로 이동 네 곳만 바꾼다(고름 상자는 글자 자리를 쓴다).
+    if text.count("                position.scalar_offset as usize,\n") != 4:
+        raise PatchError("native_interaction.rs 의 캐럿 계산 모양이 바뀌었습니다.")
+    text = text.replace("                position.scalar_offset as usize,\n", "                self.hwp4tvos_flow_offset(position),\n")
+    text = text.replace(FLOW_OLD, FLOW_NEW, 1)
+    # is_text_box 는 이제 읽지 않는다 — 응답 모양 확인용으로만 남긴다.
+    text = text.replace("    #[serde(default)]\n    is_text_box: bool,", "    #[serde(default)]\n    #[allow(dead_code)]\n    is_text_box: bool,", 1)
+    path.write_text(text, encoding="utf-8")
+    return ["native_interaction.rs: 개체 문단·글상자 캐럿 허용"]
+
+
 def patch_core_numbering(path: pathlib.Path) -> list[str]:
     """DocumentCore 에 번호 형식 만들기 창구를 더한다(멱등). document 가 pub(crate) 라 바인딩에서 못 닿는다."""
     text = path.read_text(encoding="utf-8")
@@ -2070,6 +2171,7 @@ def main() -> int:
         (root / "src/native_host/editor.rs", patch_editor_hook),
         (root / "src/native_host/editor.rs", patch_body_span),
         (root / "src/native_host/editor.rs", patch_begin_parked),
+        (root / "src/document_core/native_interaction.rs", patch_interaction),
         (root / "src/document_core/commands/bullet_create.rs", patch_core_numbering),
         (root / "src/document_core/mod.rs", install_core_ops),
         (root / "src/document_core/commands/header_footer_ops.rs", open_header_paragraphs),
