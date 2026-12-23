@@ -166,7 +166,7 @@ extension DocumentViewerViewController {
                       .init(title: "굵게", detail: on("bold")) { self?.editor?.toggle(.bold) }, .init(title: "기울임", detail: on("italic")) { self?.editor?.toggle(.italic) },
                       .init(title: "밑줄", detail: on("underline")) { self?.editor?.toggle(.underline) }, .init(title: "취소선", detail: on("strikethrough")) { self?.editor?.toggle(.strikethrough) },
                       .init(title: "글자 색", detail: FormColors.name(c["textColor"].text)) { self?.presentColorMenu() },
-                      feature("글자 모양 모두…", "CH-18"), feature("언어별 글자 모양…", "CH-22"), feature("글자 모양 지우기", "CH-17")], "")
+                      feature("글자 모양 모두…", "CH-28"), feature("언어별 글자 모양…", "CH-31"), feature("글자 모양 지우기", "CH-17")], "")
             }
         case 5:
             if let o = fx.selected.last {

@@ -1938,7 +1938,7 @@ public final class DocumentEditor {
             state.cellCompose = nil
             state.cellAnchor = nil
             return moved(cell)                                 // 늘리기 아님 → 칸 안 선택을 푼다
-        case .placePage, .edge, .pageExtend, .confirmed:
+        case .placePage, .edge, .pageExtend, .confirmed, .op, .goTo:
             return nil                                         // run 이 먼저 처리한다
         case let .jump(target, extend):
             state.cellCompose = nil
