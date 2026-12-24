@@ -17,5 +17,5 @@ while read -r _ name w h dpi sum _; do
     got=$("$T/decode" "$f") || bad=1
     if [ "$got" = "$w $h $dpi $sum" ]; then echo "ok   $(basename "$f") = $got"; else echo "FAIL $(basename "$f"): $got ≠ $w $h $dpi $sum"; bad=1; fi
   done
-done < <(grep '^SUM' "$T/log")
+done < <(grep '^SUM ' "$T/log")
 exit $bad
