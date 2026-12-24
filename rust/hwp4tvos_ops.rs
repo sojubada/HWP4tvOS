@@ -22,7 +22,7 @@ use super::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::{AutoNumber, AutoNumberType, Control, FormObject, FormType};
 use crate::model::paragraph::{ColumnBreakType, Paragraph};
-use crate::model::shape::{Caption, CaptionDirection, CommonObjAttr, CurveShape, ObjectNumberingType, ShapeObject, TextBox};
+use crate::model::shape::{Caption, CaptionDirection, CommonObjAttr, CurveShape, ObjectNumberingType, ShapeObject, TextBox, TextWrap};
 use crate::model::style::{
     BorderFill, BorderLine, Fill, FillType, GradientFill, ImageFill, ImageFillMode, Style,
 };
@@ -638,7 +638,11 @@ impl DocumentCore {
             "objDelete" => {
                 let mut targets = self.h4_objects(at, a)?;
                 targets.sort_unstable();
-                for (s, p, c) in targets.into_iter().rev() { native(self.delete_control_native(s, p, c)?)?; }
+                for (s, p, c) in targets.into_iter().rev() {
+                    let pushed = self.h4_pushes_text(s, p, c);
+                    native(self.delete_control_native(s, p, c)?)?;
+                    if pushed { self.h4_close_wrap(s, p); }
+                }
                 Ok((json!({}), None))
             }
             "objDuplicate" => {
@@ -1752,8 +1756,9 @@ impl DocumentCore {
         };
         let v = native(raw)?;
         if path.is_empty() {
-            self.h4_place_at_caret(s, &v, p, &Value::Null)?;
-            if flag(a, "inline") {
+            if !flag(a, "inline") {
+                self.h4_place_at_caret(s, &v, p, &Value::Null)?;
+            } else {
                 self.h4_object_props(s, int(&v, "paraIdx", p as i64) as usize, int(&v, "controlIdx", 0) as usize, &json!({"treatAsChar": true}).to_string())?;
             }
         }
@@ -1824,6 +1829,7 @@ impl DocumentCore {
             }
         }
         let raw = fixed.as_str();
+        let pushed = self.h4_pushes_text(s, p, c);
         match self.h4_control_ref(s, p, c)? {
             Control::Table(_) => { self.set_table_properties_native(s, p, c, raw)?; }
             Control::Picture(_) => { self.set_picture_properties_native(s, p, c, raw)?; }
@@ -1841,7 +1847,43 @@ impl DocumentCore {
             }
             _ => return Err(bad("속성을 바꿀 수 있는 개체가 아닙니다.")),
         }
+        if pushed && !self.h4_pushes_text(s, p, c) { self.h4_close_wrap(s, p); }
         Ok(())
+    }
+
+    /// 글을 옆으로 밀어내는(어울림) 개체인가.
+    fn h4_pushes_text(&mut self, s: usize, p: usize, c: usize) -> bool {
+        self.h4_common(s, p, c).is_ok_and(|x| !x.treat_as_char && matches!(x.text_wrap, TextWrap::Square | TextWrap::Tight | TextWrap::Through))
+    }
+
+    /// 어울림 개체가 사라졌거나 글자처럼·글 앞뒤로 바뀐 뒤, 옆으로 밀려 좁아져 있던 줄을 원래 너비로 편다.
+    /// 상류는 개체가 든 문단만 다시 짜서 이웃 문단의 줄이 들어간 채로 저장까지 됐다.
+    fn h4_close_wrap(&mut self, s: usize, p: usize) {
+        let count = self.document.sections.get(s).map_or(0, |x| x.paragraphs.len());
+        let mut changed = Vec::new();
+        for q in p..count.min(p + 200) {
+            let before = self.document.sections[s].paragraphs[q].line_segs.clone();
+            if before.is_empty() { continue; }
+            let end = crate::renderer::composer::paragraph_flow_end(&self.document.sections[s].paragraphs[q]);
+            self.reflow_paragraph(s, q);
+            let after = &self.document.sections[s].paragraphs[q].line_segs;
+            let narrow = before.iter().zip(after).any(|(b, a)| a.segment_width - b.segment_width > 200);
+            if !narrow {
+                self.document.sections[s].paragraphs[q].line_segs = before;
+                if q > p { break; }
+                continue;
+            }
+            self.finish_body_inline_object_reflow(s, q, end);
+            changed.push(q);
+        }
+        if changed.is_empty() { return; }
+        // 같은 문단들에 다른 어울림 개체가 있으면 그 자리는 다시 비운다.
+        for q in changed {
+            let n = self.document.sections[s].paragraphs[q].controls.len();
+            if (0..n).any(|c| self.h4_pushes_text(s, q, c)) { let _ = self.apply_body_edit_through_picture_band(s, q, |_| {}); }
+        }
+        self.document.sections[s].raw_stream = None;
+        self.rebuild_section(s);
     }
 
     /// 미세 이동 — 글자처럼 놓인 개체는 옮길 자리가 없어 거부한다.

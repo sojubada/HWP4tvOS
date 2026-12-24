@@ -556,6 +556,33 @@ fn run_ops() {
     d.check("모두 다시 하기", t == made, &t);
     b.failed.append(&mut d.failed);
 
+    // 어울림 그림이 글자처럼으로 바뀌거나 지워지면 밀려 있던 이웃 문단의 줄이 제자리로 돌아온다.
+    let mut w = Bench { doc: Doc::open(&std::fs::read(file("blank.hwpx")).unwrap()).unwrap(), failed: Vec::new(), slow: Vec::new() };
+    w.doc.edit(json!({"op":"beginEdit","selection": caret(&body(0, 0))})).unwrap();
+    let left = |w: &mut Bench, starts: &str| -> f64 {
+        let list = w.ask("paragraphs", Value::Null, json!({}));
+        let at = list.as_array().unwrap().iter().find(|p| p["text"].as_str().is_some_and(|t| t.starts_with(starts))).unwrap()["at"].clone();
+        find(&w.doc.req(json!({"op":"caret","position":at})).unwrap(), "x").and_then(Value::as_f64).unwrap()
+    };
+    let home = left(&mut w, "둘째");
+    for (how, inline) in [("글자처럼", false), ("지우기", false), ("글 앞으로", false), ("처음부터 글자처럼", true)] {
+        let v = w.op("picture", body(0,0), z.clone(), json!({"file":image,"width":9000,"height":6000,"inline":inline}));
+        let pic = json!({"s":0,"p":v["paraIdx"],"c":v["controlIdx"]});
+        let pushed = left(&mut w, "둘째");
+        println!("WRAP {how} home={home} pushed={pushed}");
+        if inline { w.check(how, (pushed - home).abs() < 0.5, pushed); break; }
+        w.check("그림 옆으로 밀림", pushed > home + 50.0, pushed);
+        match how {
+            "글자처럼" => { w.op("objProps", z.clone(), z.clone(), json!({"obj":pic,"props":{"treatAsChar":true}})); }
+            "글 앞으로" => { w.op("objProps", z.clone(), z.clone(), json!({"obj":pic,"props":{"textWrap":"InFrontOfText"}})); }
+            _ => { w.op("objDelete", z.clone(), z.clone(), json!({"obj":pic})); }
+        }
+        let back = left(&mut w, "둘째");
+        w.check(&format!("줄 되돌아옴: {how}"), (back - home).abs() < 0.5, format!("{home} {pushed} {back}"));
+        if how != "지우기" { w.op("objDelete", z.clone(), z.clone(), json!({"obj":pic})); }
+    }
+    b.failed.append(&mut w.failed);
+
     // 개체
     let last = b.doc.req(json!({"op":"hwp4DocEdge","end":true})).unwrap()["place"]["position"].clone();
     let lp = last["paragraph"].as_u64().unwrap() as u32;
