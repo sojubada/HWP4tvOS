@@ -15,6 +15,7 @@ private final class PrintPanel {
     var info: PrinterInfo?
     var note = ""
     var asked = 0
+    var redraw: DispatchWorkItem?
 }
 
 extension DocumentViewerViewController {
@@ -44,7 +45,11 @@ extension DocumentViewerViewController {
             // 지난번에 쓴 프린터의 주소가 바뀌었을 수 있다 — 새로 찾은 주소로 다시 묻는다.
             if let c = panel.chosen, let now = panel.finder.printers.first(where: { $0.name == c.name }), now != c, panel.info == nil { self?.choosePrinter(now, panel, refresh) }
             if panel.chosen == nil, panel.finder.printers.count == 1 { self?.choosePrinter(panel.finder.printers[0], panel, refresh) }
-            refresh()
+            // 프린터 하나가 여러 번에 나눠 알려 온다 — 모아서 한 번만 다시 그린다.
+            panel.redraw?.cancel()
+            let work = DispatchWorkItem(block: refresh)
+            panel.redraw = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
         }
         panel.finder.start()
         if let name = FeatureStore.printerName {
@@ -107,7 +112,7 @@ extension DocumentViewerViewController {
         done()
         func ask(_ i: Int, _ last: Error?) {
             guard i < p.addresses.count else {
-                panel.note = last?.localizedDescription ?? "연결할 수 없습니다"
+                panel.note = last.map(PrintError.text) ?? "연결할 수 없습니다"
                 DiagLog.warn(.storage, "printer info", detail: "ok=0 tries=\(i) ms=\(Int(Date().timeIntervalSince(started) * 1000))")
                 done()
                 return
@@ -183,7 +188,7 @@ extension DocumentViewerViewController {
                     tell("\(printer.name) — \(r.pages)쪽" + (set.copies > 1 ? " × \(set.copies)부" : "") + (r.watched ? " 인쇄 끝" : " 보냄"))
                 case .failure(let e):
                     DiagLog.warn(.storage, "print fail", detail: "code=\((e as NSError).code)")
-                    tell(e.localizedDescription == PrintError.canceled.localizedDescription ? e.localizedDescription : "인쇄 실패: \(e.localizedDescription)")
+                    tell(e.localizedDescription == PrintError.canceled.localizedDescription ? e.localizedDescription : "인쇄 실패: \(PrintError.text(e))")
                 }
             })
         }

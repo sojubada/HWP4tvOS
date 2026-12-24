@@ -21,6 +21,19 @@ enum PrintError: LocalizedError {
         case .noPages: return "인쇄할 쪽이 없습니다"
         }
     }
+    /// 화면에 보일 까닭. 통신 오류는 시스템 말(기기 언어)을 따르지 않고 우리말로 적는다.
+    static func text(_ e: Error) -> String {
+        guard let u = e as? URLError else { return e.localizedDescription }
+        switch u.code {
+        case .timedOut: return "프린터가 응답하지 않습니다"
+        case .cannotFindHost, .dnsLookupFailed: return "그 주소를 찾을 수 없습니다"
+        case .cannotConnectToHost: return "프린터에 연결할 수 없습니다 — 전원과 주소를 보십시오"
+        case .notConnectedToInternet: return "네트워크에 닿지 않습니다 — 설정에서 로컬 네트워크 허용을 보십시오"
+        case .networkConnectionLost: return "프린터와 연결이 끊겼습니다"
+        case .secureConnectionFailed, .serverCertificateUntrusted: return "암호화 연결을 맺지 못했습니다"
+        default: return "통신 오류(\(u.errorCode))"
+        }
+    }
 }
 
 /// 프린터 주소. `ipp://`·`ipps://` 는 HTTP(S) 631 번에 싣는다.
