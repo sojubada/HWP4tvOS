@@ -15,6 +15,7 @@ final class DocumentPrinter {
     private let queue = DispatchQueue(label: "hwp4tvos.print", qos: .userInitiated)
     private let lock = NSLock()
     private var stopped = false
+    private var over = false
     private var jobID: Int?
     /// 메인 스레드에서 부른다.
     var onStatus: ((String) -> Void)?
@@ -28,9 +29,16 @@ final class DocumentPrinter {
 
     private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
     func cancel() {
-        lock.lock(); stopped = true; let id = jobID; lock.unlock()
-        client.cancelUpload()
-        if let id { client.cancel(id) { _ in } }
+        lock.lock(); defer { lock.unlock() }
+        guard !over else { return }                     // 끝난 뒤에는 연결이 닫혀 있다
+        guard let id = jobID else { stopped = true; client.cancelUpload(); return }
+        // 이미 프린터로 넘어갔으면 프린터가 받아들였을 때만 취소된 것이다.
+        client.cancel(id) { [self] r in
+            switch r {
+            case .success: lock.lock(); stopped = true; lock.unlock()
+            case .failure: tell("프린터가 취소를 받지 않았습니다 — 프린터에서 직접 멈추십시오")
+            }
+        }
     }
     private func tell(_ s: String) { DispatchQueue.main.async { self.onStatus?(s) } }
 
@@ -40,6 +48,7 @@ final class DocumentPrinter {
         var file: URL?
         func finish(_ r: Result<Report, Error>) {
             if let file { try? FileManager.default.removeItem(at: file) }
+            lock.lock(); over = true; lock.unlock()
             client.finish()
             DispatchQueue.main.async { completion(self.isStopped ? .failure(PrintError.canceled) : r) }
         }

@@ -74,8 +74,9 @@ extension DocumentViewerViewController {
             s.present(UIAlertController.ask("프린터 주소", message: "프린터의 IP 주소. AirPrint(IPP) 를 켠 프린터여야 합니다", [("192.168.0.20", "")]) { [weak self, weak s] t in
                 guard let self, let s else { return }
                 guard let a = PrinterAddress.typed(t[0]) else { self.say("주소를 읽을 수 없습니다"); return }
-                let secure = a.uri.hasPrefix("ipps")
-                let p = FoundPrinter(name: t[0].trimmingCharacters(in: .whitespaces), secure: secure ? a : nil, plain: secure ? nil : a)
+                let secure = a.uri.hasPrefix("ipps"), name = t[0].trimmingCharacters(in: .whitespaces)
+                // 방식을 적지 않았으면 암호화한 연결부터 해 본다(그것만 받는 프린터가 있다).
+                let p = FoundPrinter(name: name, secure: secure ? a : name.contains("://") ? nil : PrinterAddress(uri: "ipps" + a.uri.dropFirst(3)), plain: secure ? nil : a)
                 panel.typed = p
                 self.choosePrinter(p, panel) { [weak self, weak s] in if let self, let s { s.replace(sections: self.printSections(panel, s)) } }
             }, animated: true)
@@ -116,7 +117,12 @@ extension DocumentViewerViewController {
                 DispatchQueue.main.async {
                     guard panel.asked == turn else { client.finish(); return }
                     switch r {
-                    case .failure(let e): client.finish(); ask(i + 1, e)
+                    case .failure(let e):
+                        client.finish()
+                        // 컴퓨터 자체에 닿지 못했으면 같은 곳의 다른 방식도 마찬가지다.
+                        let away = [.timedOut, .cannotFindHost, .cannotConnectToHost].contains((e as? URLError)?.code)
+                        let same = i + 1 < p.addresses.count && p.addresses[i + 1].url.host == p.addresses[i].url.host && p.addresses[i + 1].url.port == p.addresses[i].url.port
+                        ask(away && same ? p.addresses.count : i + 1, e)
                     case .success(let info):
                         guard info.output != nil else { client.finish(); ask(p.addresses.count, PrintError.noFormat(info.formats.joined(separator: ", "))); return }
                         panel.client = client
