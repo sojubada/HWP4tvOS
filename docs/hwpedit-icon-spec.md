@@ -256,6 +256,7 @@ HWP4tvOS/Resources/icons/LICENSE-tabler.txt
 | `ic.fl.lockset` | `lock-cog` |
 | `ic.fl.new` | `file-plus` |
 | `ic.fl.newtpl` | `layout-grid-add` |
+| `ic.fl.print` | `printer` |
 | `ic.fl.open` | `folder-open` |
 | `ic.fl.recent` | `history` |
 | `ic.fl.recover` | `restore` |
