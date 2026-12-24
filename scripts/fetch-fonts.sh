@@ -20,7 +20,7 @@ NOTO_BASE="https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif"
 STIX_BASE="https://raw.githubusercontent.com/google/fonts/main/ofl/stixtwomath"
 
 fetch() {  # url  dest  sha256
-  curl -fsSL --retry 3 -o "$2" "$1"
+  curl -fsSL --retry 6 --retry-delay 20 -o "$2" "$1"      # 429(잠깐 몰림)도 기다렸다 다시
   echo "$3  $2" | shasum -a 256 -c -
 }
 
