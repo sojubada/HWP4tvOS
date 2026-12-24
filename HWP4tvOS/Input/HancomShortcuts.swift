@@ -7,7 +7,7 @@ enum HancomShortcuts {
     static let groups: [(title: String, items: [(key: String, name: String)])] = [
         ("파일·화면", [
             ("Alt+S · Ctrl+S", "저장(사본)"), ("Alt+V · Ctrl+Shift+S", "다른 이름으로·덮어쓰기"), ("Alt+O · Alt+F3", "다른 문서 열기"),
-            ("Alt+X · Ctrl+F4", "문서 닫기"), ("Alt+P · Ctrl+P", "PDF·글로 내보내기"), ("Ctrl+Q, I / D", "문서 정보"),
+            ("Alt+X · Ctrl+F4", "문서 닫기"), ("Alt+P · Ctrl+P", "인쇄(AirPrint)"), ("Ctrl+Shift+P", "PDF·글로 내보내기"), ("Ctrl+Q, I / D", "문서 정보"),
             ("Ctrl+G, P / W", "쪽 맞춤 / 폭 맞춤"), ("Ctrl+G, Q / L", "100% / 쪽 테두리"), ("Ctrl+8", "읽기 폭 맞춤"),
             ("Ctrl+= / Ctrl+-", "확대 / 축소"), ("Alt+N", "새 문서"), ("Ctrl+O", "여러 문서 열기·전환"), ("Ctrl+Alt+] / [", "다음 / 앞 문서"), ("Ctrl+1", "작업 창"),
             ("Ctrl+Shift+8", "조판 부호"), ("F10", "리본 메뉴"), ("F1", "이 도움말"), ("Esc", "한 단계 물러나기"),

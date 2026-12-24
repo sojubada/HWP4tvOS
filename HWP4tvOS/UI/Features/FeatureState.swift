@@ -118,6 +118,19 @@ enum FeatureStore {
         get { d.dictionary(forKey: "user.keys") as? [String: String] ?? [:] }
         set { d.set(newValue, forKey: "user.keys") }
     }
+    /// 마지막에 쓴 프린터(이름·주소들)와 인쇄 설정.
+    static var printerName: String? {
+        get { d.string(forKey: "print.name") }
+        set { d.set(newValue, forKey: "print.name") }
+    }
+    static var printerURIs: [String] {
+        get { d.stringArray(forKey: "print.uris") ?? [] }
+        set { d.set(newValue, forKey: "print.uris") }
+    }
+    static var printOptions: [String: Any] {
+        get { d.dictionary(forKey: "print.options") ?? [:] }
+        set { d.set(newValue, forKey: "print.options") }
+    }
     static var author: String {
         get { d.string(forKey: "memo.author") ?? "작성자" }
         set { d.set(newValue, forKey: "memo.author") }

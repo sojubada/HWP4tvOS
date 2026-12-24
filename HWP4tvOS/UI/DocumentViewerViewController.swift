@@ -642,6 +642,7 @@ public final class DocumentViewerViewController: GCEventViewController {
             case "FL-03": self.saveDocument()
             case "FL-04": self.presentSaveMenu()
             case "FL-08": self.presentExportMenu()
+            case "FL-29": self.presentPrint()
             case "FL-10", "RV-05": self.presentDocumentInfo()
             case "ED-28": self.presentGoTo()
             case "CH-12": self.presentShadeMenu()
@@ -976,7 +977,7 @@ extension DocumentViewerViewController: KeyCommandTarget {
             case "s": saveDocument(); return true
             case "v": presentSaveMenu(); return true
             case "o", "x": requestClose(); return true
-            case "p": presentExportMenu(); return true
+            case "p": presentPrint(); return true
             case "g": presentGoTo(); return true
             case "n": runAction("FL-16"); return true
             default: break
@@ -986,7 +987,8 @@ extension DocumentViewerViewController: KeyCommandTarget {
             switch (letter, shift) {
             case ("s", false): saveDocument(); return true
             case ("s", true): presentSaveMenu(); return true
-            case ("p", false): presentExportMenu(); return true
+            case ("p", false): presentPrint(); return true
+            case ("p", true): presentExportMenu(); return true
             case ("f", false): presentFindDialog(replace: false); return true
             case ("h", false): presentFindDialog(replace: true); return true
             case ("l", false): findNext(forward: true); return true

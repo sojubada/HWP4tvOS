@@ -1,0 +1,20 @@
+name: print-smoke
+# 인쇄(AirPrint) 규약 시험 — 맥 없이 CUPS 가상 프린터에 보내 본다(약 2분).
+on:
+  workflow_dispatch:
+  push:
+    paths: ["HWP4tvOS/Print/**", "tests/print/**", ".github/workflows/print-smoke.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: print-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    container: swift:5.10-noble
+    timeout-minutes: 15
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq cups-ipp-utils libcups2-dev libcupsimage2-dev > /dev/null
+      - uses: actions/checkout@v4
+      - run: bash tests/print/run.sh

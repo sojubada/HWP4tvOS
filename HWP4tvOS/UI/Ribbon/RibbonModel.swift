@@ -156,6 +156,8 @@ public enum RibbonCatalog {
                       shortcutHint: "⌘⇧S", engineOp: "prepareSave"),
                 .init(featureID: "FL-08", title: "내보내기", iconID: "ic.fl.export",
                       shortcutHint: "⌘E", isMutating: false),
+                .init(featureID: "FL-29", title: "인쇄", iconID: "ic.fl.print",
+                      shortcutHint: "⌘P", isMutating: false),
                 .init(featureID: "FL-09", title: "클라우드", iconID: "ic.fl.cloud",
                       isMutating: false, isAppLocal: true),
                 .init(featureID: "FL-10", title: "문서 정보", iconID: "ic.fl.info",
