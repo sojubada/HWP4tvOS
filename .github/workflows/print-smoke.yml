@@ -12,9 +12,13 @@ concurrency:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    container: swift:5.10-noble
     timeout-minutes: 15
     steps:
-      - run: apt-get update -qq && apt-get install -y -qq cups-ipp-utils libcups2-dev libcupsimage2-dev > /dev/null
+      # ippeveprinter 는 avahi(Bonjour)와 IPv6 가 있어야 뜬다 → 컨테이너가 아니라 실행기에서 바로.
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq avahi-daemon cups-ipp-utils libcups2-dev libcupsimage2-dev > /dev/null
+          sudo systemctl start avahi-daemon
+          export PATH="$PATH:/usr/share/swift/usr/bin"; swift --version
       - uses: actions/checkout@v4
       - run: bash tests/print/run.sh
