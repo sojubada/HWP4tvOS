@@ -8,7 +8,7 @@ import UIKit
 /// 한 단계 아래 폴더까지만 본다.
 final class LocalDocsViewController: UITableViewController {
 
-    private struct Item {
+    struct Item {
         let url: URL
         let bytes: Int64
         let modified: Date
@@ -50,6 +50,13 @@ final class LocalDocsViewController: UITableViewController {
     }
 
     private func reload() {
+        items = Self.scan(allowed, traceId: traceId)
+        tableView.backgroundView = items.isEmpty ? emptyLabel : nil
+        tableView.reloadData()
+    }
+
+    /// 앱 안의 문서를 새것부터. 첫 화면의 '최근 문서' 도 이것을 쓴다.
+    static func scan(_ allowed: Set<String>, traceId: String) -> [Item] {
         let started = Date()
         let fm = FileManager.default
         var roots: [(URL, String)] = []
@@ -100,13 +107,11 @@ final class LocalDocsViewController: UITableViewController {
                                   modified: v?.contentModificationDate ?? .distantPast, source: source))
             }
         }
-        items = found.sorted { $0.modified > $1.modified }
-        tableView.backgroundView = items.isEmpty ? emptyLabel : nil
-        tableView.reloadData()
-
+        let items = found.sorted { $0.modified > $1.modified }
         let ms = Int(Date().timeIntervalSince(started) * 1000)
         DiagLog.info(.storage, "local list", traceId: traceId,
                      detail: "docs=\(items.count) roots=\(roots.count) unreadable=\(unreadable) ms=\(ms)")
+        return items
     }
 
     // MARK: - 표
