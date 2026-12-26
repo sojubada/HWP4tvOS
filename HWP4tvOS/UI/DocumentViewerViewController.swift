@@ -1794,10 +1794,12 @@ extension DocumentViewerViewController: PointerContentTarget {
 // MARK: - 리모컨 (AppApplication 이 포커스 엔진보다 먼저 준다)
 
 extension DocumentViewerViewController: RemotePressTarget {
-    var interceptsRemotePresses: Bool { !ribbonMode }
+    /// 리본 모드에서도 메뉴·재생은 가로챈다. 시스템에 넘어가면 메뉴 한 번에 리본만이 아니라 문서까지
+    /// 저장을 묻지 않고 닫힌다(시뮬레이터 2026-12-26: mode=document 4ms 뒤 session close).
+    func interceptsRemotePress(_ type: UIPress.PressType) -> Bool { !ribbonMode || type == .menu || type == .playPause }
 
     func remotePressBegan(_ type: UIPress.PressType) {
-        documentModePress(type)
+        if ribbonMode { setRibbonMode(false) } else { documentModePress(type) }
     }
 }
 

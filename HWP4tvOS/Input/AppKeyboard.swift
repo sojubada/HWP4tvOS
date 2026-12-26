@@ -11,8 +11,8 @@ protocol KeyCommandTarget: AnyObject {
 /// UIKit 은 누름을 포커스된 뷰부터 돌린다 — 포커스된 단추가 선택 누름을 먼저 먹으므로,
 /// 컨트롤러의 pressesBegan 에서는 막을 수 없다(Gemini 검증 Q6, 원문 확인).
 protocol RemotePressTarget: AnyObject {
-    /// 지금 리모컨 누름을 가로채는가(문서 보기의 문서 모드).
-    var interceptsRemotePresses: Bool { get }
+    /// 지금 이 리모컨 누름을 가로채는가(문서 보기의 문서 모드, 리본에서는 메뉴·재생만).
+    func interceptsRemotePress(_ type: UIPress.PressType) -> Bool
     /// 가로챈 누름의 began. ended·cancelled 는 AppApplication 이 짝을 맞춰 삼킨다.
     func remotePressBegan(_ type: UIPress.PressType)
 }
@@ -195,7 +195,7 @@ final class AppApplication: UIApplication {
         guard others.allSatisfy({ $0.phase == .began }),
               !FocusDriver.shared.isTransitioning,
               let target = FocusDriver.shared.topController as? RemotePressTarget,
-              target.interceptsRemotePresses else { return false }
+              others.allSatisfy({ target.interceptsRemotePress($0.type) }) else { return false }
         for p in others {
             interceptedRemote.insert(ObjectIdentifier(p))
             target.remotePressBegan(p.type)
