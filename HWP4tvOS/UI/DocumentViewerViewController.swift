@@ -270,6 +270,7 @@ public final class DocumentViewerViewController: GCEventViewController {
                 self.updateStatus(note: "열기 실패")
 
             case .success(let (opened, info)):
+                RecentDocuments.note(self.fileURL)
                 self.session = opened
                 self.totalPages = max(1, info.pageCount)
                 self.pipeline = PageRenderPipeline(session: opened)

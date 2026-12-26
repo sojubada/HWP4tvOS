@@ -96,7 +96,7 @@ final class RootViewController: UIViewController {
         row("ic.fl.open", "이 기기", "저장한 사본 · 받아 둔 문서") { [weak self] in self?.push(LocalDocsViewController()) }
         let server = DiagConfig.shared.webdav.flatMap { $0.isValid ? $0 : nil }
         row("ic.fl.cloud", "NAS", server?.kind.label ?? "아직 없음 · 진단에서 주소 넣기") { [weak self] in self?.openNasBrowser() }
-        let recent = LocalDocsViewController.scan(["hwp", "hwpx", "hml"], traceId: "-").prefix(6)
+        let recent = RecentDocuments.list(6)
         if !recent.isEmpty {
             section("최근 문서")
             for item in recent {

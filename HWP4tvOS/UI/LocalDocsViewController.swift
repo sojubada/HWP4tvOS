@@ -55,7 +55,7 @@ final class LocalDocsViewController: UITableViewController {
         tableView.reloadData()
     }
 
-    /// 앱 안의 문서를 새것부터. 첫 화면의 '최근 문서' 도 이것을 쓴다.
+    /// 앱 안의 문서를 새것부터.
     static func scan(_ allowed: Set<String>, traceId: String) -> [Item] {
         let started = Date()
         let fm = FileManager.default
@@ -168,4 +168,26 @@ final class LocalDocsViewController: UITableViewController {
     }()
 
     private static func date(_ d: Date) -> String { dateFormatter.string(from: d) }
+}
+
+/// 언제 열었는지 — 첫 화면의 '최근 문서'. 컨테이너 경로는 앱을 새로 깔면 바뀌므로 '폴더/이름' 으로 적는다.
+enum RecentDocuments {
+    private static let key = "recent.opened"
+
+    private static func name(_ url: URL) -> String { url.deletingLastPathComponent().lastPathComponent + "/" + url.lastPathComponent }
+
+    static func note(_ url: URL) {
+        var all = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
+        all[name(url)] = Date().timeIntervalSince1970
+        if all.count > 60 { all = Dictionary(uniqueKeysWithValues: all.sorted { $0.value > $1.value }.prefix(40).map { ($0.key, $0.value) }) }
+        UserDefaults.standard.set(all, forKey: key)
+    }
+
+    /// 앱 안에 남아 있는 문서를 연 때·고친 때 가운데 늦은 것부터.
+    static func list(_ count: Int) -> [LocalDocsViewController.Item] {
+        let opened = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
+        func when(_ i: LocalDocsViewController.Item) -> Double { max(i.modified.timeIntervalSince1970, opened[name(i.url)] ?? 0) }
+        return Array(LocalDocsViewController.scan(["hwp", "hwpx", "hml"], traceId: "-")
+            .filter { $0.source != "자동 저장본" }.map { ($0, when($0)) }.sorted { $0.1 > $1.1 }.prefix(count).map(\.0))
+    }
 }
