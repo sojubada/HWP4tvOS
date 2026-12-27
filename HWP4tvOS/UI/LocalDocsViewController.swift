@@ -32,8 +32,7 @@ final class LocalDocsViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = onPick == nil ? "기기 안 문서" : "기기 안 파일"
-        view.backgroundColor = HomeStyle.shell
-        tableView.backgroundColor = .clear
+        view.backgroundColor = HomeStyle.shell      // 표가 곧 화면이다. 비워 두면 검게 보인다
         tableView.rowHeight = FocusListCell.height
         tableView.sectionHeaderTopPadding = 0
         tableView.cellLayoutMarginsFollowReadableWidth = false

@@ -66,13 +66,13 @@ final class ListHeaderView: UIView {
             back.bottomAnchor.constraint(equalTo: bottomAnchor),
             back.leadingAnchor.constraint(equalTo: leadingAnchor),
             back.trailingAnchor.constraint(equalTo: trailingAnchor),
-            line.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 90),
+            line.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),       // 목록은 이미 화면 안전 영역만큼 들어와 있다
             line.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             line.widthAnchor.constraint(equalToConstant: 8),
             line.heightAnchor.constraint(equalToConstant: 84),
             head.leadingAnchor.constraint(equalTo: line.trailingAnchor, constant: 22),
             head.topAnchor.constraint(equalTo: line.topAnchor, constant: -2),
-            head.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -90),
+            head.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             sub.leadingAnchor.constraint(equalTo: head.leadingAnchor),
             sub.bottomAnchor.constraint(equalTo: line.bottomAnchor),
             sub.trailingAnchor.constraint(equalTo: head.trailingAnchor)

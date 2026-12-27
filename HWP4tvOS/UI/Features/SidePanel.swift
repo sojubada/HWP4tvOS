@@ -27,6 +27,10 @@ final class SidePanelView: UIView, UITableViewDataSource, UITableViewDelegate {
         hint.textAlignment = .center
         table.backgroundColor = .clear
         table.rowHeight = 56
+        // 화면 오른쪽 끝에 붙은 창이라 안전 영역만큼 줄이 좁아지지 않게 한다.
+        table.contentInsetAdjustmentBehavior = .never
+        table.insetsContentViewsToSafeArea = false
+        table.insetsLayoutMarginsFromSafeArea = false
         table.dataSource = self
         table.delegate = self
         for v in [bar, table, hint] { addSubview(v) }

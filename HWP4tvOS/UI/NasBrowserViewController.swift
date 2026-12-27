@@ -38,9 +38,8 @@ final class NasBrowserViewController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = HomeStyle.shell
+        view.backgroundColor = HomeStyle.shell      // 표가 곧 화면이다. 비워 두면 검게 보인다
 
-        tableView.backgroundColor = .clear
         tableView.rowHeight = FocusListCell.height
         tableView.sectionHeaderTopPadding = 0
         tableView.estimatedRowHeight = FocusListCell.height
