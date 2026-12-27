@@ -165,7 +165,7 @@ final class FormSheet: UIViewController, UITableViewDataSource, UITableViewDeleg
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
-        panel.backgroundColor = UIColor(red: 0.11, green: 0.12, blue: 0.15, alpha: 0.98)
+        panel.backgroundColor = HomeStyle.rgb(0x1E1E24, 0.98)
         panel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(panel)
         let title = UILabel()
@@ -429,7 +429,7 @@ final class FormCell: UITableViewCell {
     }
     func applyColors() {
         textLabel?.textColor = isFocused ? .black : .white
-        detailTextLabel?.textColor = isFocused ? UIColor(white: 0.25, alpha: 1) : UIColor(red: 0.55, green: 0.75, blue: 1, alpha: 1)
+        detailTextLabel?.textColor = isFocused ? UIColor(white: 0.25, alpha: 1) : HomeStyle.accent
     }
 }
 

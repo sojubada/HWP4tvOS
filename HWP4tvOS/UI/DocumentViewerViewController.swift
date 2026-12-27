@@ -40,7 +40,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     var totalPages: UInt32 = 1
     var page: UInt32 = 1
     var renderScale = 2.0
-    var activeToggleActionIDs: Set<String> = ["PG-19.fitPage", "VW-05"]
+    var activeToggleActionIDs: Set<String> = ["VW-05"]
     var isEngineEditing = false
 
     /// 리모컨 조작 대상. false(문서) = 좌우 쪽 넘김·상하 스크롤, true(리본) = 포커스 엔진이 기능키 사이를 옮긴다.
@@ -93,7 +93,7 @@ public final class DocumentViewerViewController: GCEventViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         OpenDocuments.add(self)
-        view.backgroundColor = UIColor(red: 0.08, green: 0.08, blue: 0.10, alpha: 1)
+        view.backgroundColor = HomeStyle.desk
         buildLayout()
         wireRibbon()
         NotificationCenter.default.addObserver(
@@ -166,14 +166,14 @@ public final class DocumentViewerViewController: GCEventViewController {
         statusBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(statusBar)
 
-        statusLabel.textColor = RibbonColors.glyphNormal
-        statusLabel.font = .monospacedDigitSystemFont(ofSize: 18, weight: .medium)
+        statusLabel.textColor = HomeStyle.dim
+        statusLabel.font = .monospacedDigitSystemFont(ofSize: 20, weight: .semibold)
         statusLabel.lineBreakMode = .byTruncatingMiddle
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusBar.addSubview(statusLabel)
 
         readOnlyLabel.textColor = UIColor(red: 1, green: 0.78, blue: 0.30, alpha: 1)
-        readOnlyLabel.font = .systemFont(ofSize: 17, weight: .bold)
+        readOnlyLabel.font = .systemFont(ofSize: 20, weight: .bold)
         readOnlyLabel.textAlignment = .right
         readOnlyLabel.translatesAutoresizingMaskIntoConstraints = false
         statusBar.addSubview(readOnlyLabel)
@@ -203,15 +203,16 @@ public final class DocumentViewerViewController: GCEventViewController {
         canvasTrailing = trailing
 
         // 2026-12-21 개편(Rob): 1920×1080 화면에서 위쪽 꾸밈이 240pt(22%)를 차지해 쪽이 작았다.
-        // 위 = 접힌 탭 줄 40pt(리본은 펼치면 문서 위에 덮는다), 아래 = 상태줄 34pt. 문서가 나머지 1,006pt 를 쓴다.
+        // 2026-12-27(Rob): docx4tvOS 편집 화면과 같은 크기로 — 위 66pt(펼친 리본은 문서 위에 덮는다), 아래 상태줄 38pt,
+        // 문서 자리 1920×976, 쪽 폭 1,536pt.
         NSLayoutConstraint.activate([
             statusBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             statusBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             statusBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            statusBar.heightAnchor.constraint(equalToConstant: 34),
-            statusLabel.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor, constant: 28),
+            statusBar.heightAnchor.constraint(equalToConstant: 38),
+            statusLabel.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor, constant: 40),
             statusLabel.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor),
-            readOnlyLabel.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor, constant: -28),
+            readOnlyLabel.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor, constant: -40),
             readOnlyLabel.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor),
             readOnlyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: statusLabel.trailingAnchor,
                                                    constant: 20),
@@ -623,13 +624,10 @@ public final class DocumentViewerViewController: GCEventViewController {
                 self.present(UINavigationController(rootViewController: DiagScreenViewController()), animated: true)
             case "AP-04": self.present(ShortcutHelpViewController(), animated: true)
             case "PG-19.fitPage":
-                self.canvas.setFitMode(.fitPage)
-                self.activeToggleActionIDs.remove("PG-19.fitWidth")
-                self.activeToggleActionIDs.insert("PG-19.fitPage")
+                // 켜진 것을 다시 누르면 기본 크기(읽기 폭)로 돌아간다.
+                self.canvas.setFitMode(self.canvas.fitMode == .fitPage ? .fitReading : .fitPage)
             case "PG-19.fitWidth":
-                self.canvas.setFitMode(.fitWidth)
-                self.activeToggleActionIDs.remove("PG-19.fitPage")
-                self.activeToggleActionIDs.insert("PG-19.fitWidth")
+                self.canvas.setFitMode(self.canvas.fitMode == .fitWidth ? .fitReading : .fitWidth)
             case "VW-04.in":
                 self.canvas.stepZoom(delta: 0.25)
             case "VW-04.out":
@@ -694,6 +692,8 @@ public final class DocumentViewerViewController: GCEventViewController {
 
     /// 선택 여부를 주지 않으면 지금 선택을 본다 — 기본값 false 로 두면 다른 갱신이 복사·오려두기를 꺼 버린다(Gemini 높음).
     func refreshRibbon(hasTextSelection: Bool? = nil) {
+        toggle("PG-19.fitPage", on: canvas.fitMode == .fitPage)
+        toggle("PG-19.fitWidth", on: canvas.fitMode == .fitWidth)
         let selected = hasTextSelection ?? !(caretController?.currentSelection?.isCaret ?? true)
         ribbon.refresh(context: RibbonContext(
             isReadOnlyDocument: documentFormat.isPermanentlyReadOnly,
@@ -717,8 +717,9 @@ public final class DocumentViewerViewController: GCEventViewController {
     func updateStatus(note: String? = nil) {
         let footprint = Int(MachTaskMemory.currentFootprintMB().rounded())
         let items = FeatureStore.statusItems
-        var line = fileURL.lastPathComponent + (OpenDocuments.list.count > 1 ? " (문서 \(OpenDocuments.list.count)개)" : "")
-        if items.contains("page") { line += " · 쪽 \(page)/\(totalPages)" }
+        ribbon.setDocument(name: fileURL.lastPathComponent
+            + (OpenDocuments.list.count > 1 ? " (문서 \(OpenDocuments.list.count)개)" : ""), dirty: dirtySinceSave)
+        var line = items.contains("page") ? "\(page) / \(totalPages)쪽" : "문서"
         if items.contains("format") { line += " · \(documentFormat.rawValue.uppercased())" }
         if items.contains("memory") { line += " · \(footprint)MB" }
         if items.contains("cell"), let cellAddress { line += " · 칸 \(cellAddress)" }

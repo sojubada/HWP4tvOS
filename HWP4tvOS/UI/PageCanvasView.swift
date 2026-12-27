@@ -3,15 +3,17 @@ import UIKit
 public enum PageFitMode: Equatable {
     case fitPage
     case fitWidth
-    /// 읽기 폭(기본) — 쪽 폭을 화면 폭 안에서 최대 1,400pt 로 맞춘다. 55인치·3m 에서 10pt 글이
-    /// 화면 글자 약 23pt 로 보인다(쪽 맞춤은 약 13pt). 쪽이 화면보다 길면 위아래로 움직인다.
+    /// 읽기 폭(기본) — docx4tvOS 편집 화면과 같은 크기: 쪽 폭이 문서 자리의 80%(1,536pt),
+    /// 작업 창이 열려 좁아지면 95%. 쪽이 화면보다 길면 위아래로 움직인다.
     case fitReading
     case customScale(CGFloat)
 
+    /// 2026-12-27 쪽 크기를 docx4tvOS 에 맞추며 이름을 바꿨다 — 옛 선택은 한 번 버리고 새 기본 크기로 시작한다.
+    static let savedKey = "view.fitMode.2"
     /// 마지막으로 고른 맞춤(쪽·폭·읽기 폭). 배율 직접 지정은 기억하지 않는다.
     static var saved: PageFitMode {
         get {
-            switch UserDefaults.standard.string(forKey: "view.fitMode") {
+            switch UserDefaults.standard.string(forKey: savedKey) {
             case "page": return .fitPage
             case "width": return .fitWidth
             default: return .fitReading
@@ -25,7 +27,7 @@ public enum PageFitMode: Equatable {
             case .fitReading: key = "reading"
             case .customScale: key = nil
             }
-            if let key { UserDefaults.standard.set(key, forKey: "view.fitMode") }
+            if let key { UserDefaults.standard.set(key, forKey: savedKey) }
         }
     }
 
@@ -77,7 +79,7 @@ public final class PageCanvasView: UIView {
     }
 
     private func setUp() {
-        backgroundColor = UIColor(red: 0.08, green: 0.08, blue: 0.10, alpha: 1)
+        backgroundColor = HomeStyle.desk
 
         scrollContainer.translatesAutoresizingMaskIntoConstraints = false
         scrollContainer.delegate = self
@@ -184,7 +186,7 @@ public final class PageCanvasView: UIView {
         nightOverlay.isHidden = !enabled
         backgroundColor = enabled
             ? UIColor(red: 0.04, green: 0.04, blue: 0.05, alpha: 1)
-            : UIColor(red: 0.08, green: 0.08, blue: 0.10, alpha: 1)
+            : HomeStyle.desk
     }
 
     public func setPageOutline(_ enabled: Bool) {
@@ -244,14 +246,17 @@ public final class PageCanvasView: UIView {
 
     // MARK: - 배치
 
+    /// 쪽 둘레의 빈 자리(docx4tvOS 와 같다).
+    private static let margin: CGFloat = 24
+
     private func effectiveScale() -> CGFloat {
         guard let size = currentPage?.pageSizePt, size.width > 0, size.height > 0 else { return 1 }
-        let availableWidth = max(1, bounds.width - 80)
-        let availableHeight = max(1, bounds.height - 80)
+        let availableWidth = max(1, bounds.width - Self.margin * 2)
+        let availableHeight = max(1, bounds.height - Self.margin * 2)
         switch fitMode {
         case .fitPage:            return min(availableWidth / size.width, availableHeight / size.height)
         case .fitWidth:           return availableWidth / size.width
-        case .fitReading:         return min(availableWidth, 1400) / size.width
+        case .fitReading:         return bounds.width * (bounds.width < 1600 ? 0.95 : 0.8) / size.width
         case .customScale(let s): return s
         }
     }
@@ -261,7 +266,7 @@ public final class PageCanvasView: UIView {
         let scale = effectiveScale()
         let drawWidth = size.width * scale
         let drawHeight = size.height * scale
-        let margin: CGFloat = 40
+        let margin = Self.margin
 
         let contentWidth = max(bounds.width, drawWidth + margin * 2)
         let contentHeight = max(bounds.height, drawHeight + margin * 2)

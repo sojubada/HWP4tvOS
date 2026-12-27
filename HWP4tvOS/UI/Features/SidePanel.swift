@@ -4,7 +4,7 @@ import UIKit
 /// (문서 모드에서는 포커스가 움직이지 않기 때문이다).
 final class SidePanelView: UIView, UITableViewDataSource, UITableViewDelegate {
     struct Row { var title: String; var detail = ""; var run: (() -> Void)? }
-    static let width: CGFloat = 440
+    static let width: CGFloat = 500        // docx4tvOS 메모 창과 같은 폭
     static let tabs = ["스타일", "개요", "책갈피", "메모", "글자", "개체", "변경"]
 
     private let bar = UILabel()
@@ -51,12 +51,12 @@ final class SidePanelView: UIView, UITableViewDataSource, UITableViewDelegate {
     private func show() {
         let text = NSMutableAttributedString()
         for (i, t) in Self.tabs.enumerated() {
-            text.append(NSAttributedString(string: i == 0 ? t : "  \(t)", attributes: [.foregroundColor: i == tab ? UIColor.systemYellow : UIColor.lightGray]))
+            text.append(NSAttributedString(string: i == 0 ? t : "  \(t)", attributes: [.foregroundColor: i == tab ? HomeStyle.accent : UIColor.lightGray]))
         }
         bar.attributedText = text
         hint.text = active ? "↑↓ 고르기 · ←→ 탭 · Enter 실행 · Esc 문서로" : "Ctrl+1 로 들어오기 · 마우스로 누르기"
         layer.borderWidth = active ? 3 : 0
-        layer.borderColor = UIColor.systemYellow.cgColor
+        layer.borderColor = HomeStyle.accent.cgColor
         table.reloadData()
         if rows.indices.contains(index) { table.scrollToRow(at: IndexPath(row: index, section: 0), at: .none, animated: false) }
     }
@@ -101,7 +101,7 @@ final class SidePanelView: UIView, UITableViewDataSource, UITableViewDelegate {
         c.detailTextLabel?.text = rows[ip.row].detail
         c.detailTextLabel?.font = .systemFont(ofSize: 17)
         c.detailTextLabel?.textColor = on ? .darkGray : .lightGray
-        c.backgroundColor = on ? .systemYellow : .clear
+        c.backgroundColor = on ? HomeStyle.accent : .clear
         return c
     }
 }

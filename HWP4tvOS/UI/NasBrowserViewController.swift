@@ -38,15 +38,21 @@ final class NasBrowserViewController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.078, green: 0.078, blue: 0.094, alpha: 1)
+        view.backgroundColor = HomeStyle.shell
 
         tableView.backgroundColor = .clear
-        tableView.rowHeight = 88
-        tableView.estimatedRowHeight = 88
+        tableView.rowHeight = FocusListCell.height
+        tableView.sectionHeaderTopPadding = 0
+        tableView.estimatedRowHeight = FocusListCell.height
         tableView.cellLayoutMarginsFollowReadableWidth = false
 
         setupOverlays()
         loadDirectory()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(true, animated: false)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -208,37 +214,34 @@ final class NasBrowserViewController: UITableViewController {
         (hasParentRow ? 1 : 0) + entries.count
     }
 
+    override func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat { ListHeaderView.height }
+
+    override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        ListHeaderView(title: title ?? "", detail: summary)
+    }
+
+    private var summary: String {
+        guard !shownPath.isEmpty else { return "" }
+        let folders = entries.filter(\.isDirectory).count
+        return "\(shownPath)   ·   폴더 \(folders) · 문서 \(entries.count - folders)개"
+    }
+
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let reuseID = "NasItemCell"
         let cell = tableView.dequeueReusableCell(withIdentifier: reuseID)
             ?? FocusListCell(style: .value1, reuseIdentifier: reuseID)
 
-        cell.textLabel?.font = .systemFont(ofSize: 34, weight: .semibold)
-        cell.detailTextLabel?.font = .monospacedDigitSystemFont(ofSize: 30, weight: .regular)
-        cell.textLabel?.textColor = .white
-        cell.detailTextLabel?.textColor = UIColor(white: 0.72, alpha: 1)
-
+        guard let cell = cell as? FocusListCell else { return cell }
         if hasParentRow && indexPath.row == 0 {
-            cell.textLabel?.text = "⬆ 상위 폴더"
-            cell.detailTextLabel?.text = nil
-            cell.accessoryType = .none
-            (cell as? FocusListCell)?.applyColors()
+            cell.set(icon: "ic.pa.levelup", title: "상위 폴더", detail: "", folder: true)
             return cell
         }
-
-        let itemIdx = indexPath.row - (hasParentRow ? 1 : 0)
-        let item = entries[itemIdx]
-
+        let item = entries[indexPath.row - (hasParentRow ? 1 : 0)]
         if item.isDirectory {
-            cell.textLabel?.text = "📁 \(item.name)"
-            cell.detailTextLabel?.text = nil
-            cell.accessoryType = .disclosureIndicator
+            cell.set(icon: "ic.fl.open", title: item.name, detail: "", folder: true)
         } else {
-            cell.textLabel?.text = item.name
-            cell.detailTextLabel?.text = Self.formatByteSize(item.size)
-            cell.accessoryType = .none
+            cell.set(icon: "ic.fl.template", title: item.name, detail: Self.formatByteSize(item.size))
         }
-        (cell as? FocusListCell)?.applyColors()
         return cell
     }
 

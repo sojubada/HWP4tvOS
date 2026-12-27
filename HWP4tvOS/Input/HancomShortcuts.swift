@@ -59,7 +59,7 @@ enum HancomShortcuts {
 final class ShortcutHelpViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.08, green: 0.08, blue: 0.10, alpha: 1)
+        view.backgroundColor = HomeStyle.shell
         let title = UILabel()
         title.text = "단축키 — 한컴 한/글과 같게 (Esc=닫기)"
         title.font = .systemFont(ofSize: 34, weight: .bold)
@@ -76,7 +76,7 @@ final class ShortcutHelpViewController: UIViewController {
             for index in pair {
                 let group = HancomShortcuts.groups[index]
                 let text = NSMutableAttributedString(string: group.title + "\n", attributes: [
-                    .font: UIFont.systemFont(ofSize: 24, weight: .bold), .foregroundColor: UIColor.systemYellow])
+                    .font: UIFont.systemFont(ofSize: 24, weight: .bold), .foregroundColor: HomeStyle.accent])
                 for item in group.items {
                     text.append(NSAttributedString(string: item.key, attributes: [
                         .font: UIFont.systemFont(ofSize: 19, weight: .semibold), .foregroundColor: UIColor.white]))

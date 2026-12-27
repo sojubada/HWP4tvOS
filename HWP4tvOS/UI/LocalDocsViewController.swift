@@ -32,9 +32,10 @@ final class LocalDocsViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = onPick == nil ? "기기 안 문서" : "기기 안 파일"
-        view.backgroundColor = UIColor(red: 0.078, green: 0.078, blue: 0.094, alpha: 1)
+        view.backgroundColor = HomeStyle.shell
         tableView.backgroundColor = .clear
-        tableView.rowHeight = 88
+        tableView.rowHeight = FocusListCell.height
+        tableView.sectionHeaderTopPadding = 0
         tableView.cellLayoutMarginsFollowReadableWidth = false
 
         emptyLabel.text = "앱 안에 \(allowed.sorted().joined(separator: "·")) 파일이 없습니다.\nNAS 에서 한 번 연 문서가 여기 남습니다."
@@ -46,6 +47,7 @@ final class LocalDocsViewController: UITableViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(true, animated: false)
         reload()        // 문서를 닫고 돌아올 때도 다시 센다
     }
 
@@ -120,17 +122,18 @@ final class LocalDocsViewController: UITableViewController {
         items.count
     }
 
+    override func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat { ListHeaderView.height }
+
+    override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        ListHeaderView(title: title ?? "", detail: items.isEmpty ? "" : "새로 고친 차례 · \(items.count)개")
+    }
+
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "LocalDoc")
             ?? FocusListCell(style: .value1, reuseIdentifier: "LocalDoc")
         let item = items[indexPath.row]
-        cell.textLabel?.text = item.url.lastPathComponent
-        cell.textLabel?.font = .systemFont(ofSize: 34, weight: .semibold)
-        cell.textLabel?.textColor = .white
-        cell.detailTextLabel?.text = "\(Self.size(item.bytes)) · \(Self.date(item.modified)) · \(item.source)"
-        cell.detailTextLabel?.font = .monospacedDigitSystemFont(ofSize: 28, weight: .regular)
-        cell.detailTextLabel?.textColor = UIColor(white: 0.72, alpha: 1)
-        (cell as? FocusListCell)?.applyColors()
+        (cell as? FocusListCell)?.set(icon: "ic.fl.template", title: item.url.lastPathComponent,
+                                      detail: "\(item.source)    \(Self.date(item.modified))    \(Self.size(item.bytes))")
         return cell
     }
 

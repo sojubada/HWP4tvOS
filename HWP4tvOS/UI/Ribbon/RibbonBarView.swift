@@ -2,12 +2,13 @@ import UIKit
 
 /// 리본 — 위에 13탭, 아래에 선택된 탭의 기능키.
 ///
-/// 2026-12-21 개편(Rob): TV 는 가로로 길고 세로가 귀하다. 문서 모드에서는 **탭 줄(40pt)만** 남기고 접고,
+/// 2026-12-21 개편(Rob): TV 는 가로로 길고 세로가 귀하다. 문서 모드에서는 **탭 줄만** 남기고 접고,
 /// 리본 모드(Tab·탭 누름)에서만 기능키 줄을 펼쳐 문서 **위에 덮는다**(문서 크기는 그대로).
-/// 크기: 탭 글자 19pt, 기능키 86×76(아이콘 30, 이름 15pt). 펼쳤을 때 높이 128pt(종전 184pt).
+/// 2026-12-27(Rob): 접힌 줄은 docx4tvOS 의 도구 막대와 같은 틀 — 높이 66pt, 왼쪽에 문서 이름(점 = 고침), 오른쪽에 탭.
+/// 크기: 탭 글자 20pt, 기능키 86×76(아이콘 30, 이름 15pt). 펼쳤을 때 높이 154pt.
 public final class RibbonBarView: UIView {
-    public static let collapsedHeight: CGFloat = 40
-    public static let expandedHeight: CGFloat = 128
+    public static let collapsedHeight: CGFloat = 66
+    public static let expandedHeight: CGFloat = 154
 
     public var onAction: ((RibbonActionItem) -> Void)?
     /// 탭을 눌렀다(마우스로 접힌 탭 줄을 누르면 펼치기용).
@@ -21,6 +22,8 @@ public final class RibbonBarView: UIView {
     private let actionScroll = UIScrollView()
     private let actionStack = UIStackView()
     private let divider = UIView()
+    private let dot = UIView()
+    private let nameLabel = UILabel()
 
     private var tabButtons: [RibbonTab: RibbonTabButton] = [:]
     private var actionButtons: [RibbonActionButton] = []
@@ -42,12 +45,24 @@ public final class RibbonBarView: UIView {
     private func build() {
         backgroundColor = RibbonColors.panelBg
 
+        dot.backgroundColor = HomeStyle.accent
+        dot.layer.cornerRadius = 6
+        nameLabel.font = .systemFont(ofSize: 24, weight: .bold)
+        nameLabel.textColor = HomeStyle.text
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for v in [dot, nameLabel] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+
         tabScroll.showsHorizontalScrollIndicator = false
+        tabScroll.clipsToBounds = false         // 포커스로 커진 탭이 잘리지 않게
         tabScroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(tabScroll)
 
         tabStack.axis = .horizontal
-        tabStack.spacing = 6
+        tabStack.spacing = 4
         tabStack.alignment = .center
         tabStack.translatesAutoresizingMaskIntoConstraints = false
         tabScroll.addSubview(tabStack)
@@ -73,17 +88,29 @@ public final class RibbonBarView: UIView {
         actionStack.translatesAutoresizingMaskIntoConstraints = false
         actionScroll.addSubview(actionStack)
 
+        // 탭 줄은 제 폭만큼 오른쪽에 붙고, 남는 왼쪽을 이름이 쓴다.
+        let fit = tabScroll.widthAnchor.constraint(equalTo: tabStack.widthAnchor)
+        fit.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            tabScroll.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            tabScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
-            tabScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
-            tabScroll.heightAnchor.constraint(equalToConstant: 36),
+            dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 40),
+            dot.centerYAnchor.constraint(equalTo: tabScroll.centerYAnchor),
+            dot.widthAnchor.constraint(equalToConstant: 12),
+            dot.heightAnchor.constraint(equalToConstant: 12),
+            nameLabel.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 14),
+            nameLabel.centerYAnchor.constraint(equalTo: tabScroll.centerYAnchor),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: tabScroll.leadingAnchor, constant: -20),
+            nameLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
+            fit,
+            tabScroll.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            tabScroll.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 300),
+            tabScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -36),
+            tabScroll.heightAnchor.constraint(equalToConstant: 50),
             tabStack.topAnchor.constraint(equalTo: tabScroll.topAnchor),
             tabStack.bottomAnchor.constraint(equalTo: tabScroll.bottomAnchor),
             tabStack.leadingAnchor.constraint(equalTo: tabScroll.leadingAnchor),
             tabStack.trailingAnchor.constraint(equalTo: tabScroll.trailingAnchor),
             tabStack.heightAnchor.constraint(equalTo: tabScroll.heightAnchor),
-            divider.topAnchor.constraint(equalTo: tabScroll.bottomAnchor, constant: 2),
+            divider.topAnchor.constraint(equalTo: tabScroll.bottomAnchor, constant: 7),
             divider.leadingAnchor.constraint(equalTo: leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: trailingAnchor),
             divider.heightAnchor.constraint(equalToConstant: 1),
@@ -114,7 +141,15 @@ public final class RibbonBarView: UIView {
         layer.shadowOpacity = expanded ? 0.5 : 0
         layer.shadowRadius = 12
         layer.shadowOffset = CGSize(width: 0, height: 6)
+        for button in tabButtons.values { button.isQuiet = !expanded }
         superview?.layoutIfNeeded()
+    }
+
+    /// 문서 이름과 고침 표시(점).
+    public func setDocument(name: String, dirty: Bool) {
+        nameLabel.text = name
+        nameLabel.accessibilityLabel = name + (dirty ? " 고침" : "")
+        dot.alpha = dirty ? 1 : 0.18
     }
 
     public func select(_ tab: RibbonTab) {
@@ -158,26 +193,32 @@ public final class RibbonBarView: UIView {
     @objc private func actionTapped(_ sender: RibbonActionButton) { onAction?(sender.item) }
 }
 
-final class RibbonTabButton: UIButton {
+/// 리본 탭 하나. 오피스 세 앱의 도구 단추와 같은 옷 — 포커스는 흰 판, 고른 탭은 강조색 판.
+final class RibbonTabButton: UIControl {
     let tab: RibbonTab
     var isTabSelected = false { didSet { restyle() } }
+    /// 접힌 줄(문서 모드)에서는 고른 탭을 옅게만 보인다.
+    var isQuiet = true { didSet { restyle() } }
+    private let label = UILabel()
 
     init(tab: RibbonTab) {
         self.tab = tab
         super.init(frame: .zero)
-        setTitle(tab.title, for: .normal)
-        titleLabel?.font = .systemFont(ofSize: 19, weight: .semibold)
-        configuration = {
-            var config = UIButton.Configuration.plain()
-            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var out = incoming
-                out.font = .systemFont(ofSize: 19, weight: .semibold)
-                return out
-            }
-            config.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14)
-            return config
-        }()
-        layer.cornerRadius = 8
+        label.text = tab.title
+        label.font = .systemFont(ofSize: 20, weight: .bold)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        layer.cornerRadius = 10
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 50),
+            widthAnchor.constraint(greaterThanOrEqualToConstant: 68),
+            label.centerXAnchor.constraint(equalTo: centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 18)
+        ])
+        isAccessibilityElement = true
+        accessibilityLabel = tab.title
+        accessibilityTraits = .button
         restyle()
     }
 
@@ -185,25 +226,30 @@ final class RibbonTabButton: UIButton {
         fatalError("init(coder:) 는 쓰지 않습니다")
     }
 
+    override var canBecomeFocused: Bool { isEnabled }
+
     override func didUpdateFocus(in context: UIFocusUpdateContext,
                                  with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         coordinator.addCoordinatedAnimations({ self.restyle() })
     }
 
-    private func restyle() {
-        if isFocused {
-            backgroundColor = RibbonColors.focusPlate
-            setTitleColor(RibbonColors.focusGlyph, for: .normal)
-            transform = CGAffineTransform(scaleX: 1.05, y: 1.05)
-        } else if isTabSelected {
-            backgroundColor = RibbonColors.toggleOnPlate
-            setTitleColor(.white, for: .normal)
-            transform = .identity
-        } else {
-            backgroundColor = .clear
-            setTitleColor(RibbonColors.glyphNormal, for: .normal)
-            transform = .identity
+    /// 리모컨 가운데 단추. (키보드·마우스는 FocusDriver 가 같은 동작을 부른다.)
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard presses.contains(where: { $0.type == .select }) else {
+            super.pressesEnded(presses, with: event)
+            return
         }
+        sendActions(for: .primaryActionTriggered)
+    }
+
+    private func restyle() {
+        // 문서 모드에서도 포커스는 탭 줄에 머문다. 조작 대상이 아니므로 흰 판으로 보이지 않게 한다.
+        let lit = isFocused && !isQuiet
+        let on = isTabSelected && !isQuiet
+        backgroundColor = lit ? RibbonColors.focusPlate : on ? RibbonColors.toggleOnPlate
+            : isTabSelected ? RibbonColors.quietPlate : .clear
+        label.textColor = lit || on ? RibbonColors.focusGlyph : RibbonColors.glyphNormal
+        transform = lit ? CGAffineTransform(scaleX: 1.05, y: 1.05) : .identity
     }
 }

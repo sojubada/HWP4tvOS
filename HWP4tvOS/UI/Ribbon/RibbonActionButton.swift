@@ -1,6 +1,7 @@
 import UIKit
 
-/// 아이콘 설계서 3절의 색·상태를 그대로 쓴다. 강조색은 `#2F6FED` 하나뿐이다.
+/// 아이콘 설계서 3절의 색·상태. 강조색은 첫 화면과 같은 하늘색(HomeStyle.accent) — 오피스 세 앱처럼 켜짐·고른 탭은
+/// 강조색 판에 어두운 글자, 포커스는 흰 판이다(2026-12-27).
 public enum RibbonColors {
     public static let panelBg       = UIColor(red: 0x14/255, green: 0x14/255, blue: 0x18/255, alpha: 1)
     public static let glyphNormal   = UIColor(red: 0xE6/255, green: 0xE6/255, blue: 0xEB/255, alpha: 1)
@@ -8,7 +9,9 @@ public enum RibbonColors {
     public static let focusPlate    = UIColor.white
     public static let focusGlyph    = UIColor(red: 0x14/255, green: 0x14/255, blue: 0x18/255, alpha: 1)
     public static let hoverPlate    = UIColor(red: 0x2A/255, green: 0x2A/255, blue: 0x32/255, alpha: 1)
-    public static let toggleOnPlate = UIColor(red: 0x2F/255, green: 0x6F/255, blue: 0xED/255, alpha: 1)
+    public static let toggleOnPlate = HomeStyle.accent
+    /// 접힌 탭 줄에서 고른 탭.
+    public static let quietPlate    = UIColor(red: 0x2B/255, green: 0x2B/255, blue: 0x33/255, alpha: 1)
     public static let danger        = UIColor(red: 0xFF/255, green: 0x5B/255, blue: 0x5B/255, alpha: 1)
 }
 
@@ -113,7 +116,7 @@ public final class RibbonActionButton: UIControl {
         if isToggledOn, item.isToggle {
             // 토글 켜짐은 **모양을 바꾸지 않고 판 색으로만** 나타낸다(규격서 3절).
             plate.backgroundColor = RibbonColors.toggleOnPlate
-            iconView.tintColor = .white
+            iconView.tintColor = RibbonColors.focusGlyph
             label.textColor = .white
         } else if isMouseHovered {
             plate.backgroundColor = RibbonColors.hoverPlate
