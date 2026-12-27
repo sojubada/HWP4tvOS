@@ -5,6 +5,8 @@ import UIKit
 protocol PointerContentTarget: AnyObject {
     /// 창 좌표 point 가 이 화면이 직접 받는 영역인가.
     func pointerContentContains(_ windowPoint: CGPoint) -> Bool
+    /// 휠을 이 화면이 직접 받는 영역인가(기본은 누르는 영역과 같다).
+    func pointerWheelContains(_ windowPoint: CGPoint) -> Bool
     func pointerDown(at windowPoint: CGPoint)
     func pointerDrag(to windowPoint: CGPoint)
     func pointerUp(at windowPoint: CGPoint)
@@ -13,10 +15,17 @@ protocol PointerContentTarget: AnyObject {
     func pointerSecondary(at windowPoint: CGPoint) -> Bool
     /// 내용 영역 **밖**(리본 등)의 오른쪽 클릭을 왼쪽 클릭과 같게 볼까. 기본 false(= 뒤로).
     var pointerSecondaryOutsideClicks: Bool { get }
+    /// 리모컨 포인터로 화면 끝을 밀 때 휠 한 칸으로 칠 거리.
+    var pointerPushStep: CGFloat { get }
+    /// 리모컨 포인터로 왼쪽·오른쪽 끝을 밀 때(양수 = 오른쪽을 더 보기).
+    func pointerPan(_ dx: CGFloat)
 }
 
 extension PointerContentTarget {
+    func pointerWheelContains(_ windowPoint: CGPoint) -> Bool { pointerContentContains(windowPoint) }
     var pointerSecondaryOutsideClicks: Bool { false }
+    var pointerPushStep: CGFloat { 110 }
+    func pointerPan(_ dx: CGFloat) {}
 }
 
 /// 앱 전체 마우스. 커서를 그리고, 이동·버튼·휠을 화면(또는 포커스 엔진)에 나눠 준다.
@@ -41,7 +50,7 @@ final class PointerController {
         return v
     }()
 
-    private var position = CGPoint(x: 960, y: 540)
+    private(set) var position = CGPoint(x: 960, y: 540)
     private var positioned = false
     private var buttons: X1Buttons = []
     /// 왼쪽을 누른 순간 내용 영역이었으면 그 화면. 뗄 때까지 끌기를 그 화면에 보낸다.
@@ -59,7 +68,7 @@ final class PointerController {
         x1.onWheel = { [weak self] n in self?.wheel(n) }
         x1.onAvailable = { [weak self] ok in
             guard let self else { return }
-            self.cursorView.isHidden = !ok
+            self.cursorView.isHidden = !ok && !RemotePointer.shared.active
             if !ok {
                 // 누른 채 끊기면 끌기가 풀리지 않고, 다음 연결의 첫 누름이 무시된다 — 여기서 정리한다.
                 self.endDrag(reason: "disconnect")
@@ -68,6 +77,65 @@ final class PointerController {
             DiagLog.info(.input, "pointer", detail: "available=\(ok ? 1 : 0)")
         }
         x1.start()
+    }
+
+    // MARK: 리모컨 포인터(RemotePointer) — 마우스와 같은 문으로 넣는다
+
+    /// 포인터가 닿아 있는 화면 끝.
+    var touchingEdges: UIRectEdge {
+        guard let b = FocusDriver.shared.keyWindow?.bounds else { return [] }
+        var e: UIRectEdge = []
+        if position.y <= 1 { e.insert(.top) }
+        if position.y >= b.maxY - 3 { e.insert(.bottom) }
+        if position.x <= 1 { e.insert(.left) }
+        if position.x >= b.maxX - 3 { e.insert(.right) }
+        return e
+    }
+
+    /// 포인터가 화면이 직접 받는 내용(문서) 위에 있는가.
+    var overContent: Bool { (FocusDriver.shared.topController as? PointerContentTarget)?.pointerContentContains(position) ?? false }
+
+    /// 눈이 가 있는 곳에서 나타난다: 단추·줄에 포커스가 있으면 그 위, 문서처럼 큰 것이면 마지막 자리.
+    func remoteShow() {
+        guard let window = FocusDriver.shared.keyWindow else { return }
+        lastRequested = nil
+        if let f = FocusDriver.shared.focusedView, f.window === window {
+            let r = FocusDriver.shared.visibleFrame(of: f, in: window)
+            if !r.isNull, r.width * r.height < window.bounds.width * window.bounds.height * 0.4 {
+                position = CGPoint(x: r.midX, y: r.midY)
+                positioned = true
+            }
+        }
+        if !positioned { position = CGPoint(x: window.bounds.midX, y: window.bounds.midY); positioned = true }
+        drawCursor(in: window)
+    }
+
+    func remoteHide() { cursorView.isHidden = !X1MouseController.shared.isConnected }
+    func remoteButtons(_ b: X1Buttons) { buttonsChanged(b) }
+
+    /// 움직이고, 화면 끝에 막혀 못 간 만큼을 돌려준다.
+    func remoteMove(by d: CGPoint) -> CGPoint {
+        let from = position
+        move(by: d)
+        return CGPoint(x: from.x + d.x - position.x, y: from.y + d.y - position.y)
+    }
+
+    /// 화면 끝을 민 만큼 넘기고, 한 칸이 안 되어 남은 것을 돌려준다.
+    func remotePush(_ p: CGPoint) -> CGPoint {
+        guard p != .zero, !FocusDriver.shared.isTransitioning, let controller = FocusDriver.shared.topController else { return p }
+        let content = controller as? PointerContentTarget
+        if p.x != 0 { content?.pointerPan(p.x) }
+        let step = content?.pointerPushStep ?? 110, n = Int(p.y / step)
+        guard n != 0 else { return CGPoint(x: 0, y: p.y) }
+        if let content {
+            // 끝에는 막대·상태줄이 있다. 안쪽으로 들어가며 처음 만나는 내용에 준다.
+            let inward: CGFloat = p.y > 0 ? -20 : 20
+            for k in 0..<20 {
+                let at = CGPoint(x: position.x, y: position.y + inward * CGFloat(k))
+                if content.pointerWheelContains(at) { content.pointerWheel(-n, at: at); break }
+            }
+        } else { wheel(-n) }
+        return CGPoint(x: 0, y: p.y - CGFloat(n) * step)
     }
 
     // MARK: 이동

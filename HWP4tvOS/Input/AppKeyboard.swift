@@ -151,17 +151,20 @@ enum AppKeyboard {
 /// GCKeyboard 경로가 켜져 있어도 같은 키가 UIPress 로 한 번 더 온다. 그대로 두면
 /// 글자가 두 번 들어가고, Return 이 select 누름으로도 와서 포커스된 단추가 한 번 더 눌린다
 /// (TV-safari hardware-keyboard-input.md 4.1절에서 확인된 문제). 그래서 키보드 누름(press.key != nil)은
-/// 모두 KeyRouter 로 보내고 UIKit 에는 넘기지 않는다. 리모컨 누름(press.key == nil)은 손대지 않는다.
+/// 모두 KeyRouter 로 보내고 UIKit 에는 넘기지 않는다. 리모컨 누름(press.key == nil)은
+/// 포인터가 보일 때(RemotePointer)와 문서 화면이 받겠다고 할 때(RemotePressTarget)만 가로챈다.
 final class AppApplication: UIApplication {
     /// began 을 가로챈 리모컨 누름. ended·cancelled 도 같이 삼켜야 포커스된 단추가 뗌으로 눌리지 않는다.
     private var interceptedRemote: Set<ObjectIdentifier> = []
 
     override func sendEvent(_ event: UIEvent) {
         guard let pressesEvent = event as? UIPressesEvent else {
+            if event.type == .touches, RemotePointer.shared.handleTouches(event) { return }
             super.sendEvent(event)
             return
         }
         let presses = pressesEvent.allPresses
+        if RemotePointer.shared.handlePresses(presses) { return }
         if interceptRemote(presses) { return }
         let keyPresses = presses.filter { $0.key != nil }
         // 글 입력 칸이 열려 있으면 키보드 누름은 시스템 키보드 화면의 몫이다.

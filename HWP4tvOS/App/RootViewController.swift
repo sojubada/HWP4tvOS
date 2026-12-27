@@ -107,7 +107,7 @@ final class RootViewController: UIViewController {
         }
         section("설정")
         row("ic.tl.keyboard", "키보드 맞추기", KeyboardProfileStore.shared.profile?.summary ?? "아직 안 함") { [weak self] in self?.push(KeyboardSetupViewController()) }
-        row("ic.ap.mouse", "마우스", X1MouseController.shared.stateText) { [weak self] in self?.showMouseSettings() }
+        row("ic.ap.mouse", "마우스·리모컨 포인터", "리모컨 \(RemotePointer.shared.enabled ? "켬" : "끔") · 마우스 \(X1MouseController.shared.stateText)") { [weak self] in self?.showMouseSettings() }
         row("ic.ap.help", "단축키와 도움말") { [weak self] in self?.present(ShortcutHelpViewController(), animated: true) }
         row("ic.ap.diag", "진단") { [weak self] in self?.push(DiagScreenViewController()) }
         row("ic.ap.probe", "입력 탐침", "키보드·리모컨 누름 보기") { [weak self] in self?.push(KeyProbeViewController()) }
@@ -200,11 +200,20 @@ final class RootViewController: UIViewController {
 
     private func showMouseSettings() {
         let m = X1MouseController.shared
-        let ac = UIAlertController(title: "마우스",
-                                   message: "상태 \(m.stateText)\n속도 \(m.speed)\nGCMouse \(GCMouseProbe.shared.summary)",
+        let r = RemotePointer.shared
+        let ac = UIAlertController(title: "마우스·리모컨 포인터",
+                                   message: "리모컨: \(r.summary)\n터치판을 쓸면 포인터가 나옵니다. 가운데 단추 = 누르기, 길게 = 메뉴, 누른 채 쓸기 = 끌기.\n마우스(중계기): \(m.stateText) · 속도 \(m.speed)\nGCMouse \(GCMouseProbe.shared.summary)",
                                    preferredStyle: .alert)
-        ac.addAction(UIAlertAction(title: "속도 +0.1", style: .default) { _ in m.speed = m.speed + 0.1 })
-        ac.addAction(UIAlertAction(title: "속도 -0.1", style: .default) { _ in m.speed = m.speed - 0.1 })
+        func add(_ title: String, _ run: @escaping () -> Void) {
+            ac.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in run(); self?.rebuild(); self?.showMouseSettings() })
+        }
+        add(r.enabled ? "리모컨 포인터 끄기" : "리모컨 포인터 켜기") { r.enabled.toggle() }
+        if r.enabled {
+            add("리모컨 포인터 빠르게") { r.speed += 0.2 }
+            add("리모컨 포인터 느리게") { r.speed -= 0.2 }
+        }
+        add("마우스 빠르게") { m.speed += 0.1 }
+        add("마우스 느리게") { m.speed -= 0.1 }
         ac.addAction(UIAlertAction(title: "닫기", style: .cancel))
         present(ac, animated: true)
     }

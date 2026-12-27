@@ -1787,6 +1787,8 @@ extension DocumentViewerViewController: PointerContentTarget {
         return true
     }
 
+    func pointerPan(_ dx: CGFloat) { canvas.scrollBy(dx: dx, dy: 0) }
+
     /// 리본 위 오른쪽 클릭 = 왼쪽 클릭(Rob 2026-12-11).
     var pointerSecondaryOutsideClicks: Bool { true }
 }
