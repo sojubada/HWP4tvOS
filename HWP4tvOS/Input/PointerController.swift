@@ -56,6 +56,9 @@ final class PointerController {
     /// 왼쪽을 누른 순간 내용 영역이었으면 그 화면. 뗄 때까지 끌기를 그 화면에 보낸다.
     private weak var dragTarget: PointerContentTarget?
     private weak var lastRequested: UIView?
+    /// 마지막으로 움직였을 때 포인터 밑에 있던 것과 그 자리.
+    private weak var hovered: UIView?
+    private var hoveredAt = CGPoint.zero
 
     private var moves = 0, contentClicks = 0, focusClicks = 0, dropped = 0
 
@@ -193,6 +196,8 @@ final class PointerController {
     private func focusUnderPointer(in controller: UIViewController) {
         guard let target = FocusDriver.shared.focusableView(at: position, in: controller) else { return }
         let focused = FocusDriver.shared.focusedView
+        hovered = target
+        hoveredAt = position
         guard target !== focused, target !== lastRequested else { return }
         lastRequested = target
         FocusDriver.shared.requestFocus(on: target, in: controller)
@@ -250,12 +255,23 @@ final class PointerController {
         }
     }
 
+    /// 포인터가 밝힌 항목이 목록이 밀리며 포인터 밑에서 빠져나갔는가. 긴 메뉴의 맨 아래에 반쯤 보이는 항목에 올리면
+    /// 메뉴가 저절로 올라가, 밝은 것은 그 항목인데 포인터 밑은 비거나 다른 항목이 된다. 보이는 대로 밝은 것을 누른다.
+    private func hoveredStillMeant(in controller: UIViewController) -> Bool {
+        guard let v = hovered, let window = v.window, FocusDriver.shared.focusedView === v else { return false }
+        if hoveredAt == position { return true }
+        guard FocusDriver.shared.focusableView(at: position, in: controller) == nil else { return false }
+        let f = FocusDriver.shared.visibleFrame(of: v, in: window)
+        return !f.isNull && f.insetBy(dx: 0, dy: -40).contains(position)
+    }
+
     /// 포인터 아래 것을 포커스로 확정하고 실행한다. 포커스가 거기로 **옮겨졌을 때만** 실행한다 —
     /// 옮기기가 거부됐는데 실행하면 전에 포커스돼 있던 다른 단추가 눌린다.
     private func clickUnderPointer(in controller: UIViewController) {
         focusClicks += 1
         lastRequested = nil
         let driver = FocusDriver.shared
+        if hoveredStillMeant(in: controller) { driver.activateFocused(); return }
         guard let t = driver.focusableView(at: position, in: controller) else {
             DiagLog.info(.input, "pointer click", detail: "nothing under pointer in=\(type(of: controller))")
             return
