@@ -165,10 +165,11 @@ extension DocumentViewerViewController {
     // MARK: 문단 모양
 
     /// 읽은 문단 값은 화면 픽셀이다 — 파일 단위(1/200pt)로 바꿔 담는다.
+    /// 문단 위·아래 간격만은 엔진이 두 배로 돌려준다(2026-12-29 시뮬레이터: 5pt 를 주면 13.3px). 여백과 같은 셈이면 5pt 가 10pt 로 보인다.
     static func paraValues(_ raw: JSONValue) -> [String: Any] {
         var v = raw.object
         for key in ["marginLeft", "marginRight", "indent", "spacingBefore", "spacingAfter"] {
-            v[key] = Int(((raw[key].number ?? 0) * 150).rounded())
+            v[key] = Int(((raw[key].number ?? 0) * (key.hasPrefix("spacing") ? 75 : 150)).rounded())
         }
         if (raw["lineSpacingType"].string ?? "Percent") != "Percent" { v["lineSpacing"] = Int(((raw["lineSpacing"].number ?? 0) * 150).rounded()) }
         else { v["lineSpacing"] = Int((raw["lineSpacing"].number ?? 160).rounded()) }
