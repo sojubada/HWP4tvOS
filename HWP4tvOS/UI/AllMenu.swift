@@ -5,8 +5,11 @@ struct Command {
     var on = false
     var enabled = true
     var hint = ""
+    /// 메뉴 막대에서 이 이름의 하위 메뉴(▸)로 묶는다.
+    var sub = ""
     let run: () -> Void
     init(_ title: String, on: Bool = false, enabled: Bool = true, hint: String = "", _ run: @escaping () -> Void) { self.title = title; self.on = on; self.enabled = enabled; self.hint = hint; self.run = run }
+    func under(_ n: String) -> Command { var c = self; c.sub = n; return c }
 }
 struct CommandGroup { let title: String, icon: String; let items: [Command] }
 
@@ -113,8 +116,8 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
         cells.forEach { $0.removeFromSuperview() }; cells = []
         drop.isHidden = i == nil; before.isEnabled = i != nil; after.isEnabled = i != nil
         guard let i else { return }
-        let g = groups[i], top = bar.frame.maxY + 4, h = min(46, ((view.bounds.height - top - 8 - 14) / CGFloat(g.items.count)).rounded(.down))
-        cells = g.items.map { c in Cell(c, size: min(24, h * 0.56)) { [weak self] in self?.pick(c) } }
+        let g = groups[i], rows = folded(g, i), top = bar.frame.maxY + 4, h = min(46, ((view.bounds.height - top - 8 - 14) / CGFloat(rows.count)).rounded(.down))
+        cells = rows.map { c in Cell(c, size: min(24, h * 0.56)) { [weak self] in self?.pick(c) } }
         let w = min(760, max(260, cells.map(\.need).max() ?? 0)), at = bar.convert(names[i].frame, to: view).minX
         drop.frame = CGRect(x: min(at, view.bounds.width - w - 20), y: top, width: w + 12, height: h * CGFloat(cells.count) + 14)
         for (k, c) in cells.enumerated() { c.frame = CGRect(x: 6, y: 7 + h * CGFloat(k), width: w, height: h); drop.addSubview(c) }
@@ -122,6 +125,21 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
         sides[0].constant = drop.frame.minX - 4; sides[1].constant = drop.frame.maxX + 4
         before.preferredFocusEnvironments = [names[(i - 1 + names.count) % names.count]]; after.preferredFocusEnvironments = [names[(i + 1) % names.count]]
         DiagLog.info(.ui, "menu", detail: "name=\(g.title) items=\(cells.count) row=\(Int(h)) at=\(Int(drop.frame.minX)),\(Int(drop.frame.minY)) size=\(Int(drop.frame.width))x\(Int(drop.frame.height))")
+    }
+    /// 같은 이름의 하위 메뉴에 드는 것들을 ▸ 한 줄로 접는다. 고르면 막대 이름 아래, 같은 자리에 작은 메뉴로 뜬다.
+    private func folded(_ g: CommandGroup, _ i: Int) -> [Command] {
+        var out: [Command] = [], seen: Set<String> = []
+        for c in g.items {
+            if c.sub.isEmpty { out.append(c); continue }
+            guard seen.insert(c.sub).inserted else { continue }
+            let inside = g.items.filter { $0.sub == c.sub }, under = bar.convert(names[i].frame, to: nil)
+            weak var host = presentingViewController
+            out.append(Command(c.sub, enabled: inside.contains(where: \.enabled), hint: "▸") {
+                PopPlace.remember(.below(under))
+                host?.popMenu(c.sub, nil, inside.map { x in MenuItem(x.title, hint: String(x.hint.prefix(24)), enabled: x.enabled, on: x.on, x.run) })
+            })
+        }
+        return out
     }
     private func enter() { if let c = cells.first(where: \.isEnabled) { FocusDriver.shared.settle(on: { [weak c] in c }, in: self) } }
     private func pick(_ c: Command) {
