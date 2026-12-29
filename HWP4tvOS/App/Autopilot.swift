@@ -45,7 +45,10 @@ enum Autopilot {
         case "click" where nums.count >= 2: click(CGPoint(x: nums[0], y: nums[1]), .left); go(0.6)
         case "rclick" where nums.count >= 2: click(CGPoint(x: nums[0], y: nums[1]), .right); go(0.6)
         case "run-table" where nums.count == 2: viewer?.editor?.table("create", rows: UInt16(nums[0]), cols: UInt16(nums[1])); check(s, go, "table") { a in (a["rows"].int == Int(nums[0]), "\(a["rows"].int ?? 0)줄") }
-case "cell": let (k, w) = pair(arg); check(s, go, "table") { a in (show(a["cell"][k]) == w, JSONValue.text(a["cell"].object)) }
+        case "cells":      // cells 개수 — 표 전체를 골라 칸 자리를 센다(합친 칸은 하나)
+            viewer?.editor?.selectWholeTable()
+            after(0.6) { check(s, go, "cellRects") { a in (a.array.count == Int(arg), "\(a.array.count)칸") } }
+        case "cell": let (k, w) = pair(arg); check(s, go, "table") { a in (show(a["cell"][k]) == w, JSONValue.text(a["cell"].object)) }
         // robj — 고르지 않은 채 이 쪽 첫 개체의 한가운데에서 오른쪽 단추.
         case "robj":
             poll({ viewer?.fx.objects.isEmpty == false }) { _ in
@@ -154,7 +157,7 @@ case "cell": let (k, w) = pair(arg); check(s, go, "table") { a in (show(a["cell"
             guard let e = viewer?.editor else { note(false, s + " — 편집기 없음"); return go(0.1) }
             e.ask(query, args) { a in
                 let r = a.map(test) ?? (false, "대답 없음")
-                if r.0 { note(true, s); go(0.1) } else if left > 0 { after(0.4) { look(left - 1) } } else { note(false, s + " — 실제 " + r.1.prefix(400)); go(0.1) }
+                if r.0 { note(true, s); go(0.1) } else if left > 0 { after(0.4) { look(left - 1) } } else { note(false, s + " — 실제 " + r.1.prefix(1600)); go(0.1) }
             }
         }
         look(8)

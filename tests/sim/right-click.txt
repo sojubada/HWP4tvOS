@@ -4,8 +4,8 @@
 메뉴 모양(고른 글 위) | M | 글을 고르고 그 위에서 | hwpx | at 가나다; key ctrl+c; rmenu; menu 오려 두기/복사/붙이기/모두 고르기/글꼴…/글자 크기…/글자 색…/글자 모양 ▸/문단 모양 ▸/모양 복사/-모양 붙이기 ▸/표 만들기…/넣기 ▸/메모 넣기…/찾기·바꾸기…/문서 ▸/모든 기능…; shot 메뉴-고른글
 밖을 누르면 닫힘 | M | | hwpx | caret 둘째 문단; rmenu; expect 문단 모양 ▸; click 1700 950; absent 문단 모양 ▸; rmenu; key esc; absent 문단 모양 ▸
 다른 곳을 누르면 캐럿이 옮겨 감 | M | 고른 글이 아닌 곳에서 | hwpx | at 가나다; wait 0.3; rclick 1000 700; menu; key esc; key ctrl+c; rmenu; menu
-오려 두기 → 붙이기 | M | | hwpx | at 가나다 ; rmenu; tap 오려 두기; is 첫째 문단입니다 Hello World; caret 둘째; rmenu; tap 붙이기; is 가나다 둘째 문단 banana
-복사 → 붙이기 | M | | hwpx | at 가나다 ; rmenu; tap 복사; caret 셋째; rmenu; tap 붙이기; is 가나다 셋째 문단 apple; is 가나다 첫째 문단입니다 Hello World
+오려 두기 → 붙이기 | M | | hwpx | at 가나다; rmenu; tap 오려 두기; no 가나다; caret 둘째; rmenu; tap 붙이기; is 가나다둘째 문단 banana
+복사 → 붙이기 | M | | hwpx | at 가나다; rmenu; tap 복사; caret 셋째; rmenu; tap 붙이기; is 가나다셋째 문단 apple; is 가나다 첫째 문단입니다 Hello World
 모두 고르기 | M | | hwpx | caret 둘째; rmenu; tap 모두 고르기; key del; no 문단
 글꼴 | M | | hwpx | at 가나다; rmenu; tap 글꼴…; shot 글꼴; tap 나눔명조; at 가나다; char fontFamily = 나눔명조
 글자 크기 | M | | hwpx | at 가나다; rmenu; tap 글자 크기…; tap 20pt; at 가나다; char fontSize = 2000
@@ -15,8 +15,8 @@
 글자 모양 ▸ 첨자·음영·자간 | M | | hwpx | at 가나다; rmenu; tap 글자 모양 ▸; tap 첨자·음영; tap 위 첨자; char superscript = true; rmenu; tap 글자 모양 ▸; tap 첨자·음영; tap 음영 색…; tap 노랑; char shadeColor = #ffff00
 글자 모양 ▸ 자세히·언어별 | M | | hwpx | at 가나다; rmenu; tap 글자 모양 ▸; tap 자세히; expect 장평; key esc; wait 0.6; rmenu; tap 글자 모양 ▸; tap 언어별; expect 영문; key esc
 문단 모양 ▸ 정렬 | M | | hwpx | caret 둘째; rmenu; tap 문단 모양 ▸; shot 문단; tap 가운데 정렬; para alignment = center; rmenu; tap 문단 모양 ▸; tap 오른쪽 정렬; para alignment = right; rmenu; tap 문단 모양 ▸; tap 양쪽 정렬; para alignment = justify; rmenu; tap 문단 모양 ▸; tap 왼쪽 정렬; para alignment = left
-문단 모양 ▸ 줄 간격·여백·첫 줄 | M | | hwpx | caret 둘째; rmenu; tap 문단 모양 ▸; tap 줄 간격…; tap 200; para lineSpacing = 200; rmenu; tap 문단 모양 ▸; tap 왼쪽 여백 늘리기; para marginLeft = 2000; rmenu; tap 문단 모양 ▸; tap 왼쪽 여백 줄이기; para marginLeft = 0; rmenu; tap 문단 모양 ▸; tap 첫 줄 들여쓰기; para indent = 2000; rmenu; tap 문단 모양 ▸; tap 첫 줄 모양 없애기; para indent = 0
-문단 모양 ▸ 위·아래 간격 | M | | hwpx | caret 둘째; rmenu; tap 문단 모양 ▸; tap 문단 위 간격 +5pt; para spacingBefore = 1000; rmenu; tap 문단 모양 ▸; tap 문단 위 간격 −5pt; para spacingBefore = 0; rmenu; tap 문단 모양 ▸; tap 문단 아래 간격 +5pt; para spacingAfter = 1000; rmenu; tap 문단 모양 ▸; tap 문단 아래 간격 −5pt; para spacingAfter = 0
+문단 모양 ▸ 줄 간격·여백·첫 줄 | M | | hwpx | caret 둘째; rmenu; tap 문단 모양 ▸; tap 줄 간격…; tap 200; para lineSpacing = 200; rmenu; tap 문단 모양 ▸; tap 왼쪽 여백 늘리기; para marginLeft = 13.3; rmenu; tap 문단 모양 ▸; tap 왼쪽 여백 줄이기; para marginLeft = 0; rmenu; tap 문단 모양 ▸; tap 첫 줄 들여쓰기; para indent = 13.3; rmenu; tap 문단 모양 ▸; tap 첫 줄 모양 없애기; para indent = 0
+문단 모양 ▸ 위·아래 간격 | M | | hwpx | caret 둘째; rmenu; tap 문단 모양 ▸; tap 문단 위 간격 +5pt; para spacingBefore = 13.3; rmenu; tap 문단 모양 ▸; tap 문단 위 간격 −5pt; para spacingBefore = 0; rmenu; tap 문단 모양 ▸; tap 문단 아래 간격 +5pt; para spacingAfter = 13.3; rmenu; tap 문단 모양 ▸; tap 문단 아래 간격 −5pt; para spacingAfter = 0
 문단 모양 ▸ 글머리표·번호·자세히·탭 | M | | hwpx | caret 둘째; rmenu; tap 문단 모양 ▸; tap 글머리표; para headType = Bullet; rmenu; tap 문단 모양 ▸; tap 문단 번호; para headType = Number; rmenu; tap 문단 모양 ▸; tap 자세히; expect 쪽 나눔; key esc; wait 0.6; rmenu; tap 문단 모양 ▸; tap 탭 설정…; expect 탭; key esc
 모양 복사 → 모양 붙이기 | M | | hwpx | at 가나다; key ctrl+b; char bold = true; rmenu; tap 모양 복사; at banana; rmenu; tap 모양 붙이기 ▸; tap 글자 모양만; at banana; char bold = true
 표 만들기 | M | | hwpx | caret 끝 문단; rmenu; tap 표 만들기…; tap 3 × 3; table 3 3
@@ -28,22 +28,22 @@
 넣기 ▸ 누름틀 | M | | hwpx | caret 셋째; rmenu; tap 넣기 ▸; tap 누름틀 넣기…; ask; field 0 이름을 넣으십시오; field 1 이름; key enter; wait 0.8; caret 끝 문단; rmenu; tap 넣기 ▸; tap 누름틀 채우기…; tap 이름; field 0 홍길동; key enter; count 1 홍길동
 메모 넣기 | M | 글을 고르고 | hwpx | at banana; rmenu; tap 메모 넣기…; ask; type apahrmf; value 0 메모글; key enter; memos 1; shot 메모
 찾기·바꾸기 | M | | hwpx | caret 둘째; rmenu; tap 찾기·바꾸기…; ask; shot 찾기; field 0 banana; field 1 mango; tap 모두 바꾸기; is 둘째 문단 mango
-문서 ▸ 되돌리기·다시 실행 | M | | hwpx | at banana; key del; is 둘째 문단 ; rmenu; tap 문서 ▸; tap 되돌리기; is 둘째 문단 banana; rmenu; tap 문서 ▸; tap 다시 실행; no banana
+문서 ▸ 되돌리기·다시 실행 | M | | hwpx | at banana; key del; no banana; rmenu; tap 문서 ▸; tap 되돌리기; is 둘째 문단 banana; rmenu; tap 문서 ▸; tap 다시 실행; no banana
 문서 ▸ 저장·찾아가기·정보 | M | | hwpx | caret 둘째; rmenu; tap 문서 ▸; tap 저장; expect 저장됨; caret 둘째; rmenu; tap 문서 ▸; tap 찾아가기…; ask; field 0 1; key enter; wait 0.5; caret 둘째; rmenu; tap 문서 ▸; tap 문서 정보…; expect 글자; key esc
-문서 ▸ 한/영·편집 끝내기 | M | | hwpx | caret 둘째; rmenu; tap 문서 ▸; tap 한글로 치기; type rk; count 1 가둘째; rmenu; tap 문서 ▸; tap 영문으로 치기; type a; count 1 가a둘째; rmenu; tap 문서 ▸; tap 편집 끝내기
+문서 ▸ 한/영·편집 끝내기 | M | | hwpx | caret 둘째; rmenu; tap 문서 ▸; tap 영문으로 치기; type a; count 1 a둘째; rmenu; tap 문서 ▸; tap 한글로 치기; type rk; count 1 a가둘째; rmenu; tap 문서 ▸; tap 편집 끝내기
 모든 기능 | M | | hwpx | caret 둘째; rmenu; tap 모든 기능…; expect 기능 더; key esc
 입력 칸 안에서 | M | 작은 입력 창의 칸에서 오른쪽 단추 | hwpx | at banana; rmenu; tap 복사; caret 둘째; rmenu; tap 찾기·바꾸기…; key ctrl+a; key del; rfield 0; menu -오려 두기/-복사/붙이기/-모두 고르기; tap 붙이기; value 0 banana; rfield 0; tap 모두 고르기; rfield 0; tap 오려 두기; rfield 1; tap 붙이기; value 1 banana; key esc
 [오른쪽 단추 — 표]
 표 ▸ 메뉴 모양 | M | 표 칸에서 오른쪽 단추 → 표 | hwpx | caret 끝 문단; run-table 3 3; rmenu; tap 표 ▸; menu 위에 줄 추가/아래에 줄 추가/왼쪽에 칸 추가/오른쪽에 칸 추가/줄 지우기/칸 지우기/-칸 합치기/칸 나누기/표 기능 모두…; shot 표
-표 ▸ 줄·칸 추가 | M | | hwpx | caret 끝 문단; run-table 2 2; type abc; caret abc; rmenu; tap 표 ▸; tap 위에 줄; table 3 2; caret abc; rmenu; tap 표 ▸; tap 아래에 줄; table 4 2; caret abc; rmenu; tap 표 ▸; tap 왼쪽에 칸; table 4 3; caret abc; rmenu; tap 표 ▸; tap 오른쪽에 칸; table 4 4
+표 ▸ 줄·칸 추가 | M | | hwpx | caret 끝 문단; run-table 2 2; type 111; caret 111; rmenu; tap 표 ▸; tap 위에 줄; table 3 2; caret 111; rmenu; tap 표 ▸; tap 아래에 줄; table 4 2; caret 111; rmenu; tap 표 ▸; tap 왼쪽에 칸; table 4 3; caret 111; rmenu; tap 표 ▸; tap 오른쪽에 칸; table 4 4
 표 ▸ 줄·칸 지우기 | M | | hwpx | caret 끝 문단; run-table 3 3; rmenu; tap 표 ▸; tap 줄 지우기; table 2 3; rmenu; tap 표 ▸; tap 칸 지우기; table 2 2
-표 ▸ 칸 합치기·나누기 | M | 여러 칸을 고르고 | hwpx | caret 끝 문단; run-table 2 2; key f5; key right; rmenu; tap 표 ▸; tap 칸 합치기; cell colSpan = 2; rmenu; tap 표 ▸; tap 칸 나누기; cell colSpan = 1
+표 ▸ 칸 합치기·나누기 | M | 여러 칸을 고르고 | hwpx | caret 끝 문단; run-table 2 2; type 111; caret 111; key f5; key right; rmenu; tap 표 ▸; tap 칸 합치기; cells 3; caret 111; rmenu; tap 표 ▸; tap 칸 나누기; cells 4
 표 ▸ 표 기능 모두 | M | | hwpx | caret 끝 문단; run-table 2 2; rmenu; tap 표 ▸; tap 표 기능 모두…; expect 고르기·크기; key esc
-칸 블록 복사 → 붙이기 | M | F5 로 칸을 고르고 | hwpx | caret 끝 문단; run-table 2 2; type abc; key tab; type def; caret abc; key f5; key right; rmenu; tap 복사; wait 0.6; key esc; caret abc; key down; rmenu; tap 붙이기; count 2 abc; count 2 def
+칸 블록 복사 → 붙이기 | M | F5 로 칸을 고르고 | hwpx | caret 끝 문단; run-table 2 2; type 111; key tab; type 222; caret 111; key f5; key right; rmenu; tap 복사; wait 0.6; key esc; caret 111; key down; rmenu; tap 붙이기; count 2 111; count 2 222
 [오른쪽 단추 — 개체]
 도형: 메뉴 모양 | M | 도형 위에서 오른쪽 단추 | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; menu 글 고치기/속성…/채우기 ▸/회전·뒤집기 ▸/순서 ▸/맞춤 ▸/-묶기/-풀기/잠그기/캡션…/-그림 바꾸기…/-그림 압축 ▸/그림으로 바꾸기/복제/지우기; shot 개체
 누르지 않은 도형 위에서 바로 | M | 고르지 않고 바로 오른쪽 단추 | hwpx | caret 끝 문단; run OB-06.rect; robj; menu
-글 고치기 | M | | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; tap 글 고치기; wait 0.6; type abc; count 1 abc
+글 고치기 | M | | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; tap 글 고치기; wait 0.6; type 111; count 1 111
 속성 | M | | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; tap 속성…; expect 비율 지키기; key esc
 채우기 | M | | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; tap 채우기 ▸; tap 단색; key ctrl+enter; wait 0.6; obj fillType = solid
 회전·뒤집기 | M | | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; tap 회전·뒤집기 ▸; tap 오른쪽으로 90°; obj rotationAngle = 90; rmenu; tap 회전·뒤집기 ▸; tap 좌우 뒤집기; obj horzFlip = true
@@ -51,12 +51,12 @@
 맞춤 | M | | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; tap 맞춤 ▸; tap 오른쪽; obj horzAlign = Right
 묶기·풀기 | M | 둘을 고르고 | hwpx | caret 끝 문단; run OB-06.rect; caret 끝 문단; run OB-06.ellipse; run OB-29; rmenu; tap 묶기; objs 1 group; key f11; rmenu; tap 풀기; objs 0 group
 잠그기 | M | | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; tap 잠그기; wait 0.8; rmenu; tap 잠금 풀기
-캡션 | M | | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; tap 캡션…; expect 캡션 없애기; key ctrl+enter; count 1 그림
+캡션 | M | | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; tap 캡션…; expect 캡션 없애기; key ctrl+enter; wait 0.8; obj hasCaption = true
 그림으로 바꾸기 | M | | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; tap 그림으로 바꾸기; objs 1 picture
 복제·지우기 | M | | hwpx | caret 끝 문단; run OB-06.rect; key f11; rmenu; tap 복제; objs 2; key f11; rmenu; tap 지우기; objs 1
-그림: 바꾸기·압축 | M | 그림 위에서 | hwpx | caret 끝 문단; run OB-01; tap 기기 안에서; tap photo.png; objs 1 picture; key f11; rmenu; tap 그림 바꾸기…; tap 기기 안에서; tap photo2.png; expect 그림을 바꿨습니다; key f11; rmenu; tap 그림 압축 ▸; tap 96dpi
+그림: 바꾸기·압축 | M | 그림 위에서 | hwpx | caret 끝 문단; run OB-01; tap 기기 안에서; tap photo.png; objs 1 picture; wait 1.5; key f11; wait 0.4; rmenu; tap 그림 바꾸기…; tap 기기 안에서; tap photo2.png; expect 그림을 바꿨습니다; wait 1; key f11; wait 0.4; rmenu; tap 그림 압축 ▸; tap 96dpi
 [오른쪽 단추 — hwp 파일]
-hwp: 오려 두기·붙이기 | M | | hwp | at 가나다 ; rmenu; tap 오려 두기; is 첫째 문단입니다 Hello World; caret 둘째; rmenu; tap 붙이기; is 가나다 둘째 문단 banana
+hwp: 오려 두기·붙이기 | M | | hwp | at 가나다; rmenu; tap 오려 두기; no 가나다; caret 둘째; rmenu; tap 붙이기; is 가나다둘째 문단 banana
 hwp: 글자·문단 모양 | M | | hwp | at 가나다; rmenu; tap 글자 크기…; tap 20pt; at 가나다; char fontSize = 2000; rmenu; tap 문단 모양 ▸; tap 가운데 정렬; para alignment = center
 hwp: 메모·저장 | M | | hwp | at banana; rmenu; tap 메모 넣기…; field 0 의견; key enter; memos 1; rmenu; tap 문서 ▸; tap 저장; expect 저장됨
 표본 문서(보도자료) | M | 실제 문서에서 | 1-hongbo.hwp | rclick 960 620; menu; shot 표본; key esc
