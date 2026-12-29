@@ -10,20 +10,40 @@ struct Command {
 }
 struct CommandGroup { let title: String, icon: String; let items: [Command] }
 
-/// 모든 기능(F8) — 왼쪽 위에서 시작해 묶음마다 아래로 펼친 채 한꺼번에 보여 준다.
-/// 잘 쓰지 않는 기능을 훑어 찾는 곳이라 문서를 가려도 된다(Rob 2026-12-29). 고치는 중에 쓰는 것은 오른쪽 클릭 메뉴(PopMenu)의 몫이다.
+/// 모든 기능(F8) — 윈도우 메뉴 막대. 왼쪽 위에 묶음 이름만 한 줄로 나오고, 이름을 누르면 그 묶음만 아래로 내려온다(Rob 2026-12-29).
+/// 하나가 내려와 있을 때 옆 이름으로 가면 그쪽 것으로 바뀐다. 고치는 중에 쓰는 것은 오른쪽 클릭 메뉴(PopMenu)의 몫이다.
 final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
-    /// 기능 한 줄.
+    /// 막대의 이름 하나.
+    private final class Name: UIControl {
+        private let label = UILabel()
+        var opened = false { didSet { restyle() } }
+        init(_ t: String, _ press: @escaping () -> Void) {
+            super.init(frame: .zero)
+            label.text = t; label.font = PopStyle.font(25, .bold); label.textAlignment = .center; addSubview(label)
+            layer.cornerRadius = 7
+            isAccessibilityElement = true; accessibilityLabel = t; accessibilityTraits = .button
+            addAction(UIAction { _ in press() }, for: .primaryActionTriggered); restyle()
+        }
+        required init?(coder: NSCoder) { fatalError("쓰지 않음") }
+        var need: CGFloat { label.intrinsicContentSize.width.rounded(.up) + 36 }
+        override func layoutSubviews() { super.layoutSubviews(); label.frame = bounds }
+        override var canBecomeFocused: Bool { true }
+        override func didUpdateFocus(in c: UIFocusUpdateContext, with k: UIFocusAnimationCoordinator) { super.didUpdateFocus(in: c, with: k); restyle() }
+        override func pressesEnded(_ p: Set<UIPress>, with e: UIPressesEvent?) { if p.contains(where: { $0.type == .select }) { sendActions(for: .primaryActionTriggered) } else { super.pressesEnded(p, with: e) } }
+        private func restyle() {
+            backgroundColor = isFocused ? .white : opened ? PopStyle.accent.withAlphaComponent(0.32) : .clear
+            label.textColor = isFocused ? PopStyle.ink : PopStyle.text
+        }
+    }
+    /// 내려온 메뉴의 한 줄.
     private final class Cell: UIControl {
         let command: Command
         private let label = UILabel(), side = UILabel()
         init(_ c: Command, size: CGFloat, _ pick: @escaping () -> Void) {
             command = c; super.init(frame: .zero)
             layer.cornerRadius = 6
-            label.text = (c.on ? "✓ " : "") + c.title; label.font = PopStyle.font(size, .bold)
-            label.adjustsFontSizeToFitWidth = true; label.minimumScaleFactor = 0.72; label.lineBreakMode = .byTruncatingTail
-            // 단축키처럼 짧은 것만 옆에 둔다. 긴 설명은 이름을 밀어낸다.
-            side.text = c.enabled && c.hint.count <= 9 ? c.hint : ""; side.font = PopStyle.font(size * 0.68, .medium); side.textAlignment = .right
+            label.text = (c.on ? "✓ " : "") + c.title; label.font = PopStyle.font(size, .bold); label.lineBreakMode = .byTruncatingTail
+            side.text = String(c.hint.prefix(24)); side.font = PopStyle.font(size * 0.74, .medium); side.textAlignment = .right
             addSubview(label); addSubview(side)
             isEnabled = c.enabled; alpha = c.enabled ? 1 : 0.36
             isAccessibilityElement = true; accessibilityLabel = c.title; accessibilityTraits = c.enabled ? .button : [.button, .notEnabled]
@@ -31,13 +51,12 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
             restyle()
         }
         required init?(coder: NSCoder) { fatalError("쓰지 않음") }
+        var need: CGFloat { let s = side.intrinsicContentSize.width; return (label.intrinsicContentSize.width + 34 + ((side.text ?? "").isEmpty ? 0 : s + 34)).rounded(.up) }
         override func layoutSubviews() {
             super.layoutSubviews()
-            let full = label.intrinsicContentSize.width, room = bounds.width - 18, s = side.intrinsicContentSize.width
-            // 이름이 다 보이고 남을 때만 단축키를 그린다.
-            side.isHidden = (side.text ?? "").isEmpty || full + s + 12 > room
-            label.frame = CGRect(x: 10, y: 0, width: side.isHidden ? room : room - s - 8, height: bounds.height)
-            side.frame = CGRect(x: bounds.width - s - 8, y: 0, width: s, height: bounds.height)
+            let s = side.intrinsicContentSize.width
+            label.frame = CGRect(x: 16, y: 0, width: bounds.width - 32 - (s > 0 ? s + 16 : 0), height: bounds.height)
+            side.frame = CGRect(x: bounds.width - s - 16, y: 0, width: s, height: bounds.height)
         }
         override var canBecomeFocused: Bool { isEnabled }
         override func didUpdateFocus(in c: UIFocusUpdateContext, with k: UIFocusAnimationCoordinator) { super.didUpdateFocus(in: c, with: k); restyle() }
@@ -47,143 +66,121 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
             label.textColor = isFocused ? PopStyle.ink : PopStyle.text; side.textColor = isFocused ? PopStyle.ink.withAlphaComponent(0.7) : PopStyle.dim
         }
     }
-    private enum Row { case head(CommandGroup, again: Bool), item(Command) }
 
-    private let groups: [CommandGroup], box = UIView()
-    private var columns: [[Cell]] = [], picked = false
-    private static var last = ""
+    private let groups: [CommandGroup], bar = UIView(), drop = UIView()
+    private var names: [Name] = [], cells: [Cell] = [], open: Int?, picked = false
+    /// 리모컨으로 내려온 메뉴에서 옆으로 쓸면 옆 묶음의 이름으로 간다.
+    private let before = UIFocusGuide(), after = UIFocusGuide()
+    private var sides: [NSLayoutConstraint] = []
 
     init(_ g: [CommandGroup]) { groups = g.filter { !$0.items.isEmpty }; super.init(nibName: nil, bundle: nil); modalPresentationStyle = .overFullScreen }
     required init?(coder: NSCoder) { fatalError("쓰지 않음") }
 
-    /// 묶음을 쪼개지 않고 단에 차례로 담는다. 한 묶음이 n 줄을 넘으면 nil.
-    private func whole(_ n: Int) -> [[Row]]? {
-        var out: [[Row]] = [[]]
-        for g in groups {
-            let need = g.items.count + 1
-            if need > n { return nil }
-            if out[out.count - 1].count + need > n { out.append([]) }
-            out[out.count - 1] += [.head(g, again: false)] + g.items.map { Row.item($0) }
-        }
-        return out
-    }
-    /// 차례대로 담아 단이 모자라면, 작은 묶음을 자리가 남은 앞 단에 끼워 넣는다.
-    private func fitted(_ n: Int) -> [[Row]]? {
-        var out: [[Row]] = []
-        for g in groups {
-            let need = g.items.count + 1
-            if need > n { return nil }
-            let rows = [Row.head(g, again: false)] + g.items.map { Row.item($0) }
-            if let k = out.firstIndex(where: { $0.count + need <= n }) { out[k] += rows } else { out.append(rows) }
-        }
-        return out
-    }
-    /// 신문처럼 위에서 아래로, 다 차면 다음 단으로. 제목만 단 끝에 남지 않게 한다.
-    private func flow(_ n: Int) -> [[Row]] {
-        var out: [[Row]] = [[]]
-        for g in groups {
-            if !out[out.count - 1].isEmpty, n - out[out.count - 1].count < min(4, g.items.count + 1) { out.append([]) }
-            out[out.count - 1].append(.head(g, again: false))
-            for c in g.items {
-                if out[out.count - 1].count >= n { out.append([.head(g, again: true)]) }
-                out[out.count - 1].append(.item(c))
-            }
-        }
-        return out
-    }
-
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
-        box.backgroundColor = PopStyle.shell; box.layer.borderWidth = 2; box.layer.borderColor = PopStyle.accent.withAlphaComponent(0.65).cgColor; box.layer.cornerRadius = max(10, PopStyle.radius)
-        box.layer.shadowColor = UIColor.black.cgColor; box.layer.shadowOpacity = 0.55; box.layer.shadowRadius = 18
-        view.addSubview(box)
-        let edge: CGFloat = 12, pad: CGFloat = 14, foot: CGFloat = 30, most = 7
-        let room = view.bounds.height - edge * 2 - pad * 2 - foot
-        // 묶음이 한 단에 통째로 보이는 것이 먼저다(줄 높이 36 까지, 여덟 단까지). 안 되면 쪼개서 일곱 단 안에 들 때까지 줄을 낮춘다.
-        var n = Int(room / 44), plan: [[Row]] = []
-        for k in n...max(n, Int(room / 36)) { if let w = [whole(k), fitted(k)].compactMap({ $0 }).first(where: { $0.count <= 8 }) { n = k; plan = w; break } }
-        if plan.isEmpty { plan = flow(n); while plan.count > most, n < 40 { n += 1; plan = flow(n) } }
-        let h = min(44, (room / CGFloat(n)).rounded(.down)), size = min(22, h * 0.55)
-        let w = min(320, (view.bounds.width - edge * 2 - pad * 2) / CGFloat(plan.count))
-        for (x, col) in plan.enumerated() {
-            var cells: [Cell] = []
-            for (y, r) in col.enumerated() {
-                let f = CGRect(x: pad + CGFloat(x) * w, y: pad + CGFloat(y) * h, width: w - 10, height: h)
-                switch r {
-                case .head(let g, let again):
-                    let icon = UIImageView(image: SvgIconLoader.shared.image(for: g.icon, pointSize: 24)), l = UILabel(), line = UIView()
-                    icon.tintColor = PopStyle.accent; icon.contentMode = .scaleAspectFit; icon.frame = CGRect(x: f.minX + 8, y: f.midY - 11, width: 22, height: 22); icon.alpha = again ? 0.5 : 1
-                    l.text = g.title + (again ? " (이어서)" : ""); l.font = PopStyle.font(size * 0.92, .heavy); l.textColor = PopStyle.accent; l.alpha = again ? 0.6 : 1
-                    l.frame = CGRect(x: f.minX + 38, y: f.minY, width: f.width - 40, height: h)
-                    line.backgroundColor = PopStyle.accent.withAlphaComponent(0.35); line.frame = CGRect(x: f.minX + 8, y: f.maxY - 3, width: f.width - 16, height: 1)
-                    for v in [icon, l, line] as [UIView] { box.addSubview(v) }
-                case .item(let c):
-                    let v = Cell(c, size: size) { [weak self] in self?.pick(c) }
-                    v.frame = f; box.addSubview(v); cells.append(v)
-                }
-            }
-            columns.append(cells)
+        for b in [drop, bar] {
+            b.backgroundColor = PopStyle.shell; b.layer.borderWidth = 2; b.layer.borderColor = PopStyle.accent.withAlphaComponent(0.65).cgColor; b.layer.cornerRadius = max(10, PopStyle.radius)
+            b.layer.shadowColor = UIColor.black.cgColor; b.layer.shadowOpacity = 0.55; b.layer.shadowRadius = 18
+            view.addSubview(b)
         }
-        let tall = CGFloat(plan.map(\.count).max() ?? 0) * h
-        box.frame = CGRect(x: edge, y: edge, width: pad * 2 + w * CGFloat(plan.count) - 10, height: pad + tall + foot + 4)
-        let tip = UILabel(); tip.text = "방향키 고르기 · Tab 다음 묶음 · Enter 실행 · Esc 닫기"; tip.font = PopStyle.font(17, .semibold); tip.textColor = PopStyle.dim
-        tip.frame = CGRect(x: pad + 8, y: pad + tall + 4, width: box.bounds.width - 40, height: 24); box.addSubview(tip)
-        box.layer.shadowPath = UIBezierPath(roundedRect: box.bounds, cornerRadius: box.layer.cornerRadius).cgPath
-        DiagLog.info(.ui, "screen enter", detail: "screen=commands groups=\(groups.count) items=\(columns.reduce(0) { $0 + $1.count }) columns=\(plan.count) rows=\(n) row=\(Int(h)) font=\(Int(size))")
+        names = groups.enumerated().map { i, g in Name(g.title) { [weak self] in self?.press(i) } }
+        // 이름이 많아 한 줄을 넘으면 똑같이 좁힌다.
+        let edge: CGFloat = 8, room = view.bounds.width - edge * 2 - 12, full = names.reduce(0) { $0 + $1.need }, k = min(1, room / max(1, full))
+        var x: CGFloat = 6
+        for n in names { let w = n.need * k; n.frame = CGRect(x: x, y: 6, width: w, height: 48); bar.addSubview(n); x += w }
+        bar.frame = CGRect(x: edge, y: edge, width: x + 6, height: 60)
+        drop.isHidden = true
+        for g in [before, after] { view.addLayoutGuide(g); g.isEnabled = false }
+        sides = [before.trailingAnchor.constraint(equalTo: view.leadingAnchor), after.leadingAnchor.constraint(equalTo: view.leadingAnchor)]
+        NSLayoutConstraint.activate(sides + [before, after].flatMap { [$0.widthAnchor.constraint(equalToConstant: 60), $0.topAnchor.constraint(equalTo: view.topAnchor, constant: bar.frame.maxY + 6), $0.bottomAnchor.constraint(equalTo: view.bottomAnchor)] })
+        DiagLog.info(.ui, "screen enter", detail: "screen=commands groups=\(groups.count) items=\(groups.reduce(0) { $0 + $1.items.count }) width=\(Int(bar.frame.width))")
     }
-    /// 마지막에 쓴 기능에서 시작한다. 없으면 맨 앞.
-    override var preferredFocusEnvironments: [UIFocusEnvironment] {
-        let all = columns.joined().filter(\.isEnabled)
-        return (all.first { $0.command.title == Self.last } ?? all.first).map { [$0] } ?? []
+    override var preferredFocusEnvironments: [UIFocusEnvironment] { [names[open ?? 0]] }
+
+    /// 이름을 눌렀다. 마우스면 메뉴만 내리고, 키보드·리모컨이면 첫 줄로 들어간다.
+    private func press(_ i: Int) {
+        let mouse = CACurrentMediaTime() - PointerController.shared.pressedAt < 0.4
+        if open == i, mouse { return show(nil) }
+        show(i); if !mouse { enter() }
     }
+    private func show(_ i: Int?) {
+        open = i
+        for (k, n) in names.enumerated() { n.opened = k == i }
+        cells.forEach { $0.removeFromSuperview() }; cells = []
+        drop.isHidden = i == nil; before.isEnabled = i != nil; after.isEnabled = i != nil
+        guard let i else { return }
+        let g = groups[i], top = bar.frame.maxY + 4, h = min(46, ((view.bounds.height - top - 8 - 14) / CGFloat(g.items.count)).rounded(.down))
+        cells = g.items.map { c in Cell(c, size: min(24, h * 0.56)) { [weak self] in self?.pick(c) } }
+        let w = min(760, max(260, cells.map(\.need).max() ?? 0)), at = bar.convert(names[i].frame, to: view).minX
+        drop.frame = CGRect(x: min(at, view.bounds.width - w - 20), y: top, width: w + 12, height: h * CGFloat(cells.count) + 14)
+        for (k, c) in cells.enumerated() { c.frame = CGRect(x: 6, y: 7 + h * CGFloat(k), width: w, height: h); drop.addSubview(c) }
+        drop.layer.shadowPath = UIBezierPath(roundedRect: drop.bounds, cornerRadius: drop.layer.cornerRadius).cgPath
+        sides[0].constant = drop.frame.minX - 4; sides[1].constant = drop.frame.maxX + 4
+        before.preferredFocusEnvironments = [names[(i - 1 + names.count) % names.count]]; after.preferredFocusEnvironments = [names[(i + 1) % names.count]]
+        DiagLog.info(.ui, "menu", detail: "name=\(g.title) items=\(cells.count) row=\(Int(h)) at=\(Int(drop.frame.minX)),\(Int(drop.frame.minY)) size=\(Int(drop.frame.width))x\(Int(drop.frame.height))")
+    }
+    private func enter() { if let c = cells.first(where: \.isEnabled) { FocusDriver.shared.settle(on: { [weak c] in c }, in: self) } }
     private func pick(_ c: Command) {
         guard !picked else { return }
-        picked = true; Self.last = c.title
-        DiagLog.info(.input, "command pick", detail: "name=\(c.title) groups=\(groups.count)")
+        picked = true
+        DiagLog.info(.input, "command pick", detail: "group=\(open.map { groups[$0].title } ?? "-") name=\(c.title) n=\(cells.firstIndex { $0.command.title == c.title } ?? -1)")
         dismiss(animated: false) { c.run() }
+    }
+    /// 내려온 메뉴가 있으면 그것만 닫고, 없으면 막대를 닫는다.
+    private func back() {
+        guard let i = open else { return dismiss(animated: false) }
+        show(nil); FocusDriver.shared.settle(on: { [weak self] in self?.names[i] }, in: self)
+    }
+    override func didUpdateFocus(in c: UIFocusUpdateContext, with k: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: c, with: k)
+        // 하나가 내려와 있으면 이름만 지나가도 그쪽 메뉴로 바뀐다.
+        if let o = open, let i = names.firstIndex(where: { $0 === c.nextFocusedView }), i != o { show(i) }
     }
 
     // MARK: 키보드
 
-    private func focus(_ v: Cell?) { if let v { FocusDriver.shared.requestFocus(on: v, in: self) } }
     func handleKey(code: Int, modifiers m: UIKeyModifierFlags) -> Bool {
-        if code == HIDKey.escape || code == HIDKey.f8 { dismiss(animated: false); return true }
-        guard let v = FocusDriver.shared.focusedView as? Cell, let x = columns.firstIndex(where: { $0.contains { $0 === v } }) else { return false }
-        let all = columns.joined().filter(\.isEnabled), i = all.firstIndex { $0 === v } ?? 0
-        switch code {
-        // 단의 끝에서 더 내려가면 다음 단의 처음으로 이어진다.
-        case HIDKey.down: focus(all[(i + 1) % all.count])
-        case HIDKey.up: focus(all[(i - 1 + all.count) % all.count])
-        case HIDKey.left, HIDKey.right:
-            let step = code == HIDKey.left ? -1 : 1
-            var k = x + step
-            while columns.indices.contains(k) {
-                if let near = columns[k].filter(\.isEnabled).min(by: { abs($0.frame.midY - v.frame.midY) < abs($1.frame.midY - v.frame.midY) }) { focus(near); break }
-                k += step
+        if code == HIDKey.f8 { dismiss(animated: false); return true }
+        if code == HIDKey.escape { back(); return true }
+        let v = FocusDriver.shared.focusedView, on = cells.filter(\.isEnabled)
+        func go(_ v: UIView?) { if let v { FocusDriver.shared.requestFocus(on: v, in: self) } }
+        if let i = names.firstIndex(where: { $0 === v }) {
+            switch code {
+            case HIDKey.left, HIDKey.right, HIDKey.tab: go(names[(i + (code == HIDKey.left || (code == HIDKey.tab && m.contains(.shift)) ? -1 : 1) + names.count) % names.count])
+            case HIDKey.home: go(names.first)
+            case HIDKey.end: go(names.last)
+            case HIDKey.down: if open != i { show(i) }; enter()
+            default: return false
             }
-        case HIDKey.home: focus(all.first)
-        case HIDKey.end: focus(all.last)
-        case HIDKey.tab:
-            // 묶음의 첫 기능으로.
-            let firsts = groups.compactMap { g in columns.joined().first { c in c.isEnabled && g.items.contains { $0.title == c.command.title } } }
-            let now = groups.firstIndex { g in g.items.contains { $0.title == v.command.title } } ?? 0
-            if !firsts.isEmpty { focus(firsts[(min(now, firsts.count - 1) + (m.contains(.shift) ? -1 : 1) + firsts.count) % firsts.count]) }
+            return true
+        }
+        guard let o = open, let i = on.firstIndex(where: { $0 === v }) else { return false }
+        switch code {
+        case HIDKey.down: go(on[(i + 1) % on.count])
+        case HIDKey.up: go(on[(i - 1 + on.count) % on.count])
+        case HIDKey.home: go(on.first)
+        case HIDKey.end: go(on.last)
+        case HIDKey.left, HIDKey.right, HIDKey.tab:
+            // 옆 묶음의 메뉴로. 포커스가 있던 줄이 사라지므로 이름을 거쳐 들어간다.
+            let n = (o + (code == HIDKey.left || (code == HIDKey.tab && m.contains(.shift)) ? -1 : 1) + names.count) % names.count
+            go(names[n]); if open != n { show(n) }; enter()
         default: return false
         }
         return true
     }
-    override func pressesBegan(_ p: Set<UIPress>, with e: UIPressesEvent?) { if p.contains(where: { $0.type == .menu }) { dismiss(animated: false) } else { super.pressesBegan(p, with: e) } }
+    override func pressesBegan(_ p: Set<UIPress>, with e: UIPressesEvent?) { if p.contains(where: { $0.type == .menu }) { back() } else { super.pressesBegan(p, with: e) } }
     override func pressesEnded(_ p: Set<UIPress>, with e: UIPressesEvent?) { if !p.contains(where: { $0.type == .menu }) { super.pressesEnded(p, with: e) } }
 
     // MARK: 마우스 — 밖을 누르면 닫는다
 
-    func pointerContentContains(_ p: CGPoint) -> Bool { presentedViewController == nil && !box.frame.contains(view.convert(p, from: nil)) }
+    private func inside(_ p: CGPoint) -> Bool { let q = view.convert(p, from: nil); return bar.frame.contains(q) || (!drop.isHidden && drop.frame.contains(q)) }
+    func pointerContentContains(_ p: CGPoint) -> Bool { presentedViewController == nil && !inside(p) }
     func pointerWheelContains(_ p: CGPoint) -> Bool { true }
     func pointerDown(at p: CGPoint) { dismiss(animated: false) }
     func pointerDrag(to p: CGPoint) {}
     func pointerUp(at p: CGPoint) {}
     func pointerWheel(_ n: Int, at p: CGPoint) {}
     func pointerSecondary(at p: CGPoint) -> Bool { dismiss(animated: false); return true }
-    var pointerSecondaryOutsideClicks: Bool { false }
+    var pointerSecondaryOutsideClicks: Bool { true }
 }
