@@ -783,10 +783,18 @@ final class SymbolPicker: UIViewController, UICollectionViewDataSource, UICollec
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.09, green: 0.10, blue: 0.13, alpha: 0.98)
+        // 문서 아래쪽에 낮게 깔린다 — 넣은 글자가 문서에 들어가는 것을 보며 고른다.
+        view.backgroundColor = .clear
+        let panel = UIView()
+        panel.backgroundColor = HomeStyle.shell
+        panel.layer.cornerRadius = HomeStyle.radius
+        panel.layer.borderWidth = 2
+        panel.layer.borderColor = HomeStyle.accent.withAlphaComponent(0.65).cgColor
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(panel)
         made.text = "문자표 — 누르면 바로 들어갑니다(Esc=닫기)"
         made.textColor = .white
-        made.font = .systemFont(ofSize: 28, weight: .semibold)
+        made.font = .systemFont(ofSize: 24, weight: .semibold)
         bar.axis = .horizontal
         bar.spacing = 10
         for (i, g) in Self.groups.enumerated() {
@@ -800,13 +808,16 @@ final class SymbolPicker: UIViewController, UICollectionViewDataSource, UICollec
         grid.delegate = self
         grid.backgroundColor = .clear
         grid.register(SymbolCell.self, forCellWithReuseIdentifier: "s")
-        for v in [made, bar, grid] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
+        (grid.collectionViewLayout as? UICollectionViewFlowLayout)?.minimumLineSpacing = 12
+        for v in [made, bar, grid] { v.translatesAutoresizingMaskIntoConstraints = false; panel.addSubview(v) }
         NSLayoutConstraint.activate([
-            made.topAnchor.constraint(equalTo: view.topAnchor, constant: 40), made.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 60),
-            bar.topAnchor.constraint(equalTo: made.bottomAnchor, constant: 24), bar.leadingAnchor.constraint(equalTo: made.leadingAnchor),
-            bar.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -40),
-            grid.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 24), grid.leadingAnchor.constraint(equalTo: made.leadingAnchor),
-            grid.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -60), grid.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -30),
+            panel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 60), panel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -60),
+            panel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20), panel.heightAnchor.constraint(equalToConstant: 440),
+            made.topAnchor.constraint(equalTo: panel.topAnchor, constant: 16), made.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 36),
+            bar.topAnchor.constraint(equalTo: made.bottomAnchor, constant: 14), bar.leadingAnchor.constraint(equalTo: made.leadingAnchor),
+            bar.trailingAnchor.constraint(lessThanOrEqualTo: panel.trailingAnchor, constant: -20),
+            grid.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 18), grid.leadingAnchor.constraint(equalTo: made.leadingAnchor),
+            grid.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -36), grid.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -14),
         ])
     }
     private var symbols: [String] { Self.groups[group].1.map(String.init) }

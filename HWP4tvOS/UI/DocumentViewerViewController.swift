@@ -1394,7 +1394,7 @@ extension DocumentViewerViewController {
             alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in self?.handleFeature(id) })
         }
         // 찾기 옵션(ED-14) — 대소문자 구분. 바꾼 뒤 같은 창을 다시 연다.
-        alert.addAction(UIAlertAction(title: editor.matchCase ? "대소문자 구분: 켬 → 끄기" : "대소문자 구분: 끔 → 켜기",
+        alert.addAction(UIAlertAction(title: editor.matchCase ? "대소문자 구분 끄기" : "대소문자 구분 켜기",
                                       style: .default) { [weak self] _ in
             editor.matchCase.toggle()
             let q = query()

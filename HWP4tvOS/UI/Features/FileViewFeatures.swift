@@ -522,6 +522,7 @@ extension DocumentViewerViewController {
 
     func presentSymbols() {
         let picker = SymbolPicker()
+        picker.modalPresentationStyle = .overFullScreen
         picker.onPick = { [weak self] in self?.editor?.insert($0) }
         present(picker, animated: true)
     }

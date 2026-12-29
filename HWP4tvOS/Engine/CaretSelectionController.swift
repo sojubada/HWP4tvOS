@@ -31,7 +31,7 @@ public final class CaretSelectionController {
     /// (메인을 거치면 그사이 들어온 키 편집이 옛 자리에서 돈다. Gemini Q4·Q6).
     public var onEngineSelection: ((RhwpTextSelection) -> Void)?
 
-    /// 클릭·끌기·지우기·편집 결과 받기마다 오른다. 늦게 온 적중 판정 결과가 그 뒤 상태를 덮지 않게 한다.
+    /// 클릭·끌기·지우기마다 오른다. 늦게 온 적중 판정 결과가 그 뒤 상태를 덮지 않게 한다.
     private var generation = 0
 
     private var page: UInt32 = 1
@@ -247,7 +247,9 @@ public final class CaretSelectionController {
     /// 부르면 화면이 그것을 다시 편집기로 보내 되돌이가 생긴다.
     public func adopt(selection: RhwpTextSelection, page: UInt32?) {
         assert(Thread.isMainThread)
-        generation += 1
+        // 세대를 올리지 않는다. 엔진은 한 줄로 돌고 결과도 보낸 순서대로 온다 — 적중 판정을 기다리는 동안 도착한 편집 결과는
+        // 언제나 그 클릭보다 **먼저** 보낸 것이다. 올리면 뒤이어 온 클릭 결과를 버려, 한글 조합 중에 누르면 캐럿이 옮겨지지 않고
+        // 오른쪽 클릭 메뉴도 뜨지 않았다(시뮬레이터 2026-12-29).
         self.selection = selection
         self.position = selection.focus
         self.anchor = selection.anchor
