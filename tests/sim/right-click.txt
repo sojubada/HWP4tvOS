@@ -32,7 +32,7 @@
 문서 ▸ 저장·찾아가기·정보 | M | | hwpx | caret 둘째; rmenu; tap 문서 ▸; tap 저장; expect 저장됨; caret 둘째; rmenu; tap 문서 ▸; tap 찾아가기…; ask; field 0 1; key enter; wait 0.5; caret 둘째; rmenu; tap 문서 ▸; tap 문서 정보…; expect 글자; key esc
 한글 조합 중에 눌러도 | M | 글자를 치다가 바로 다른 줄에서 | hwpx | caret 둘째; type rk; rclick 960 700; menu; key esc; count 1 가둘째; caret 셋째; type sk; rmenu; menu; key esc; count 1 나셋째
 문서 ▸ 한/영·편집 끝내기 | M | | hwpx | caret 둘째; rmenu; tap 문서 ▸; tap 영문으로 치기; type a; count 1 a둘째; rmenu; tap 문서 ▸; tap 한글로 치기; type rk; count 1 a가둘째; rmenu; tap 문서 ▸; tap 편집 끝내기
-모든 기능 | M | | hwpx | caret 둘째; rmenu; tap 모든 기능…; expect 기능 더; key esc
+모든 기능 | M | | hwpx | caret 둘째; rmenu; tap 모든 기능…; expect 인쇄(AirPrint); shot 모든기능; tap 문단 지우기; no 둘째
 입력 칸 안에서 | M | 작은 입력 창의 칸에서 오른쪽 단추 | hwpx | at banana; rmenu; tap 복사; caret 둘째; rmenu; tap 찾기·바꾸기…; key ctrl+a; key del; rfield 0; menu -오려 두기/-복사/붙이기/-모두 고르기; tap 붙이기; value 0 banana; rfield 0; tap 모두 고르기; rfield 0; tap 오려 두기; rfield 1; tap 붙이기; value 1 banana; key esc
 [오른쪽 단추 — 표]
 표 ▸ 메뉴 모양 | M | 표 칸에서 오른쪽 단추 → 표 | hwpx | caret 끝 문단; run-table 3 3; rmenu; tap 표 ▸; menu 위에 줄 추가/아래에 줄 추가/왼쪽에 칸 추가/오른쪽에 칸 추가/줄 지우기/칸 지우기/-칸 합치기/칸 나누기/표 기능 모두…; shot 표

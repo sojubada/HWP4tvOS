@@ -62,6 +62,14 @@ extension DocumentViewerViewController {
     ]
     /// tab = 리본 탭 군 기호(nil = 모두).
     func presentMoreMenu(_ tab: String? = nil) {
+        guard tab != nil else {
+            // 다른 세 편집기의 F8 과 같은 창. 왼쪽 위에서 모두 펼쳐 놓고 찾는다.
+            let icons = ["ic.fl.open", "ic.ed.paste", "ic.ch.color", "ic.pa.alignl", "ic.st.edit", "ic.tb.insert", "ic.ob.shapes", "ic.eq.edit", "ic.pg.paper", "ic.in.bookmark", "ic.in.memo", "ic.tl.settings"]
+            present(AllMenu(zip(Self.more, icons).map { g, icon in
+                CommandGroup(title: g.0, icon: icon, items: g.1.map { x in Command(x.0) { [weak self] in self?.runAction(x.1) } })
+            }), animated: false)
+            return
+        }
         let order = ["FL", "ED", "CH", "PA", "ST", "TB", "OB", "EQCT", "PG", "IN", "RV", "VW"]
         let at = tab.flatMap { order.firstIndex(of: $0 == "TL" ? "VW" : $0) }
         present(FormSheet("기능 더", sections: (at.map { [Self.more[$0]] } ?? Self.more).map { g in
