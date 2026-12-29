@@ -64,7 +64,7 @@ final class MenuRow: UIControl {
         item = i; super.init(frame: .zero)
         layer.cornerRadius = min(8, PopStyle.radius)
         label.text = (i.on && !i.title.hasPrefix("✓") ? "✓ " : "") + i.title; label.font = PopStyle.font(24, .bold); label.lineBreakMode = .byTruncatingTail
-        side.text = i.hint; side.font = PopStyle.font(18, .medium); side.textAlignment = .right
+        side.text = i.hint; side.font = PopStyle.font(i.hint == "▸" ? 26 : 18, .medium); side.textAlignment = .right
         icon.image = i.icon.flatMap { SvgIconLoader.shared.image(for: $0, pointSize: 28) }; icon.contentMode = .scaleAspectFit
         for v in [icon, label, side] as [UIView] { v.isUserInteractionEnabled = false; v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
         side.setContentCompressionResistancePriority(.required, for: .horizontal); label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -80,7 +80,7 @@ final class MenuRow: UIControl {
     }
     required init?(coder: NSCoder) { fatalError("쓰지 않음") }
     /// 이 줄이 다 보이려면 필요한 너비.
-    func need(icons: Bool) -> CGFloat { label.intrinsicContentSize.width + (item.hint.isEmpty ? 0 : side.intrinsicContentSize.width + 26) + (icons ? 56 : 18) + 22 }
+    func need(icons: Bool) -> CGFloat { label.intrinsicContentSize.width + (item.hint.isEmpty ? 0 : side.intrinsicContentSize.width) + (icons ? 56 : 18) + 40 }
     override var canBecomeFocused: Bool { isEnabled }
     override func didUpdateFocus(in c: UIFocusUpdateContext, with k: UIFocusAnimationCoordinator) { super.didUpdateFocus(in: c, with: k); restyle() }
     override func pressesEnded(_ p: Set<UIPress>, with e: UIPressesEvent?) { if p.contains(where: { $0.type == .select }) { sendActions(for: .primaryActionTriggered) } else { super.pressesEnded(p, with: e) } }

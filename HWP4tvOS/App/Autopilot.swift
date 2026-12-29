@@ -176,9 +176,12 @@ case "cell": let (k, w) = pair(arg); check(s, go, "table") { a in (show(a["cell"
         let url = dir.appendingPathComponent("new-\(Int(Date().timeIntervalSince1970 * 1000)).\(format)")
         let args = JSONValue.text(["file": url.path, "format": format, "text": "가나다 첫째 문단입니다 Hello World\n둘째 문단 banana\n셋째 문단 apple\n끝 문단"])
         DispatchQueue.global().async {
-            let ok = (try? { let s = try RhwpSession(data: Data(contentsOf: seed)); defer { s.close() }
-                _ = try s.request(.hwp4Query(name: "blank", position: nil, end: nil, args: args), as: String.self) }()) != nil
-            DispatchQueue.main.async { done(ok ? url : nil) }
+            let made = Result { () throws -> String in
+                let s = try RhwpSession(data: Data(contentsOf: seed))
+                defer { s.close() }
+                return try s.request(.hwp4Query(name: "blank", position: nil, end: nil, args: args), as: String.self)
+            }
+            DispatchQueue.main.async { if case .success = made { done(url) } else { done(nil) } }
         }
     }
     private static func open(_ u: URL, _ s: String, _ go: @escaping (Double) -> Void) {
