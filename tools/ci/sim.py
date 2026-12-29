@@ -19,7 +19,7 @@ for f in sorted(glob.glob("tests/sim/*.txt")):
         l = l.rstrip("\n")
         if l.startswith("["): group = l.strip("[]")
         if not l.strip() or l[0] in "#[": continue
-        name, _, _, doc, cmds = [x.strip() for x in l.split(" | ", 4)]
+        name, _, _, doc, cmds = [x.strip() for x in l.split("|", 4)]
         if only and not re.search(only, group + " " + name): continue
         cases.append((group, name))
         steps += [f"case {name}", f"new {doc}" if doc in ("hwp", "hwpx") else f"open {doc}"] + [c.lstrip() for c in cmds.split("; ")]

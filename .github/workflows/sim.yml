@@ -11,7 +11,7 @@ on:
     branches: ["feat/**"]
     paths: ["tests/sim/**", "tools/ci/**", ".github/workflows/sim.yml"]
 concurrency:
-  group: sim-${{ github.ref }}
+  group: sim-${{ github.sha }}
   cancel-in-progress: true
 permissions:
   contents: read
