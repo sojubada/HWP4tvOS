@@ -23,7 +23,7 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
             label.text = (c.on ? "✓ " : "") + c.title; label.font = PopStyle.font(size, .bold)
             label.adjustsFontSizeToFitWidth = true; label.minimumScaleFactor = 0.72; label.lineBreakMode = .byTruncatingTail
             // 단축키처럼 짧은 것만 옆에 둔다. 긴 설명은 이름을 밀어낸다.
-            side.text = c.hint.count <= 9 ? c.hint : ""; side.font = PopStyle.font(size * 0.68, .medium); side.textAlignment = .right
+            side.text = c.enabled && c.hint.count <= 9 ? c.hint : ""; side.font = PopStyle.font(size * 0.68, .medium); side.textAlignment = .right
             addSubview(label); addSubview(side)
             isEnabled = c.enabled; alpha = c.enabled ? 1 : 0.36
             isAccessibilityElement = true; accessibilityLabel = c.title; accessibilityTraits = c.enabled ? .button : [.button, .notEnabled]
@@ -67,6 +67,17 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
         }
         return out
     }
+    /// 차례대로 담아 단이 모자라면, 작은 묶음을 자리가 남은 앞 단에 끼워 넣는다.
+    private func fitted(_ n: Int) -> [[Row]]? {
+        var out: [[Row]] = []
+        for g in groups {
+            let need = g.items.count + 1
+            if need > n { return nil }
+            let rows = [Row.head(g, again: false)] + g.items.map { Row.item($0) }
+            if let k = out.firstIndex(where: { $0.count + need <= n }) { out[k] += rows } else { out.append(rows) }
+        }
+        return out
+    }
     /// 신문처럼 위에서 아래로, 다 차면 다음 단으로. 제목만 단 끝에 남지 않게 한다.
     private func flow(_ n: Int) -> [[Row]] {
         var out: [[Row]] = [[]]
@@ -89,11 +100,11 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
         view.addSubview(box)
         let edge: CGFloat = 12, pad: CGFloat = 14, foot: CGFloat = 30, most = 7
         let room = view.bounds.height - edge * 2 - pad * 2 - foot
-        // 묶음이 한 단에 통째로 보이는 것이 먼저다(줄 높이 38 까지, 여덟 단까지). 안 되면 쪼개서 일곱 단 안에 들 때까지 줄을 낮춘다.
+        // 묶음이 한 단에 통째로 보이는 것이 먼저다(줄 높이 36 까지, 여덟 단까지). 안 되면 쪼개서 일곱 단 안에 들 때까지 줄을 낮춘다.
         var n = Int(room / 44), plan: [[Row]] = []
-        for k in n...max(n, Int(room / 38)) { if let w = whole(k), w.count <= 8 { n = k; plan = w; break } }
+        for k in n...max(n, Int(room / 36)) { if let w = [whole(k), fitted(k)].compactMap({ $0 }).first(where: { $0.count <= 8 }) { n = k; plan = w; break } }
         if plan.isEmpty { plan = flow(n); while plan.count > most, n < 40 { n += 1; plan = flow(n) } }
-        let h = min(44, (room / CGFloat(n)).rounded(.down)), size = min(22, h * 0.52)
+        let h = min(44, (room / CGFloat(n)).rounded(.down)), size = min(22, h * 0.55)
         let w = min(320, (view.bounds.width - edge * 2 - pad * 2) / CGFloat(plan.count))
         for (x, col) in plan.enumerated() {
             var cells: [Cell] = []
