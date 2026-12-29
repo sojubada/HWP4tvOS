@@ -17,19 +17,21 @@ permissions:
   contents: read
 jobs:
   sim:
-    runs-on: macos-15
+    # arm 자리가 없을 때가 많아 둘 다 건다. 먼저 끝난 것을 보면 된다.
+    strategy: {fail-fast: false, matrix: {runner: [macos-15, macos-15-intel]}}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - run: sudo xcode-select -s /Applications/Xcode_16.4.app && brew install -q xcodegen
       - uses: actions/cache@v4
         id: engine
-        with: {path: prebuilt, key: "rhwpsim-v1-${{ hashFiles('rust/**') }}"}
+        with: {path: prebuilt, key: "rhwpsim-v1-${{ matrix.runner == 'macos-15' && '' || 'x86-' }}${{ hashFiles('rust/**') }}"}
       - run: bash tools/ci/engine-sim.sh
       # 앱 코드가 틀려도 오래 걸리는 엔진은 남긴다.
       - uses: actions/cache/save@v4
         if: steps.engine.outputs.cache-hit != 'true'
-        with: {path: prebuilt, key: "rhwpsim-v1-${{ hashFiles('rust/**') }}"}
+        with: {path: prebuilt, key: "rhwpsim-v1-${{ matrix.runner == 'macos-15' && '' || 'x86-' }}${{ hashFiles('rust/**') }}"}
       - uses: actions/cache@v4
         with: {path: Fonts, key: "fonts-${{ hashFiles('scripts/fetch-fonts.sh') }}"}
       - run: bash scripts/fetch-fonts.sh Fonts
@@ -38,7 +40,7 @@ jobs:
           set -o pipefail
           xcodegen generate -q
           xcodebuild -project HWP4tvOS.xcodeproj -scheme HWP4tvOS -configuration Release -sdk appletvsimulator -derivedDataPath build \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | grep -E "error:|warning: unre|BUILD" || { tail -40 build.log; exit 1; }
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | grep -E "error:|warning: unre|BUILD" || { tail -40 build.log; exit 1; }
       - name: 시험
         env: {ONLY: "${{ inputs.only }}"}
         run: |
@@ -46,4 +48,4 @@ jobs:
           python3 tools/ci/sim.py build/Build/Products/Release-appletvsimulator/HWP4tvOS.app "$ONLY"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: sim, path: "out\nbuild.log"}
+        with: {name: "sim-${{ matrix.runner }}", path: "out\nbuild.log"}
