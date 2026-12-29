@@ -26,12 +26,12 @@ jobs:
       - run: sudo xcode-select -s /Applications/Xcode_16.4.app && brew install -q xcodegen
       - uses: actions/cache@v4
         id: engine
-        with: {path: prebuilt, key: "rhwpsim-v1-${{ matrix.runner == 'macos-15' && '' || 'x86-' }}${{ hashFiles('rust/**') }}"}
+        with: {path: prebuilt, key: "rhwpsim-v1-${{ matrix.runner != 'macos-15' && 'x86-' || '' }}${{ hashFiles('rust/**') }}"}
       - run: bash tools/ci/engine-sim.sh
       # 앱 코드가 틀려도 오래 걸리는 엔진은 남긴다.
       - uses: actions/cache/save@v4
         if: steps.engine.outputs.cache-hit != 'true'
-        with: {path: prebuilt, key: "rhwpsim-v1-${{ matrix.runner == 'macos-15' && '' || 'x86-' }}${{ hashFiles('rust/**') }}"}
+        with: {path: prebuilt, key: "rhwpsim-v1-${{ matrix.runner != 'macos-15' && 'x86-' || '' }}${{ hashFiles('rust/**') }}"}
       - uses: actions/cache@v4
         with: {path: Fonts, key: "fonts-${{ hashFiles('scripts/fetch-fonts.sh') }}"}
       - run: bash scripts/fetch-fonts.sh Fonts
