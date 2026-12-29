@@ -33,11 +33,16 @@ extension DocumentViewerViewController {
         return true
     }
 
-    /// 개체를 고르고 오른쪽 클릭.
+    /// 개체를 고르고 오른쪽 클릭. 그 개체에 쓸 수 없는 줄은 흐리게.
     func presentObjectMenu() {
-        let items: [(String, String)] = [("편집", "OB-35"), ("속성…", "OB-19"), ("채우기…", "OB-09"), ("회전·뒤집기…", "OB-12"), ("순서…", "OB-14"), ("맞춤…", "OB-16"), ("묶기", "OB-15.group"), ("풀기", "OB-15.ungroup"),
-                                         ("캡션…", "OB-18"), ("잠그기·풀기", "OB-26"), ("그림 바꾸기…", "OB-39"), ("그림 압축…", "OB-40"), ("그림으로 바꾸기", "EQ-08"), ("복제", "OB-45"), ("지우기", "OB-del")]
-        present(UIAlertController.pick("개체", items.map(\.0)) { [weak self] in self?.runAction(items[$0].1) }, animated: true)
+        guard let o = fx.selected.last else { return }
+        let many = fx.selected.count > 1, inside = o.kind == "equation" ? "수식 고치기…" : o.kind == "chart" ? "차트 데이터…" : o.kind == "form" ? "양식 값…" : "글 고치기"
+        let canEdit = ["equation", "chart", "form", "textbox", "rectangle", "ellipse", "polygon", "arc", "curve"].contains(o.kind)
+        func item(_ t: String, _ id: String, _ hint: String = "", _ on: Bool = true) -> MenuItem { MenuItem(t, hint: hint, enabled: on) { [weak self] in self?.runAction(id) } }
+        var items: [MenuItem] = [item(inside, "OB-35", "Enter", canEdit && !many), item("속성…", "OB-19", "Alt+Enter"), item("채우기 ▸", "OB-09"), item("회전·뒤집기 ▸", "OB-12"), item("순서 ▸", "OB-14"), item("맞춤 ▸", "OB-16"), .line]
+        items += [item("묶기", "OB-15.group", "Ctrl+G", many), item("풀기", "OB-15.ungroup", "", o.kind == "group"), item(o.locked ? "잠금 풀기" : "잠그기", "OB-26"), item("캡션…", "OB-18"), .line]
+        items += [item("그림 바꾸기…", "OB-39", "", o.kind == "picture"), item("그림 압축 ▸", "OB-40", "", o.kind == "picture"), item("그림으로 바꾸기", "EQ-08", "", o.kind != "picture"), .line, item("복제", "OB-45", "Ctrl+D"), item("지우기", "OB-del", "Delete")]
+        popMenu(many ? "개체 \(fx.selected.count)개" : o.name, nil, items)
     }
 
     /// 리본에 다 놓지 못하는 기능까지 탭별로 모두(원장의 이름 그대로).

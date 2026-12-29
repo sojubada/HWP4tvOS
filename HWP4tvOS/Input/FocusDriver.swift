@@ -135,6 +135,23 @@ final class FocusDriver {
         return moved
     }
 
+    /// 확실히 옮긴다. 리모컨 누름을 처리하는 도중이나 알림창이 막 닫힌 뒤에는 포커스 엔진이 요청을 흘려버린다
+    /// (2026-12-23 시뮬레이터: 재생/멈춤으로 도구 막대에 가면 포커스가 문서에 남음). 다음 차례로 미루고, 옮겨질 때까지 몇 번 더 청한다.
+    func settle(on target: @escaping () -> UIView?, in controller: UIViewController, tries: Int = 6) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (tries == 6 ? 0 : 0.12)) { [weak controller] in
+            guard let controller else { return }
+            // 메뉴에서 고른 직후에는 그 창이 아직 닫히는 중이다. 포기하지 말고 닫힌 뒤에 옮긴다.
+            if controller.presentedViewController != nil { if tries > 1 { self.settle(on: target, in: controller, tries: tries - 1) }; return }
+            guard let v = target() else { return }
+            if self.focusedView === v || (self.focusedView?.isDescendant(of: v) ?? false) { return }
+            // 지금 포커스를 품지 않은 뷰로 바로 청하면(requestFocusUpdate(to:)) 엔진이 거절한다
+            // (2026-12-24: 메모 카드 → 입력 칸·옆 카드가 옮겨지지 않음). 컨트롤러를 거쳐 청한다.
+            if self.requestFocus(on: v, in: controller) { return }
+            if tries > 1 { self.settle(on: target, in: controller, tries: tries - 1) }
+            else { DiagLog.warn(.input, "focus not settled", detail: "target=\(type(of: v)) focused=\(self.focusedView.map { "\(type(of: $0))" } ?? "-") tries=6") }
+        }
+    }
+
     /// 그 컨트롤러 클래스에 "요청한 뷰가 있으면 그것을, 없으면 원래대로" 를 돌려주는 재정의를 건다.
     /// 클래스마다 한 번. 물려받은 메서드면 그 클래스에 **추가**하고(부모는 그대로), 자기 것이면 바꾼다.
     private func installOverride(_ cls: AnyClass) {
@@ -288,20 +305,20 @@ final class FocusDriver {
     private func trigger(_ action: UIAlertAction, in alert: UIAlertController) {
         DiagLog.info(.input, "alert action", detail: "title=\(action.title ?? "-") enabled=\(action.isEnabled ? 1 : 0)")
         guard action.isEnabled else { return }
-        // UIKit 이 부르는 바로 그 handler. 창이 닫힌 뒤 부르는 것이 시스템 순서와 같다.
-        // 비공개 키라 블록이 아닌 것이 오면 부르지 않는다(부르면 바로 죽는다).
-        var handler: Any? = HWPSafeValueForKey(action, "handler")
-        if let h = handler, let blockClass = NSClassFromString("NSBlock"),
-           !(h as AnyObject).isKind(of: blockClass) {
+        // 창이 닫힌 뒤 부르는 것이 시스템 순서와 같다.
+        alert.dismiss(animated: true) { Self.run(action) }
+    }
+
+    /// 알림창 단추에 달린 일을 한다. UIKit 이 부르는 바로 그 handler.
+    /// 비공개 키라 블록이 아닌 것이 오면 부르지 않는다(부르면 바로 죽는다).
+    static func run(_ action: UIAlertAction) {
+        guard let h = HWPSafeValueForKey(action, "handler") else { return }
+        if let blockClass = NSClassFromString("NSBlock"), !(h as AnyObject).isKind(of: blockClass) {
             DiagLog.warn(.input, "alert action", detail: "handler not a block type=\(type(of: h))")
-            handler = nil
+            return
         }
-        alert.dismiss(animated: true) {
-            guard let handler else { return }
-            typealias Handler = @convention(block) (UIAlertAction) -> Void
-            let block = unsafeBitCast(handler as AnyObject, to: Handler.self)
-            block(action)
-        }
+        typealias Handler = @convention(block) (UIAlertAction) -> Void
+        unsafeBitCast(h as AnyObject, to: Handler.self)(action)
     }
 
     private func collectTexts(_ view: UIView, into texts: inout [String]) {

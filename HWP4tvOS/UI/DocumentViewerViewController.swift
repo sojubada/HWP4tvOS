@@ -6,6 +6,12 @@ import UIKit
 /// 열기·렌더·캐럿·측정이 모두 **엔진 스레드 하나**로만 들어간다.
 /// `.sheet` 가 아니라 `.fullScreen` 으로 띄운다 — 리모컨 누름이 밖으로 새기 때문이다(설계 8.1절).
 public final class DocumentViewerViewController: GCEventViewController {
+    /// 알림창은 작은 창으로 바꿔 띄운다(문서를 가리지 않게).
+    public override func present(_ vc: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
+        let small = SmallWindow.swap(vc, from: self)
+        super.present(small, animated: flag && small === vc, completion: completion)
+    }
+
     let fileURL: URL
     let password: String?
 
@@ -284,6 +290,7 @@ public final class DocumentViewerViewController: GCEventViewController {
                 if !self.documentFormat.isPermanentlyReadOnly {
                     let editor = DocumentEditor(session: opened)
                     editor.onUpdate = { [weak self] update in self?.apply(update) }
+                    AskField.board = ({ [weak editor] in editor?.clipboardText }, { [weak editor] in editor?.clipboardText = $0 })
                     editor.onModeChange = { [weak self] in self?.updateStatus() }
                     editor.onObjectsAtRisk = { [weak self] text, proceed in self?.askObjects(text, proceed) }
                     // 적중 판정 결과를 엔진 스레드에서 편집기로 바로 넘긴다(순서 보장).
@@ -1672,67 +1679,113 @@ extension DocumentViewerViewController {
         present(alert, animated: true)
     }
 
-    /// 문서 위 오른쪽 클릭 메뉴(Rob 2026-12-11: 윈도우 방식). 마우스·키보드·리모컨으로 고른다.
+    /// 표 칸을 여럿 고른 상태인가(F5 칸 블록, 또는 다른 칸까지 끌어 고름).
+    private var hasCellBlock: Bool {
+        if cellBlockMode, caretInCell { return true }
+        guard let s = caretController?.currentSelection, let a = s.anchor.cellPath.last, let f = s.focus.cellPath.last else { return false }
+        return a.cell != f.cell
+    }
+
+    /// 문서 위 오른쪽 클릭 메뉴(Rob 2026-12-11: 윈도우 방식, 2026-12-29: 누른 자리 옆의 작은 메뉴).
+    /// 자주 쓰는 것만 바로 놓고 나머지는 ▸ 로 묶는다. 한 번 더 누르면 같은 자리에 그 묶음이 뜬다.
     func presentContextMenu() {
         guard let editor else {
-            DiagLog.info(.input, "context menu", detail: "readonly=1")
+            popMenu("읽기 전용 문서", nil, [MenuItem("찾아가기…") { [weak self] in self?.presentGoTo() }, MenuItem("문서 정보…") { [weak self] in self?.presentDocumentInfo() }])
             return
         }
         editor.finishComposition()
-        let sheet = UIAlertController(title: "편집", message: nil, preferredStyle: .actionSheet)
-        func add(_ title: String, enabled: Bool = true, _ run: @escaping () -> Void) {
-            let action = UIAlertAction(title: title, style: .default) { _ in
-                DiagLog.info(.input, "context menu", detail: "action=\(title)")
-                run()
-            }
-            action.isEnabled = enabled
-            sheet.addAction(action)
-        }
-        let hasSelection = !(caretController?.currentSelection?.isCaret ?? true)
-        add("되돌리기", enabled: editor.canUndo) { editor.undo() }
-        add("다시 실행", enabled: editor.canRedo) { editor.redo() }
-        add("오려두기", enabled: hasSelection) { [weak self] in self?.copyText(cut: true) }
-        add("복사", enabled: hasSelection) { [weak self] in self?.copyText() }
-        add("붙이기", enabled: editor.hasClipboard || (caretInCell && fx.copiedCellsText != nil)) { [weak self] in self?.pasteSmart() }
-        add("모두 선택") { editor.selectAll() }
-        add("굵게", enabled: hasSelection) { editor.toggle(.bold) }
-        add("기울임", enabled: hasSelection) { editor.toggle(.italic) }
-        add("밑줄", enabled: hasSelection) { editor.toggle(.underline) }
-        add("글자 크기…", enabled: hasSelection) { [weak self] in self?.presentFontSizeMenu() }
-        add("글자 색…", enabled: hasSelection) { [weak self] in self?.presentColorMenu() }
-        add("글꼴…", enabled: hasSelection) { [weak self] in self?.presentFontMenu() }
-        add("글자 모양 더…", enabled: hasSelection) { [weak self] in self?.presentCharMoreMenu() }
-        add("모양 복사 (⌥C)") { [weak self] in self?.copyFormat() }
-        add("모양 붙이기 (블록 → Alt+C)", enabled: editor.copiedFormat != nil) { [weak self] in self?.pasteFormat() }
-        add("쪽 나누기 (⌘↩)") { editor.insertPageBreak() }
-        add("찾아가기…") { [weak self] in self?.presentGoTo() }
-        add("문서 정보…") { [weak self] in self?.presentDocumentInfo() }
-        add("문단 모양…") { [weak self] in self?.presentParagraphMenu() }
-        add("누름틀…") { [weak self] in self?.fillFieldAtCaret() }
-        add("누름틀 넣기…") { [weak self] in self?.presentInsertField() }
-        if caretInCell {
-            add("위에 줄 추가") { editor.table("insertRowAbove") }
-            add("아래에 줄 추가") { editor.table("insertRowBelow") }
-            add("왼쪽에 칸 추가") { editor.table("insertColLeft") }
-            add("오른쪽에 칸 추가") { editor.table("insertColRight") }
-            add("줄 지우기") { editor.table("deleteRow") }
-            add("칸 지우기") { editor.table("deleteCol") }
-            add("칸 합치기(끌어서 고른 칸)") { editor.table("merge") }
-            add("칸 나누기") { editor.table("split") }
-        } else {
-            add("표 만들기…") { [weak self] in self?.presentCreateTableMenu() }
-        }
-        add("기능 더…") { [weak self] in self?.presentMoreMenu() }
-        add("찾기·바꾸기") { [weak self] in self?.presentFindDialog(replace: true) }
-        add("저장 (사본 .hwpx)") { [weak self] in self?.saveDocument() }
-        add(editor.koreanMode ? "영문 입력으로" : "한글 입력으로") { editor.toggleKorean() }
-        add("편집 끝내기") { [weak self] in self?.endTextEditing() }
-        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
-        present(sheet, animated: true)
+        let picked = !(caretController?.currentSelection?.isCaret ?? true), block = hasCellBlock
+        let canPaste = editor.hasClipboard || (caretInCell && fx.copiedCellsText != nil)
+        var items: [MenuItem] = [
+            MenuItem("오려 두기", hint: "Ctrl+X", enabled: picked && !block) { [weak self] in self?.copyText(cut: true) },
+            MenuItem("복사", hint: "Ctrl+C", enabled: picked || block) { [weak self] in block ? self?.copyCells() : self?.copyText() },
+            MenuItem("붙이기", hint: "Ctrl+V", enabled: canPaste) { [weak self] in self?.pasteSmart() },
+            MenuItem("모두 고르기", hint: "Ctrl+A") { editor.selectAll() },
+            .line,
+        ]
+        items += [
+            MenuItem("글꼴…", enabled: picked) { [weak self] in self?.presentFontMenu() },
+            MenuItem("글자 크기…", enabled: picked) { [weak self] in self?.presentFontSizeMenu() },
+            MenuItem("글자 색…", enabled: picked) { [weak self] in self?.presentColorMenu() },
+            MenuItem("글자 모양 ▸", hint: "Alt+L", enabled: picked) { [weak self] in self?.presentCharMenu() },
+            MenuItem("문단 모양 ▸", hint: "Alt+T") { [weak self] in self?.presentParagraphMenu() },
+            MenuItem("모양 복사", hint: "Alt+C") { [weak self] in self?.copyFormat() },
+            MenuItem("모양 붙이기 ▸", enabled: editor.copiedFormat != nil) { [weak self] in self?.pasteFormat() },
+            .line,
+        ]
+        items += [
+            caretInCell ? MenuItem("표 ▸") { [weak self] in self?.presentTableContext() } : MenuItem("표 만들기…") { [weak self] in self?.presentCreateTableMenu() },
+            MenuItem("넣기 ▸") { [weak self] in self?.presentInsertContext() },
+            MenuItem("메모 넣기…", enabled: picked) { [weak self] in self?.runAction("IN-06") },
+            .line,
+            MenuItem("찾기·바꾸기…", hint: "Ctrl+F2") { [weak self] in self?.presentFindDialog(replace: true) },
+            MenuItem("문서 ▸") { [weak self] in self?.presentDocumentContext() },
+            MenuItem("모든 기능…") { [weak self] in self?.presentMoreMenu() },
+        ]
+        popMenu("", nil, items)
+    }
+
+    private func presentTableContext() {
+        guard let editor else { return }
+        popMenu("표", nil, [
+            MenuItem("위에 줄 추가") { editor.table("insertRowAbove") },
+            MenuItem("아래에 줄 추가") { editor.table("insertRowBelow") },
+            MenuItem("왼쪽에 칸 추가") { editor.table("insertColLeft") },
+            MenuItem("오른쪽에 칸 추가") { editor.table("insertColRight") },
+            .line,
+            MenuItem("줄 지우기") { editor.table("deleteRow") },
+            MenuItem("칸 지우기") { editor.table("deleteCol") },
+            .line,
+            MenuItem("칸 합치기", hint: "끌어서 고른 칸", enabled: hasCellBlock) { editor.table("merge") },
+            MenuItem("칸 나누기") { editor.table("split") },
+            .line,
+            MenuItem("표 기능 모두…") { [weak self] in self?.presentTableMore() },
+        ])
+    }
+
+    private func presentInsertContext() {
+        guard let editor else { return }
+        popMenu("넣기", nil, [
+            MenuItem("쪽 나누기", hint: "Ctrl+Enter") { editor.insertPageBreak() },
+            MenuItem("하이퍼링크…") { [weak self] in self?.runAction("IN-17") },
+            MenuItem("그림…") { [weak self] in self?.runAction("OB-01") },
+            MenuItem("문자표…") { [weak self] in self?.presentSymbols() },
+            MenuItem("각주…") { [weak self] in self?.runAction("PG-14") },
+            .line,
+            MenuItem("누름틀 채우기…") { [weak self] in self?.fillFieldAtCaret() },
+            MenuItem("누름틀 넣기…") { [weak self] in self?.presentInsertField() },
+        ])
+    }
+
+    private func presentDocumentContext() {
+        guard let editor else { return }
+        popMenu("문서", nil, [
+            MenuItem("되돌리기", hint: "Ctrl+Z", enabled: editor.canUndo) { editor.undo() },
+            MenuItem("다시 실행", hint: "Ctrl+Y", enabled: editor.canRedo) { editor.redo() },
+            .line,
+            MenuItem("저장", hint: "Ctrl+S") { [weak self] in self?.saveDocument() },
+            MenuItem("찾아가기…") { [weak self] in self?.presentGoTo() },
+            MenuItem("문서 정보…") { [weak self] in self?.presentDocumentInfo() },
+            .line,
+            MenuItem(editor.koreanMode ? "영문으로 치기" : "한글로 치기") { editor.toggleKorean() },
+            MenuItem("편집 끝내기", hint: "Esc") { [weak self] in self?.endTextEditing() },
+        ])
     }
 }
 
 // MARK: - 마우스 (PointerController 가 준다)
+
+extension DocumentViewerViewController: PopAnchor {
+    /// 고른 개체 > 고른 글의 끝 > 캐럿. 키보드·리모컨으로 연 창이 그 옆에 뜬다.
+    var popAnchor: CGRect? {
+        guard shownPage == page else { return nil }
+        let r = fx.selected.last.flatMap { objectViewRect($0.rect) }
+            ?? lastSelectionRects.last { $0.page == page }.flatMap { canvas.viewRect(forSelection: $0) }
+            ?? lastCaret.flatMap { $0.page == page ? canvas.viewRect(forCaret: $0) : nil }
+        let seen = r?.intersection(canvas.bounds)
+        return seen.flatMap { $0.isNull || $0.height < 1 ? nil : canvas.convert($0, to: nil) }
+    }
+}
 
 extension DocumentViewerViewController: PointerContentTarget {
     func canvasPoint(_ windowPoint: CGPoint) -> CGPoint {
@@ -1774,17 +1827,32 @@ extension DocumentViewerViewController: PointerContentTarget {
         canvas.scrollBy(dx: 0, dy: CGFloat(-notches) * 120)
     }
 
-    /// 문서 위 오른쪽 클릭 = 기능 메뉴(Rob 2026-12-11). 캐럿이 없으면 그 자리에 먼저 놓는다
-    /// (선택 안을 누른 경우는 선택을 그대로 둔다 — 윈도우 방식).
+    /// 문서 위 오른쪽 클릭 = 기능 메뉴(Rob 2026-12-11). 윈도우 방식: 고른 글 위면 그대로 두고,
+    /// 다른 곳이면 고른 것을 풀고 누른 자리로 캐럿을 옮긴 뒤, 개체 위면 그 개체를 고른 뒤 연다.
     func pointerSecondary(at windowPoint: CGPoint) -> Bool {
         ribbonMode = false
-        if !fx.selected.isEmpty { presentObjectMenu(); return true }
-        if !(caretController?.hasCaret ?? false),
-           let documentPoint = canvas.documentPoint(from: canvasPoint(windowPoint)) {
-            editor?.pointerWillPlaceCaret()
-            caretController?.placeCaret(page: page, documentPoint: documentPoint)
+        if !sidePanel.isHidden, sidePanel.frame.contains(view.convert(windowPoint, from: nil)) { pointerDown(at: windowPoint); pointerUp(at: windowPoint); return true }
+        let p = canvasPoint(windowPoint)
+        if editor != nil, let o = objectHit(p, shift: false) {
+            if !fx.selected.contains(where: { $0.isSame(o) }) { select([o]) }
+            PopPlace.click(at: windowPoint)
+            presentObjectMenu()
+            return true
         }
-        presentContextMenu()
+        if !fx.selected.isEmpty { select([]) }
+        let kept = shownPage == page && lastSelectionRects.contains { $0.page == page && canvas.viewRect(forSelection: $0)?.insetBy(dx: -2, dy: -2).contains(p) == true }
+        guard !kept, let editor, let documentPoint = canvas.documentPoint(from: p) else {
+            PopPlace.click(at: windowPoint)
+            presentContextMenu()
+            return true
+        }
+        resetBlockKeys()
+        editor.pointerWillPlaceCaret()
+        caretController?.placeCaret(page: page, documentPoint: documentPoint) { [weak self] in
+            guard let self, self.viewIfLoaded?.window != nil else { return }
+            PopPlace.click(at: windowPoint)
+            self.presentContextMenu()
+        }
         return true
     }
 

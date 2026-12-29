@@ -20,6 +20,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         w.rootViewController = UINavigationController(rootViewController: RootViewController())
         w.makeKeyAndVisible()
         window = w
+        Autopilot.startIfAsked()         // 시뮬레이터 시험(인자가 없으면 아무 일도 하지 않는다)
         return true
     }
 

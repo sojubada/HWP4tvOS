@@ -3,6 +3,12 @@ import UIKit
 /// 첫 화면. 왼쪽은 앱의 얼굴, 오른쪽은 할 일 — 새 문서, 여는 곳, 최근 문서, 설정.
 /// docx4tvOS·xlsx4tvOS·pptx4tvOS 의 첫 화면과 같은 틀이다. 줄이 화면보다 길면 포커스를 따라 스크롤한다.
 final class RootViewController: UIViewController {
+    /// 알림창은 작은 창으로 바꿔 띄운다(문서를 가리지 않게).
+    override func present(_ vc: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
+        let small = SmallWindow.swap(vc, from: self)
+        super.present(small, animated: flag && small === vc, completion: completion)
+    }
+
     private let list = UIStackView(), scroll = UIScrollView()
     /// 마지막으로 실행한 줄 — 돌아왔을 때 그 자리에 포커스를 둔다.
     private var lastTitle: String?

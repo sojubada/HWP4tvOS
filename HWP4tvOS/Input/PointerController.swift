@@ -52,6 +52,11 @@ final class PointerController {
 
     private(set) var position = CGPoint(x: 960, y: 540)
     private var positioned = false
+    /// 마지막으로 누른 때·움직인 때. 작은 창을 누른 자리 옆에 띄우는 데 쓴다.
+    private(set) var pressedAt = 0.0
+    private var movedAt = 0.0
+    /// 지금 포인터로 움직이는 중인가(포커스가 포인터를 따라 옮겨진 것인지 가린다).
+    var isDriving: Bool { CACurrentMediaTime() - movedAt < 0.4 }
     private var buttons: X1Buttons = []
     /// 왼쪽을 누른 순간 내용 영역이었으면 그 화면. 뗄 때까지 끌기를 그 화면에 보낸다.
     private weak var dragTarget: PointerContentTarget?
@@ -141,6 +146,11 @@ final class PointerController {
         return CGPoint(x: 0, y: p.y - CGFloat(n) * step)
     }
 
+    // 시험 운전이 진짜 신호가 들어오는 문에 넣는다.
+    func simulate(move p: CGPoint) { positioned = true; move(by: CGPoint(x: p.x - position.x, y: p.y - position.y)) }
+    func simulate(buttons b: X1Buttons) { buttonsChanged(b) }
+    func simulate(wheel n: Int) { wheel(n) }
+
     // MARK: 이동
 
     private func move(by delta: CGPoint) {
@@ -158,6 +168,7 @@ final class PointerController {
         position = CGPoint(x: min(max(position.x + delta.x, 0), b.maxX - 2),
                            y: min(max(position.y + delta.y, 0), b.maxY - 2))
         moves += 1
+        if delta != .zero { movedAt = CACurrentMediaTime() }
         drawCursor(in: window)
 
         if FocusDriver.shared.isTransitioning {
@@ -209,6 +220,7 @@ final class PointerController {
         let pressed = now.subtracting(buttons)
         let released = buttons.subtracting(now)
         buttons = now
+        if !pressed.isEmpty { pressedAt = CACurrentMediaTime() }
 
         guard let window = FocusDriver.shared.keyWindow else { return }
         drawCursor(in: window)

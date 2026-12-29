@@ -53,7 +53,7 @@ public final class CaretSelectionController {
 
     // MARK: - 캐럿 놓기
 
-    public func placeCaret(page: UInt32, documentPoint: CGPoint) {
+    public func placeCaret(page: UInt32, documentPoint: CGPoint, then: (() -> Void)? = nil) {
         assert(Thread.isMainThread)
         self.page = page
         generation += 1
@@ -80,10 +80,12 @@ public final class CaretSelectionController {
                 self.selection = RhwpTextSelection(caretAt: hit.position)
                 self.preferredX = caret?.x ?? Double(documentPoint.x)
                 self.emit(caret: caret, selectionRects: [])
+                then?()                    // 캐럿이 선 뒤(오른쪽 클릭 메뉴는 표 칸 안인지 알아야 한다)
                 self.scheduleDrag()        // 기준점이 서기 전에 들어온 끌기를 이어서 보낸다
             case .failure(let error):
                 DiagLog.error(.input, "hitTest 실패", error: error,
                               detail: "p=\(page) pt=(\(Int(documentPoint.x)),\(Int(documentPoint.y)))")
+                then?()
             }
         })
     }

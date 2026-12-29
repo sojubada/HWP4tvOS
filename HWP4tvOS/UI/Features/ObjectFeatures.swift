@@ -201,6 +201,16 @@ extension DocumentViewerViewController {
         return [(0, 0), (1, 0), (2, 0), (0, 1), (2, 1), (0, 2), (1, 2), (2, 2)].map { CGRect(x: xs[$0.0] - 8, y: ys[$0.1] - 8, width: 16, height: 16) }
     }
 
+    /// 그 자리에서 눌린 개체. 글상자·묶음 안쪽은 글을 누른 것, 글 뒤 그림은 테두리만.
+    func objectHit(_ p: CGPoint, shift: Bool) -> PageObject? {
+        fx.objects.filter { $0.kind != "table" }.sorted { $0.zOrder > $1.zOrder }.first { o in
+            guard let r = objectViewRect(o.rect), r.insetBy(dx: -6, dy: -6).contains(p) else { return false }
+            let onEdge = !r.insetBy(dx: 8, dy: 8).contains(p), picked = fx.selected.contains { $0.isSame(o) }
+            if o.kind == "textbox" || o.wrap == "behindText" { return onEdge || shift || picked }
+            return true
+        }
+    }
+
     /// 개체를 누른 것이면 true(글 캐럿으로 넘기지 않는다).
     func objectPointerDown(_ p: CGPoint) -> Bool {
         guard editor != nil, let doc = canvas.documentPoint(from: p) else { return false }
@@ -211,15 +221,8 @@ extension DocumentViewerViewController {
             return true
         }
         let shift = AppKeyboard.currentModifiers.contains(.shift)
-        let hits = fx.objects.filter { $0.kind != "table" }.sorted { $0.zOrder > $1.zOrder }.filter { o in
-            guard let r = objectViewRect(o.rect) else { return false }
-            guard r.insetBy(dx: -6, dy: -6).contains(p) else { return false }
-            let onEdge = !r.insetBy(dx: 8, dy: 8).contains(p)
-            // 글상자·묶음 안쪽은 글을 누른 것, 글 뒤 그림은 테두리만.
-            if o.kind == "textbox" || o.wrap == "behindText" { return onEdge || shift }
-            return true
-        }
-        guard let o = hits.first else {
+        let hit = objectHit(p, shift: shift)
+        guard let o = hit else {
             if shift, !fx.selected.isEmpty { fx.marquee = (doc, doc); return true }
             if !fx.selected.isEmpty { select([]) }
             return false

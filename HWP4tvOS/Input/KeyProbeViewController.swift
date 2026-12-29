@@ -8,6 +8,12 @@ import GameController
 /// tvOS 14+ 지원이다. 문서를 실측 없이 믿지 않는다(PDFKit 선례).
 /// 결과는 `표 내보내기`로 뽑아 docs/KEYMAP_PROBE_RESULT.md 에 붙인다.
 final class KeyProbeViewController: GCEventHostViewController {
+    /// 알림창은 작은 창으로 바꿔 띄운다(문서를 가리지 않게).
+    override func present(_ vc: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
+        let small = SmallWindow.swap(vc, from: self)
+        super.present(small, animated: flag && small === vc, completion: completion)
+    }
+
 
     private struct Seen { var code: Int; var path: String; var mods: Set<String>; var count: Int }
 

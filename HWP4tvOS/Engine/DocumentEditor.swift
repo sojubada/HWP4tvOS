@@ -169,6 +169,8 @@ public final class DocumentEditor {
 
     public func copy() { finishComposition(); enqueue(.copy(cut: false)) }
     public func cut() { finishComposition(); enqueue(.copy(cut: true)) }
+    /// 오려 두기 판의 글. 입력 창과 같이 쓴다.
+    public var clipboardText: String? { get { clipboard } set { clipboard = newValue } }
     public var hasClipboard: Bool { !(clipboard ?? "").isEmpty }
 
     public func paste() {

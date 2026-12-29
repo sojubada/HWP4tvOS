@@ -81,6 +81,12 @@ enum FormColors {
 ///
 /// 한 손 조작: ↑↓ 줄 이동, ←→ 값 바꾸기, Enter 고르기·직접 입력, ⌘(Ctrl)+Enter 적용, Esc 취소.
 final class FormSheet: UIViewController, UITableViewDataSource, UITableViewDelegate, KeyCommandTarget {
+    /// 알림창은 작은 창으로 바꿔 띄운다(문서를 가리지 않게).
+    override func present(_ vc: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
+        let small = SmallWindow.swap(vc, from: self)
+        super.present(small, animated: flag && small === vc, completion: completion)
+    }
+
     private(set) var sections: [FormSection]
     private(set) var values: [String: Any]
     private(set) var changed: Set<String> = []

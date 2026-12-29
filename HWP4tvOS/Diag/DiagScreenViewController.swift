@@ -3,6 +3,12 @@ import UIKit
 /// AP-01 진단 화면. 리모컨만으로 조작되게 만든다.
 /// 3m·55인치 기준이라 글자는 크고 굵게 쓴다. 이 화면이 릴리즈 수를 줄이는 장치다.
 final class DiagScreenViewController: UIViewController {
+    /// 알림창은 작은 창으로 바꿔 띄운다(문서를 가리지 않게).
+    override func present(_ vc: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
+        let small = SmallWindow.swap(vc, from: self)
+        super.present(small, animated: flag && small === vc, completion: completion)
+    }
+
 
     private let stack = UIStackView()
     private let statusLabel = UILabel()

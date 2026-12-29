@@ -1,6 +1,12 @@
 import UIKit
 
 final class NasBrowserViewController: UITableViewController {
+    /// 알림창은 작은 창으로 바꿔 띄운다(문서를 가리지 않게).
+    override func present(_ vc: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
+        let small = SmallWindow.swap(vc, from: self)
+        super.present(small, animated: flag && small === vc, completion: completion)
+    }
+
 
     private let currentPath: String?
     private let traceId: String = DiagLog.newTrace()
