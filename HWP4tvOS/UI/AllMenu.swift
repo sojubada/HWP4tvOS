@@ -68,7 +68,7 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
     }
 
     private let groups: [CommandGroup], bar = UIView(), drop = UIView()
-    private var names: [Name] = [], cells: [Cell] = [], open: Int?, picked = false
+    private var names: [Name] = [], cells: [Cell] = [], open: Int?, pressed: Int?, picked = false
     /// 리모컨으로 내려온 메뉴에서 옆으로 쓸면 옆 묶음의 이름으로 간다.
     private let before = UIFocusGuide(), after = UIFocusGuide()
     private var sides: [NSLayoutConstraint] = []
@@ -101,8 +101,11 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
     /// 이름을 눌렀다. 마우스면 메뉴만 내리고, 키보드·리모컨이면 첫 줄로 들어간다.
     private func press(_ i: Int) {
         let mouse = CACurrentMediaTime() - PointerController.shared.pressedAt < 0.4
-        if open == i, mouse { return show(nil) }
-        show(i); if !mouse { enter() }
+        // 지나가다 바뀐 메뉴를 한 번 더 눌렀다고 닫지 않는다. 눌러서 연 것을 다시 누를 때만 닫는다.
+        if open == i, pressed == i, mouse { pressed = nil; return show(nil) }
+        pressed = i
+        if open != i { show(i) }
+        if !mouse { enter() }
     }
     private func show(_ i: Int?) {
         open = i
