@@ -41,6 +41,8 @@ enum Autopilot {
         switch cmd {
         case "wait": go(Double(arg) ?? 1)
         case "key": for k in arg.split(separator: " ") { press(String(k)) }; go(0.4)
+        // remote menu — 리모컨 메뉴 단추. 진짜 누름이 들어오는 문(AppApplication.sendEvent)에 같은 모양의 사건을 넣는다.
+        case "remote": for ph in [UIPress.Phase.began, .ended] { FakePress.send(ph) }; note(arg == "menu", s); go(0.7)
         case "type": for c in arg { type(c) }; go(0.4)
         case "click" where nums.count >= 2: click(CGPoint(x: nums[0], y: nums[1]), .left); go(0.6)
         case "rclick" where nums.count >= 2: click(CGPoint(x: nums[0], y: nums[1]), .right); go(0.6)
@@ -245,5 +247,27 @@ enum Autopilot {
         }
         FocusDriver.shared.keyWindow.map(walk)
         return out
+    }
+}
+
+/// 시험 운전용 가짜 메뉴 단추.
+private enum FakePress {
+    private final class Press: UIPress {
+        var now = UIPress.Phase.began
+        override var type: UIPress.PressType { .menu }
+        override var phase: UIPress.Phase { now }
+        override var key: UIKey? { nil }
+    }
+    private final class Presses: UIPressesEvent {
+        var all: Set<UIPress> = []
+        override var type: UIEvent.EventType { .presses }
+        override var allPresses: Set<UIPress> { all }
+    }
+    private static var held = Press()
+    static func send(_ p: UIPress.Phase) {
+        if p == .began { held = Press() }
+        held.now = p
+        let e = Presses(); e.all = [held]
+        UIApplication.shared.sendEvent(e)
     }
 }

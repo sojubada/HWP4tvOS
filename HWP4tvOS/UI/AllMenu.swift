@@ -15,7 +15,7 @@ struct CommandGroup { let title: String, icon: String; let items: [Command] }
 
 /// 모든 기능(F8) — 윈도우 메뉴 막대. 왼쪽 위에 묶음 이름만 한 줄로 나오고, 이름을 누르면 그 묶음만 아래로 내려온다(Rob 2026-12-29).
 /// 하나가 내려와 있을 때 옆 이름으로 가면 그쪽 것으로 바뀐다. 고치는 중에 쓰는 것은 오른쪽 클릭 메뉴(PopMenu)의 몫이다.
-final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
+final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget, RemotePressTarget {
     /// 막대의 이름 하나.
     private final class Name: UIControl {
         private let label = UILabel()
@@ -190,8 +190,12 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
         }
         return true
     }
-    override func pressesBegan(_ p: Set<UIPress>, with e: UIPressesEvent?) { if p.contains(where: { $0.type == .menu }) { back() } else { super.pressesBegan(p, with: e) } }
-    override func pressesEnded(_ p: Set<UIPress>, with e: UIPressesEvent?) { if !p.contains(where: { $0.type == .menu }) { super.pressesEnded(p, with: e) } }
+    // 리모컨 메뉴 단추는 앱 입구에서 가로챈다. pressesBegan 에서 받으면 시스템도 같은 누름으로 이 화면을 닫아,
+    // 내려온 메뉴만 닫으려다 막대까지 닫히고 다음 누름에 문서가 닫힌다(시뮬레이터 2026-12-29).
+    // 이름이 둘인 것은 이 파일을 함께 쓰는 HWP4tvOS 의 약속이 다른 이름을 쓰기 때문이다.
+    func intercepts(_ t: UIPress.PressType) -> Bool { t == .menu && presentedViewController == nil }
+    func interceptsRemotePress(_ t: UIPress.PressType) -> Bool { intercepts(t) }
+    func remotePressBegan(_ t: UIPress.PressType) { back() }
 
     // MARK: 마우스 — 밖을 누르면 닫는다
 
