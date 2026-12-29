@@ -56,6 +56,17 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
     init(_ g: [CommandGroup]) { groups = g.filter { !$0.items.isEmpty }; super.init(nibName: nil, bundle: nil); modalPresentationStyle = .overFullScreen }
     required init?(coder: NSCoder) { fatalError("쓰지 않음") }
 
+    /// 묶음을 쪼개지 않고 단에 차례로 담는다. 한 묶음이 n 줄을 넘으면 nil.
+    private func whole(_ n: Int) -> [[Row]]? {
+        var out: [[Row]] = [[]]
+        for g in groups {
+            let need = g.items.count + 1
+            if need > n { return nil }
+            if out[out.count - 1].count + need > n { out.append([]) }
+            out[out.count - 1] += [.head(g, again: false)] + g.items.map { Row.item($0) }
+        }
+        return out
+    }
     /// 신문처럼 위에서 아래로, 다 차면 다음 단으로. 제목만 단 끝에 남지 않게 한다.
     private func flow(_ n: Int) -> [[Row]] {
         var out: [[Row]] = [[]]
@@ -78,9 +89,10 @@ final class AllMenu: UIViewController, KeyCommandTarget, PointerContentTarget {
         view.addSubview(box)
         let edge: CGFloat = 12, pad: CGFloat = 14, foot: CGFloat = 30, most = 7
         let room = view.bounds.height - edge * 2 - pad * 2 - foot
-        // 읽기 좋은 높이(44)로 일곱 단 안에 들면 그대로, 넘치면 들 때까지 줄을 낮춘다.
-        var n = Int(room / 44), plan = flow(n)
-        while plan.count > most, n < 40 { n += 1; plan = flow(n) }
+        // 묶음이 한 단에 통째로 보이는 것이 먼저다(줄 높이 38 까지, 여덟 단까지). 안 되면 쪼개서 일곱 단 안에 들 때까지 줄을 낮춘다.
+        var n = Int(room / 44), plan: [[Row]] = []
+        for k in n...max(n, Int(room / 38)) { if let w = whole(k), w.count <= 8 { n = k; plan = w; break } }
+        if plan.isEmpty { plan = flow(n); while plan.count > most, n < 40 { n += 1; plan = flow(n) } }
         let h = min(44, (room / CGFloat(n)).rounded(.down)), size = min(22, h * 0.52)
         let w = min(320, (view.bounds.width - edge * 2 - pad * 2) / CGFloat(plan.count))
         for (x, col) in plan.enumerated() {
