@@ -44,6 +44,15 @@ enum Autopilot {
         case "type": for c in arg { type(c) }; go(0.4)
         case "click" where nums.count >= 2: click(CGPoint(x: nums[0], y: nums[1]), .left); go(0.6)
         case "rclick" where nums.count >= 2: click(CGPoint(x: nums[0], y: nums[1]), .right); go(0.6)
+        case "run-table" where nums.count == 2: viewer?.editor?.table("create", rows: UInt16(nums[0]), cols: UInt16(nums[1])); check(s, go, "table") { a in (a["rows"].int == Int(nums[0]), "\(a["rows"].int ?? 0)줄") }
+case "cell": let (k, w) = pair(arg); check(s, go, "table") { a in (show(a["cell"][k]) == w, JSONValue.text(a["cell"].object)) }
+        // robj — 고르지 않은 채 이 쪽 첫 개체의 한가운데에서 오른쪽 단추.
+        case "robj":
+            poll({ viewer?.fx.objects.isEmpty == false }) { _ in
+                guard let v = viewer, let o = v.fx.objects.first(where: { $0.kind != "table" }), let r = v.objectViewRect(o.rect) else { note(false, s + " — 개체 없음"); return go(0.1) }
+                click(v.canvas.convert(CGPoint(x: r.midX, y: r.midY), to: nil), .right); go(0.5)
+            }
+        case "run": viewer?.runAction(arg); note(viewer != nil, s); go(0.8)       // 원장의 기능 번호로 바로(시험 준비용)
         case "shot": shoot(arg) { next(i + 1) }
         // new hwpx|hwp — 줄 넷짜리 새 문서를 만들어 연다. open 이름 — 표본을 연다.
         case "new": make(arg.isEmpty ? "hwpx" : arg) { u in guard let u else { note(false, s); return go(0) }; open(u, s, go) }

@@ -1,0 +1,49 @@
+name: sim
+
+# 시뮬레이터에서 오른쪽 단추 메뉴를 하나씩 눌러 본다(tests/sim). 기기에는 아무것도 하지 않는다.
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "시험 이름에 든 글(|로 여럿). 비우면 전부"
+        default: ""
+  push:
+    branches: ["feat/**"]
+    paths: ["tests/sim/**", "tools/ci/**", ".github/workflows/sim.yml"]
+concurrency:
+  group: sim-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  sim:
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo xcode-select -s /Applications/Xcode_16.4.app && brew install -q xcodegen
+      - uses: actions/cache@v4
+        id: engine
+        with: {path: prebuilt, key: "rhwpsim-v1-${{ hashFiles('rust/**') }}"}
+      - run: bash tools/ci/engine-sim.sh
+      # 앱 코드가 틀려도 오래 걸리는 엔진은 남긴다.
+      - uses: actions/cache/save@v4
+        if: steps.engine.outputs.cache-hit != 'true'
+        with: {path: prebuilt, key: "rhwpsim-v1-${{ hashFiles('rust/**') }}"}
+      - uses: actions/cache@v4
+        with: {path: Fonts, key: "fonts-${{ hashFiles('scripts/fetch-fonts.sh') }}"}
+      - run: bash scripts/fetch-fonts.sh Fonts
+      - name: 짓기
+        run: |
+          set -o pipefail
+          xcodegen generate -q
+          xcodebuild -project HWP4tvOS.xcodeproj -scheme HWP4tvOS -configuration Release -sdk appletvsimulator -derivedDataPath build \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | grep -E "error:|warning: unre|BUILD" || { tail -40 build.log; exit 1; }
+      - name: 시험
+        env: {ONLY: "${{ inputs.only }}"}
+        run: |
+          [ -n "$ONLY" ] || ONLY="$(cat tests/sim/only 2>/dev/null || true)"
+          python3 tools/ci/sim.py build/Build/Products/Release-appletvsimulator/HWP4tvOS.app "$ONLY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: sim, path: "out\nbuild.log"}

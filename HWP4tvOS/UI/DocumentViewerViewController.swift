@@ -1416,7 +1416,16 @@ extension DocumentViewerViewController {
     func presentFontSizeMenu() {
         guard let editor else { return }
         let sheet = UIAlertController(title: "글자 크기", message: "선택한 글에 적용합니다", preferredStyle: .actionSheet)
-        for (title, delta) in [("+1pt  (⌘])", 1), ("+2pt", 2), ("−1pt  (⌘[)", -1), ("−2pt", -2)] {
+        for pt in [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48] {
+            sheet.addAction(UIAlertAction(title: "\(pt)pt", style: .default) { _ in editor.applyChar(["fontSize": pt * 100]) })
+        }
+        sheet.addAction(UIAlertAction(title: "직접 적기…", style: .default) { [weak self] _ in
+            self?.present(UIAlertController.ask("글자 크기", message: "1~400pt", [("크기(pt)", "")]) { t in
+                guard let v = Double(t[0].trimmingCharacters(in: .whitespaces)), (1...400).contains(v) else { self?.say("1~400 사이로 적으십시오"); return }
+                editor.applyChar(["fontSize": Int((v * 100).rounded())])
+            }, animated: true)
+        })
+        for (title, delta) in [("+1pt  (Ctrl+])", 1), ("−1pt  (Ctrl+[)", -1)] {
             sheet.addAction(UIAlertAction(title: title, style: .default) { _ in editor.stepFontSize(delta) })
         }
         sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
