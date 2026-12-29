@@ -66,23 +66,18 @@ final class RhwpEngineThread {
     /// 엔진 스레드에서 `body` 를 돌리고 결과를 기다린다.
     ///
     /// 이미 엔진 스레드 안이면 그대로 부른다 — 그러지 않으면 자기 자신을 기다려 멈춘다.
-    func sync<T>(_ body: () throws -> T) throws -> T {
+    /// body 를 '탈출하지 않는다'(withoutActuallyEscaping)고 속이면 안 된다: 신호를 받고 돌아가는 순간 엔진 스레드가 아직 그 일을
+    /// 쥐고 있을 수 있고, 그러면 실행기가 앱을 끈다(시뮬레이터 2026-12-29, 문서 여는 중 'non-escaping closure has escaped').
+    func sync<T>(_ body: @escaping () throws -> T) throws -> T {
         if isCurrent { return try body() }
 
         var result: Result<T, Error>?
         let done = DispatchSemaphore(value: 0)
-
-        // body 는 done.wait() 로 끝을 반드시 기다리므로 실제로 탈출하지 않는다.
-        withoutActuallyEscaping(body) { escapable in
-            lock.lock()
-            pending.append {
-                result = Result { try escapable() }
-                done.signal()
-            }
-            lock.unlock()
-            semaphore.signal()
-            done.wait()
+        async {
+            result = Result { try body() }
+            done.signal()
         }
+        done.wait()
 
         guard let result else { throw RhwpError.engineThreadGone }
         return try result.get()
