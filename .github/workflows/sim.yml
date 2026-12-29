@@ -18,7 +18,7 @@ permissions:
 jobs:
   sim:
     # arm 자리가 없을 때가 많아 둘 다 건다. 먼저 끝난 것을 보면 된다.
-    strategy: {fail-fast: false, matrix: {runner: [macos-15]}}
+    strategy: {fail-fast: false, matrix: {runner: [macos-15, macos-15-intel]}}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     steps:
