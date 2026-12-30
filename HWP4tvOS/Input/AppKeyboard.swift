@@ -23,7 +23,9 @@ enum HIDKey {
     static let home = 74, pageUp = 75, deleteForward = 76, end = 77, pageDown = 78
     static let right = 79, left = 80, down = 81, up = 82
     static let keypadEnter = 88
-    static let capsLock = 57, lang1 = 144, rightAlt = 230, leftAlt = 226
+    static let capsLock = 57, lang1 = 144, lang2 = 145, rightAlt = 230, leftAlt = 226
+    /// 한자 키로 정한 수식키를 홀로 눌렀다 뗐을 때 앱이 만들어 넘기는 번호(키보드에는 없는 번호).
+    static let hanjaPressed = 0xF145
     static let s = 22, f = 9, g = 10, h = 11
     static let f1 = 58, f2 = 59, f3 = 60, f4 = 61, f5 = 62, f6 = 63, f7 = 64, f8 = 65, f9 = 66, f10 = 67, f11 = 68, insert = 73
     static let a = 4, d = 7, w = 26, zero = 39, nine = 38, eight = 37, minus = 45, equal = 46
@@ -37,8 +39,10 @@ enum HIDKey {
 ///  2) 안 받으면 기본 탐색 — 방향키 = 포커스 이동, Return·Enter·Space = 실행, Esc = 취소·뒤로, Tab = 다음.
 enum AppKeyboard {
 
-    /// 오른쪽 Alt 를 홀로 눌렀다 뗐는가 — 한국어 배열 키보드의 한/영 키가 이것으로 오는 경우가 많다.
+    /// 홀로 눌러 둔 수식키. 한국어 배열 키보드의 한/영·한자 키가 오른쪽 Alt·Ctrl 로 오는 경우가 많다.
     private static var lonelyAlt: Int?
+    /// 키보드 맞추기가 이 키를 받아 갔다 — 뗄 때 한/영으로 넘기지 않는다.
+    static func forgetLonely() { lonelyAlt = nil }
     /// 누르고 있으면 되풀이하는 키(지우기·방향·Delete). 블루투스 키보드는 스스로 되풀이를 보내지 않는다.
     private static let repeatable: Set<Int> = [HIDKey.backspace, HIDKey.deleteForward,
                                                HIDKey.left, HIDKey.right, HIDKey.up, HIDKey.down]
@@ -80,17 +84,18 @@ enum AppKeyboard {
                 if code == repeatCode { stopRepeat() }
                 if lonelyAlt == code {
                     lonelyAlt = nil
-                    // 키보드 설정 화면은 그 키 자체를 기록해야 하므로 바꿔 넘기지 않는다.
-                    if !(FocusDriver.shared.topController is KeyboardSetupViewController) {
-                        route(code: HIDKey.lang1, modifiers: [])  // 한/영 전환으로 넘긴다
+                    // 키보드 맞추기가 키를 기다리는 동안은 그 키 자체를 받아야 하므로 바꿔 넘기지 않는다.
+                    if (FocusDriver.shared.topController as? KeyboardSetupViewController)?.isCapturing != true,
+                       let to = KeyboardProfileStore.shared.lonely(code) {
+                        route(code: to, modifiers: [])            // 한/영 전환이나 한자로 넘긴다
                     }
                 }
                 return true                                       // 뗌은 삼킨다(처리는 누름에서)
             }
-            // 한/영으로 쓰는 수식키(키보드 설정에서 기억, 기본 오른쪽 Alt)를 홀로 눌렀는지 본다.
+            // 한/영·한자로 쓰는 수식키(키보드 설정에서 기억, 기본 오른쪽 Alt)를 홀로 눌렀는지 본다.
             // 다른 수식키가 같이 눌려 있으면 홀로가 아니다.
             let others = currentModifiers.subtracting(flags(for: code))
-            lonelyAlt = KeyboardProfileStore.shared.isLonelyToggleModifier(code) && others.isEmpty ? code : nil
+            lonelyAlt = KeyboardProfileStore.shared.lonely(code) != nil && others.isEmpty ? code : nil
             // 수식키 누름은 되풀이를 끊지 않는다(방향 되풀이 중 Shift 를 눌러 선택으로 이어 간다).
             if !KeyboardProfile.isModifierCode(code) { stopRepeat() }
             let handled = route(code: code, modifiers: mods)

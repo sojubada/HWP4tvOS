@@ -19,7 +19,7 @@
 
 ## 2026-12-23 더한 키(5~7단계)
 
-F6 스타일 · F7 용지 · F9 한자 · F11 다음 개체 · F4 찾은 곳 다음 · Alt+N 새 문서 · Alt+I 상용구 · Alt+1~9 스타일 · Ctrl+O 문서 전환 · Ctrl+1 작업 창 · Ctrl+Shift+8 조판 부호 · Ctrl+\\ 글자 모양 지우기 · Ctrl+Shift+Enter 단 나누기 · Ctrl+Alt+M 메모 · Ctrl+N,(I 그림·B 글상자·M 수식·N 각주·E 미주·H 머리말) · Ctrl+K,(B 책갈피·H 링크). 개체를 고른 동안: 방향키 옮기기, Shift+방향키 크기, Ctrl+G 묶기, Ctrl+D 복제, Alt+Enter 속성.
+F6 스타일 · F7 용지 · F9(또는 한자 키) 한자 · F11 다음 개체 · F4 찾은 곳 다음 · Alt+N 새 문서 · Alt+I 상용구 · Alt+1~9 스타일 · Ctrl+O 문서 전환 · Ctrl+1 작업 창 · Ctrl+Shift+8 조판 부호 · Ctrl+\\ 글자 모양 지우기 · Ctrl+Shift+Enter 단 나누기 · Ctrl+Alt+M 메모 · Ctrl+N,(I 그림·B 글상자·M 수식·N 각주·E 미주·H 머리말) · Ctrl+K,(B 책갈피·H 링크). 개체를 고른 동안: 방향키 옮기기, Shift+방향키 크기, Ctrl+G 묶기, Ctrl+D 복제, Alt+Enter 속성.
 사용자 단축키(도구 › 단축키)는 이 표보다 먼저 듣는다.
 
 ## 아직 없는 키(누르면 안내만)

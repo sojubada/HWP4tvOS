@@ -1,77 +1,138 @@
-import GameController
 import UIKit
 
-/// 이 키보드가 어떤 키를 어떻게 보내는가 — 처음 한 번 눌러 보게 해서 기억한다(Rob 2026-12-11).
+/// 이 키보드가 어떤 키를 어떻게 보내는가. 정하지 않은 것은 기본값으로 바로 쓸 수 있다.
+/// (docx4tvOS·xlsx4tvOS·pptx4tvOS·HWP4tvOS 가 같은 파일을 쓴다. 앱마다 다른 것은 PopStyle 에만 둔다)
 ///
 /// 키보드마다 다르다.
 ///  - 단축키 수식키: 윈도우 배열은 Ctrl+C, 맥 배열은 ⌘C.
 ///  - 한/영 키: LANG1(144)로 오는 키보드, 오른쪽 Alt(230)로 오는 키보드, Caps Lock 을 쓰는 사람.
-///  - 오른쪽 Ctrl: 진짜 Ctrl(228)인 키보드와 한자 키(LANG2 145)로 바뀐 키보드.
-/// 그래서 "왼쪽 Ctrl+A · 오른쪽 Ctrl+A · 복사 단축키 · 한/영 · 한자"를 눌러 보게 하고 그 HID 번호를 쓴다.
+///  - 한자 키: LANG2(145)로 오는 키보드, 오른쪽 Ctrl(228)로 오는 키보드.
 struct KeyboardProfile: Codable, Equatable {
     enum ShortcutModifier: String, Codable { case command, control, either }
+    enum CodingKeys: String, CodingKey { case shortcutModifier, hangulToggleCodes, hanjaCode }
 
-    var shortcutModifier: ShortcutModifier
-    /// 한/영 전환으로 볼 키. 수식키 번호(224~231)면 "홀로 눌렀다 뗐을 때"만 전환한다.
-    var hangulToggleCodes: [Int]
+    var shortcutModifier: ShortcutModifier = .either
+    /// 한/영 전환으로 볼 키. 비면 기본값. 수식키 번호(224~231)면 "홀로 눌렀다 뗐을 때"만 전환한다.
+    var hangulToggleCodes: [Int] = []
+    /// 한자 키. 없으면 기본값(LANG2).
     var hanjaCode: Int?
-    /// 왼쪽·오른쪽 Ctrl 이 실제로 보내는 번호(없으면 nil). 진단·설명용.
-    var leftControlCode: Int?
-    var rightControlCode: Int?
-    var vendor: String
-    var createdAt: Date
 
-    var summary: String {
-        let toggle = hangulToggleCodes.map(KeyboardProfile.name(of:)).joined(separator: "·")
-        let shortcut: String
+    static let standard = KeyboardProfile()
+    static let standardToggles = [HIDKey.lang1, HIDKey.capsLock, HIDKey.rightAlt]
+
+    /// 한/영으로 듣는 키. LANG1 은 이름 그대로 한/영 키라 늘 듣는다.
+    var toggles: [Int] { hangulToggleCodes.isEmpty ? Self.standardToggles : hangulToggleCodes }
+    /// 한자로 듣는 키. 한/영으로 정한 키가 먼저다.
+    var hanja: Int? {
+        let c = hanjaCode ?? HIDKey.lang2
+        return c == HIDKey.lang1 || toggles.contains(c) ? nil : c
+    }
+
+    /// 앞 판에서는 한/영·한자 자리에 글자 키도 저장할 수 있었다. 쓸 수 없는 키는 기본값으로 돌린다.
+    var cleaned: KeyboardProfile {
+        var p = self
+        if p.hangulToggleCodes.contains(where: { Self.refusal($0) != nil }) || Set(p.hangulToggleCodes) == Set(Self.standardToggles) { p.hangulToggleCodes = [] }
+        if let h = p.hanjaCode, h == HIDKey.lang2 || h == HIDKey.lang1 || Self.refusal(h) != nil || p.toggles.contains(h) { p.hanjaCode = nil }
+        return p
+    }
+
+    var shortcutText: String {
         switch shortcutModifier {
-        case .command: shortcut = "⌘"
-        case .control: shortcut = "Ctrl"
-        case .either: shortcut = "⌘·Ctrl"
+        case .command: return "⌘"
+        case .control: return "Ctrl"
+        case .either: return "Ctrl·⌘ 둘 다"
         }
-        return "단축키 \(shortcut) · 한/영 \(toggle)"
-            + " · 한자 \(hanjaCode.map(KeyboardProfile.name(of:)) ?? "없음")"
-            + " · 오른쪽 Ctrl \(rightControlCode.map(KeyboardProfile.name(of:)) ?? "없음")"
+    }
+    /// 따로 정했으면 그 키만 보인다(LANG1 은 늘 같이 듣는다).
+    var hangulText: String {
+        let own = hangulToggleCodes.filter { $0 != HIDKey.lang1 }
+        return (own.isEmpty ? toggles : own).map(Self.name(of:)).joined(separator: " · ")
+    }
+    var hanjaText: String { hanja.map(Self.name(of:)) ?? "없음" }
+    var summary: String {
+        guard self != .standard else { return "기본값" }
+        return "단축키 \(shortcutText)" + (hangulToggleCodes.isEmpty ? "" : " · 한/영 \(hangulText)") + (PopStyle.hasHanja && hanjaCode != nil ? " · 한자 \(hanjaText)" : "")
+    }
+
+    /// 한/영·한자 키로 쓸 수 없는 까닭. 쓸 수 있으면 nil.
+    /// 모르는 번호는 받는다 — 키보드마다 엉뚱한 번호를 보내는 일이 있어서, 막을 것만 적는다.
+    static func refusal(_ code: Int) -> String? {
+        let n = name(of: code)
+        switch code {
+        case HIDKey.escape: return "Esc 는 그만두기에 씁니다."
+        case ...56: return "\(n) 키는 글을 칠 때 씁니다. 이 키로 정하면 글을 칠 수 없게 됩니다."
+        case 58...69: return "\(n) 키는 앱의 기능 키입니다."
+        case 73...82: return "\(n) 키는 옮기고 고칠 때 씁니다."
+        case 83...99, 103: return "숫자판 키는 글을 칠 때 씁니다."
+        case 224, 226, 227: return "\(n) 키는 단축키에 씁니다. 오른쪽 것은 쓸 수 있습니다."
+        case 225, 229: return "Shift 키는 글을 칠 때 씁니다."
+        default: return nil
+        }
     }
 
     static func name(of code: Int) -> String {
         switch code {
-        case 224: return "왼Ctrl"
-        case 225: return "왼Shift"
-        case 226: return "왼Alt"
-        case 227: return "왼⌘"
-        case 228: return "오른Ctrl"
-        case 229: return "오른Shift"
-        case 230: return "오른Alt"
-        case 231: return "오른⌘"
-        case 57: return "CapsLock"
-        case 144: return "한/영(LANG1)"
-        case 145: return "한자(LANG2)"
-        default: return "키\(code)"
+        case 224: return "왼쪽 Ctrl"
+        case 225: return "왼쪽 Shift"
+        case 226: return "왼쪽 Alt"
+        case 227: return "왼쪽 ⌘"
+        case 228: return "오른쪽 Ctrl"
+        case 229: return "오른쪽 Shift"
+        case 230: return "오른쪽 Alt"
+        case 231: return "오른쪽 ⌘"
+        case HIDKey.capsLock: return "Caps Lock"
+        case HIDKey.lang1: return "한/영 키"
+        case HIDKey.lang2: return "한자 키"
+        case HIDKey.returnKey: return "Return"
+        case HIDKey.escape: return "Esc"
+        case HIDKey.backspace: return "Backspace"
+        case HIDKey.tab: return "Tab"
+        case HIDKey.space: return "Space"
+        case 58...69: return "F\(code - 57)"
+        case HIDKey.left: return "←"
+        case HIDKey.right: return "→"
+        case HIDKey.up: return "↑"
+        case HIDKey.down: return "↓"
+        default: return LatinKeyMap.latin(code: code, shift: false)?.uppercased() ?? "\(code)번"
         }
     }
 
     static func isModifierCode(_ code: Int) -> Bool { (224...231).contains(code) }
 }
 
+extension KeyboardProfile {
+    /// 앞 판이 저장한 것도 읽는다(없어진 칸은 넘어간다).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        shortcutModifier = try c.decodeIfPresent(ShortcutModifier.self, forKey: .shortcutModifier) ?? .either
+        hangulToggleCodes = try c.decodeIfPresent([Int].self, forKey: .hangulToggleCodes) ?? []
+        hanjaCode = try c.decodeIfPresent(Int.self, forKey: .hanjaCode)
+    }
+}
+
 final class KeyboardProfileStore {
     static let shared = KeyboardProfileStore()
     private let key = "keyboard.profile"
 
+    /// 저장해 둔 것. 기본값 그대로면 nil.
     private(set) var profile: KeyboardProfile?
+    /// 설정 화면에서 저장하기 전에 눌러 보는 동안만 쓰는 것.
+    var trial: KeyboardProfile?
+    /// 지금 듣는 것.
+    var current: KeyboardProfile { trial ?? profile ?? .standard }
 
     private init() {
-        if let data = UserDefaults.standard.data(forKey: key) {
-            profile = try? JSONDecoder().decode(KeyboardProfile.self, from: data)
+        if let data = UserDefaults.standard.data(forKey: key), let p = try? JSONDecoder().decode(KeyboardProfile.self, from: data).cleaned {
+            profile = p == .standard ? nil : p
         }
     }
 
-    func save(_ profile: KeyboardProfile) {
-        self.profile = profile
-        if let data = try? JSONEncoder().encode(profile) {
-            UserDefaults.standard.set(data, forKey: key)
-        }
-        DiagLog.info(.input, "keyboard profile saved", detail: profile.summary)
+    func save(_ p: KeyboardProfile) {
+        let p = p.cleaned
+        guard p != .standard else { return reset() }
+        profile = p
+        if let data = try? JSONEncoder().encode(p) { UserDefaults.standard.set(data, forKey: key) }
+        DiagLog.info(.input, "keyboard profile saved", detail: p.summary)
     }
 
     func reset() {
@@ -80,183 +141,37 @@ final class KeyboardProfileStore {
         DiagLog.info(.input, "keyboard profile reset")
     }
 
-    /// 단축키 수식키가 눌렸는가. 설정 전에는 ⌘·Ctrl 둘 다 받는다.
+    /// 단축키 수식키가 눌렸는가. 정하지 않았으면 ⌘·Ctrl 둘 다 받는다.
     func isShortcut(_ modifiers: UIKeyModifierFlags) -> Bool {
-        switch profile?.shortcutModifier {
-        case .command?: return modifiers.contains(.command)
-        case .control?: return modifiers.contains(.control)
-        case .either?, nil: return modifiers.contains(.command) || modifiers.contains(.control)
+        switch current.shortcutModifier {
+        case .command: return modifiers.contains(.command)
+        case .control: return modifiers.contains(.control)
+        case .either: return modifiers.contains(.command) || modifiers.contains(.control)
         }
     }
+
+    /// ⌘·Ctrl 이 눌렸지만 단축키로 정한 것이 아니다. 같이 누른 글자 키를 글로 넣으면 안 된다.
+    func isStray(_ modifiers: UIKeyModifierFlags) -> Bool {
+        (modifiers.contains(.command) || modifiers.contains(.control)) && !isShortcut(modifiers)
+    }
+
+    /// 맥 배열(⌘)로 정해 두었는가. ⌘←/→ 는 줄 끝, Ctrl+←/→ 는 낱말이다.
+    var macLike: Bool { current.shortcutModifier == .command }
 
     /// 한/영 전환 키(수식키가 아닌 것). 수식키는 AppKeyboard 가 "홀로 뗌"을 LANG1 으로 바꿔 준다.
-    var hangulToggleCodes: [Int] {
-        profile?.hangulToggleCodes ?? [HIDKey.lang1, HIDKey.capsLock, HIDKey.rightAlt]
-    }
-
     func isHangulToggle(_ code: Int) -> Bool {
-        code == HIDKey.lang1 || hangulToggleCodes.contains(code) && !KeyboardProfile.isModifierCode(code)
+        code == HIDKey.lang1 || current.toggles.contains(code) && !KeyboardProfile.isModifierCode(code)
     }
 
-    /// 홀로 눌렀다 떼면 한/영으로 볼 수식키.
-    func isLonelyToggleModifier(_ code: Int) -> Bool {
-        KeyboardProfile.isModifierCode(code) && hangulToggleCodes.contains(code)
-    }
-}
-
-/// 키보드 설정 — 단계마다 한 가지를 눌러 보게 한다. Esc = 이 단계 건너뛰기.
-final class KeyboardSetupViewController: UIViewController, KeyCommandTarget {
-
-    private enum Step: Int, CaseIterable {
-        case leftControl, rightControl, shortcut, hangul, hanja, done
-
-        var prompt: String {
-            switch self {
-            case .leftControl:  return "① 왼쪽 Ctrl 을 누른 채 A 를 누르십시오"
-            case .rightControl: return "② 오른쪽 Ctrl 을 누른 채 A 를 누르십시오\n(오른쪽 Ctrl 이 없거나 한자 키이면 그 키를 누르거나 Esc)"
-            case .shortcut:     return "③ 평소 '복사' 할 때 누르는 단축키를 누르십시오\n(윈도우 배열 Ctrl+C · 맥 배열 ⌘+C)"
-            case .hangul:       return "④ 한/영 키를 누르십시오\n(Caps Lock 으로 바꿔 쓰시면 Caps Lock)"
-            case .hanja:        return "⑤ 한자 키를 누르십시오 (없으면 Esc)"
-            case .done:         return "다 됐습니다. Return = 저장 · Esc = 다시 · 리모컨 Menu = 저장 않고 나가기"
-            }
-        }
+    /// 한자 키(수식키가 아닌 것). 수식키는 AppKeyboard 가 "홀로 뗌"을 hanjaPressed 로 바꿔 준다.
+    func isHanja(_ code: Int) -> Bool {
+        code == HIDKey.hanjaPressed || code == current.hanja && !KeyboardProfile.isModifierCode(code)
     }
 
-    var onFinish: (() -> Void)?
-
-    private var step: Step = .leftControl
-    private var lastModifier: Int?
-    /// 건너뛴 단계는 "둘 다 받음"(either)으로 남는다 — 안내문과 같게(Gemini 보통).
-    private static func blankDraft() -> KeyboardProfile {
-        KeyboardProfile(shortcutModifier: .either, hangulToggleCodes: [],
-                        hanjaCode: nil, leftControlCode: nil, rightControlCode: nil,
-                        vendor: GCKeyboard.coalesced?.vendorName ?? "-", createdAt: Date())
-    }
-    private var draft = KeyboardSetupViewController.blankDraft()
-    private let promptLabel = UILabel()
-    private let logLabel = UILabel()
-    private var lines: [String] = []
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = "키보드 설정"
-        view.backgroundColor = UIColor(red: 0.078, green: 0.078, blue: 0.094, alpha: 1)
-        for label in [promptLabel, logLabel] {
-            label.numberOfLines = 0
-            label.textColor = .white
-            label.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(label)
-        }
-        promptLabel.font = .systemFont(ofSize: 44, weight: .bold)
-        logLabel.font = .monospacedSystemFont(ofSize: 28, weight: .regular)
-        logLabel.textColor = UIColor(white: 0.75, alpha: 1)
-        NSLayoutConstraint.activate([
-            promptLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 80),
-            promptLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 120),
-            promptLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -120),
-            logLabel.topAnchor.constraint(equalTo: promptLabel.bottomAnchor, constant: 60),
-            logLabel.leadingAnchor.constraint(equalTo: promptLabel.leadingAnchor),
-            logLabel.trailingAnchor.constraint(equalTo: promptLabel.trailingAnchor),
-        ])
-        render()
-        DiagLog.info(.ui, "screen enter", detail: "screen=keyboardSetup")
-    }
-
-    private func render() {
-        promptLabel.text = step.prompt
-        logLabel.text = lines.joined(separator: "\n")
-            + (step == .done ? "\n\n" + draftSummary() : "")
-    }
-
-    private func draftSummary() -> String {
-        var p = draft
-        if p.hangulToggleCodes.isEmpty { p.hangulToggleCodes = [HIDKey.lang1, HIDKey.capsLock, HIDKey.rightAlt] }
-        return p.summary
-    }
-
-    private func note(_ text: String) {
-        lines.append(text)
-        DiagLog.info(.input, "keyboard setup", detail: "step=\(step.rawValue) \(text)")
-    }
-
-    private func advance() {
-        step = Step(rawValue: step.rawValue + 1) ?? .done
-        lastModifier = nil
-        render()
-    }
-
-    func handleKey(code: Int, modifiers: UIKeyModifierFlags) -> Bool {
-        // 수식키 누름 — 어느 쪽 키였는지 기억만 한다(④·⑤에서는 그 키 자체가 답일 수 있다).
-        if KeyboardProfile.isModifierCode(code), step != .hangul, step != .hanja {
-            lastModifier = code
-            return true
-        }
-        switch step {
-        case .leftControl:
-            if code == HIDKey.escape { note("왼쪽 Ctrl: 건너뜀"); advance(); return true }
-            if modifiers.contains(.control) {
-                draft.leftControlCode = lastModifier
-                note("왼쪽 Ctrl = \(lastModifier.map(KeyboardProfile.name(of:)) ?? "?") (+ 키\(code))")
-                advance()
-            }
-        case .rightControl:
-            if code == HIDKey.escape { note("오른쪽 Ctrl: 없음"); advance(); return true }
-            if modifiers.contains(.control), let m = lastModifier {
-                draft.rightControlCode = m
-                // 좌우가 같은 번호를 보내는 키보드도 있다 — 멈추지 않고 그대로 적는다(Gemini 보통).
-                note(m == draft.leftControlCode ? "오른쪽 Ctrl = 왼쪽과 같은 번호(\(KeyboardProfile.name(of: m)))"
-                                                : "오른쪽 Ctrl = \(KeyboardProfile.name(of: m))")
-                advance()
-            } else if !modifiers.contains(.control) {
-                // Ctrl 없이 다른 번호가 왔다 — 오른쪽 Ctrl 자리가 한자 등 다른 키다.
-                draft.rightControlCode = nil
-                if draft.hanjaCode == nil, code != HIDKey.a { draft.hanjaCode = code }
-                note("오른쪽 Ctrl 자리 = \(KeyboardProfile.name(of: code)) (Ctrl 아님)")
-                advance()
-            }
-        case .shortcut:
-            if code == HIDKey.escape { note("단축키: 건너뜀(⌘·Ctrl 둘 다 받음)"); advance(); return true }
-            if modifiers.contains(.command) {
-                draft.shortcutModifier = .command; note("단축키 = ⌘"); advance()
-            } else if modifiers.contains(.control) {
-                draft.shortcutModifier = .control; note("단축키 = Ctrl"); advance()
-            }
-        case .hangul:
-            if code == HIDKey.escape { note("한/영: 기본값(LANG1·CapsLock·오른Alt)"); advance(); return true }
-            draft.hangulToggleCodes = Array(Set([code, HIDKey.lang1]))
-            note("한/영 = \(KeyboardProfile.name(of: code))")
-            advance()
-        case .hanja:
-            if code == HIDKey.escape { note("한자: 없음"); advance(); return true }
-            draft.hanjaCode = code
-            note("한자 = \(KeyboardProfile.name(of: code))")
-            advance()
-        case .done:
-            if code == HIDKey.returnKey || code == HIDKey.keypadEnter {
-                if draft.hangulToggleCodes.isEmpty {
-                    draft.hangulToggleCodes = [HIDKey.lang1, HIDKey.capsLock, HIDKey.rightAlt]
-                }
-                draft.createdAt = Date()
-                KeyboardProfileStore.shared.save(draft)
-                finish()
-            } else if code == HIDKey.escape {
-                lines = []
-                draft = KeyboardSetupViewController.blankDraft()     // 다시 할 때 앞 값을 남기지 않는다
-                step = .leftControl
-                lastModifier = nil
-                render()
-            }
-        }
-        return true          // 이 화면에서는 모든 키를 먹는다(포커스 이동 없음)
-    }
-
-    private func finish() {
-        DiagLog.info(.ui, "screen leave", detail: "screen=keyboardSetup saved=1")
-        if let nav = navigationController, nav.viewControllers.first !== self {
-            nav.popViewController(animated: true)
-        } else {
-            dismiss(animated: true)
-        }
-        onFinish?()
+    /// 홀로 눌렀다 떼면 다른 키로 볼 수식키 — 그 키 번호. 아니면 nil.
+    func lonely(_ code: Int) -> Int? {
+        guard KeyboardProfile.isModifierCode(code) else { return nil }
+        if current.toggles.contains(code) { return HIDKey.lang1 }
+        return PopStyle.hasHanja && code == current.hanja ? HIDKey.hanjaPressed : nil
     }
 }

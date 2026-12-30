@@ -963,6 +963,8 @@ extension DocumentViewerViewController: KeyCommandTarget {
         let shift = modifiers.contains(.shift)
         let none = modifiers.isEmpty
         let letter = LatinKeyMap.latin(code: code, shift: false) ?? ""
+        // 한자 키(키보드 맞추기에서 정한 것, 기본은 한자 키) = F9.
+        if KeyboardProfileStore.shared.isHanja(code), modifiers.intersection([.control, .alternate, .command, .shift]).isEmpty { runAction("ED-23"); return true }
         switch code {
         case HIDKey.f1 where none:       present(ShortcutHelpViewController(), animated: true); return true
         case HIDKey.f2 where none:       presentFindDialog(replace: false); return true
@@ -1675,10 +1677,10 @@ extension DocumentViewerViewController {
               !UserDefaults.standard.bool(forKey: key),
               presentedViewController == nil else { return }
         UserDefaults.standard.set(true, forKey: key)
-        let alert = UIAlertController(title: "키보드 설정",
-                                      message: "단축키(Ctrl·⌘)와 한/영 키를 이 키보드에 맞추려면 키 몇 개를 눌러 보면 됩니다. 지금 하시겠습니까?\n(나중에 첫 화면 '키보드 설정'에서도 됩니다)",
+        let alert = UIAlertController(title: "키보드를 맞춰 둘까요?",
+                                      message: "그대로 쓰셔도 됩니다. 단축키나 한/영·한자 키가 다르게 들리면 바꾸고, 저장하기 전에 눌러 볼 수 있습니다.\n(나중에 첫 화면 '키보드 맞추기'에서도 됩니다)",
                                       preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "지금 설정", style: .default) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: "지금 맞추기", style: .default) { [weak self] _ in
             let setup = KeyboardSetupViewController()
             setup.modalPresentationStyle = .fullScreen
             setup.onFinish = { [weak self] in self?.updateStatus() }

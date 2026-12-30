@@ -8,6 +8,8 @@ enum PopStyle {
     static var ink: UIColor { HomeStyle.ink }
     static var accent: UIColor { HomeStyle.accent }
     static var radius: CGFloat { HomeStyle.radius }
+    /// 한자 변환이 있는 앱인가(키보드 맞추기에 한자 키를 보인다).
+    static let hasHanja = true
     static func font(_ s: CGFloat, _ w: UIFont.Weight) -> UIFont { .systemFont(ofSize: s, weight: w) }
 }
 

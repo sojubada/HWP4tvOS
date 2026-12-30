@@ -1,0 +1,8 @@
+# HWP4tvOS 키보드 맞추기 시험. 이름 | M | 앱에서 하는 법 | 시험 문서 | 명령; 명령
+[키보드 맞추기]
+키보드 맞추기: 한자 키로 바꾸기 | M | 기본값 | hwpx | at 문단; key hanja; menu; shot 한자키; key esc
+키보드 맞추기: 잘못된 키 막기 | M | 글자판 → 키보드 맞추기 | hwpx | caret 둘째; run TL-01; tap 키보드 맞추기; expect 바꿀 것을 골라; wait 0.6; shot 키보드-처음; key ralt; expect A 영문; key hanja; expect 한자 변환; key down enter; wait 0.5; tap 키를 눌러; expect 한/영 키를 누르십시오; key a; expect A 키는 글을 칠 때; shot 키보드-거절; key lctrl; expect 오른쪽 것은 쓸 수 있습니다; key hanja; expect 한/영 = 한자 키; key esc; wait 0.8; absent 바꿀 것을 골라
+키보드 맞추기: 겹치는 키 막기 | M | | hwpx | caret 둘째; run TL-01; tap 키보드 맞추기; expect 바꿀 것을 골라; wait 0.6; tap 한자 키; tap 키를 눌러; key ralt; expect 한/영으로 쓰고; key rctrl; expect 한자 = 오른쪽 Ctrl; key rctrl; expect 한자 변환; tap 한/영 키; tap 키를 눌러; key rctrl; expect 한자 키로 정해 둔; key esc; expect 시험 칸; key esc; wait 0.8; absent 바뀐 것이
+키보드 맞추기: 저장하면 그 키로 | M | 한자 = 오른쪽 Ctrl, 단축키 = Ctrl | hwpx | caret 둘째; run TL-01; tap 키보드 맞추기; expect 바꿀 것을 골라; wait 0.6; tap 한자 키; tap 키를 눌러; key rctrl; expect 한자 = 오른쪽 Ctrl; tap 단축키; tap 키를 눌러; key ctrl+c; expect 단축키 = Ctrl; shot 키보드-바뀜; key down down down; wait 0.4; key enter; wait 1
+키보드 맞추기: 저장한 키로 문서 고치기 | M | | hwpx | at 문단; key rctrl; menu; key esc; wait 0.5; caret 둘째; key han; type abc; key han; key cmd+s cmd+x; count 1 abc둘째; at banana; key ctrl+x; no banana
+키보드 맞추기: 모두 기본값으로 | M | | hwpx | caret 둘째; run TL-01; tap 키보드 맞추기; expect 바꿀 것을 골라; expect 오른쪽 Ctrl; wait 0.6; key down down down right right; wait 0.4; key enter; expect 되돌릴까요; shot 키보드-되돌리기; key esc; wait 0.5; absent 되돌려 저장; key enter; expect 되돌릴까요; tap 되돌리기; expect 되돌려 저장했습니다; key esc; wait 0.8; at 문단; key hanja; menu; key esc

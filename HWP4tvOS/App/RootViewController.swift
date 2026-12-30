@@ -112,7 +112,7 @@ final class RootViewController: UIViewController {
             }
         }
         section("설정")
-        row("ic.tl.keyboard", "키보드 맞추기", KeyboardProfileStore.shared.profile?.summary ?? "아직 안 함") { [weak self] in self?.push(KeyboardSetupViewController()) }
+        row("ic.tl.keyboard", "키보드 맞추기", KeyboardProfileStore.shared.current.summary) { [weak self] in self?.push(KeyboardSetupViewController()) }
         row("ic.ap.mouse", "마우스·리모컨 포인터", "리모컨 \(RemotePointer.shared.enabled ? "켬" : "끔") · 마우스 \(X1MouseController.shared.stateText)") { [weak self] in self?.showMouseSettings() }
         row("ic.ap.help", "단축키와 도움말") { [weak self] in self?.present(ShortcutHelpViewController(), animated: true) }
         row("ic.ap.diag", "진단") { [weak self] in self?.push(DiagScreenViewController()) }

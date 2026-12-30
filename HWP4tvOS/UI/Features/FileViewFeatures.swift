@@ -420,7 +420,7 @@ extension DocumentViewerViewController {
                 self?.say("한글 글자판: \(k.name)")
             } }),
             FormSection("설정", [.run("사용자 글자판 만들기…") { [weak self] _ in self?.presentCustomLayout() },
-                               .run("단축키(Ctrl·⌘)·한/영 키 맞추기…") { [weak self] _ in self?.present(UINavigationController(rootViewController: KeyboardSetupViewController()), animated: true) }]),
+                               .run("키보드 맞추기(단축키·한/영·한자 키)…") { [weak self] _ in self?.present(UINavigationController(rootViewController: KeyboardSetupViewController()), animated: true) }]),
         ]), animated: true)
     }
     /// 사용자 글자판(TL-10) — 두벌식에서 바꿀 자리만 적는다.

@@ -205,7 +205,8 @@ enum Autopilot {
     // MARK: 가짜 입력
 
     private static let names: [String: Int] = ["up": HIDKey.up, "down": HIDKey.down, "left": HIDKey.left, "right": HIDKey.right, "enter": HIDKey.returnKey, "esc": HIDKey.escape,
-        "back": HIDKey.backspace, "del": HIDKey.deleteForward, "tab": HIDKey.tab, "home": HIDKey.home, "end": HIDKey.end, "f1": HIDKey.f1, "f2": HIDKey.f2, "f5": HIDKey.f5, "f11": HIDKey.f11, "han": HIDKey.lang1, "space": HIDKey.space]
+        "back": HIDKey.backspace, "del": HIDKey.deleteForward, "tab": HIDKey.tab, "home": HIDKey.home, "end": HIDKey.end, "f1": HIDKey.f1, "f2": HIDKey.f2, "f5": HIDKey.f5, "f11": HIDKey.f11, "han": HIDKey.lang1, "space": HIDKey.space,
+        "hanja": HIDKey.lang2, "caps": HIDKey.capsLock, "lctrl": 224, "lshift": 225, "ralt": HIDKey.rightAlt, "rctrl": 228]
     private static func press(_ spec: String) {
         var m: UIKeyModifierFlags = [], parts = spec.components(separatedBy: "+")
         let last = parts.removeLast()
